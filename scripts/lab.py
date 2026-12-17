@@ -1,12 +1,3 @@
-"""Lifecycle CLI for isolated Containerlab runs: preflight, render, up, verify, fault, collect, down.
-
-LAB, RUN_ID and SCENARIO come from the environment (or --lab, --run-id, --scenario) and are
-validated before use. Docker and Containerlab run without a shell. A command touches a run's
-containers only after every container carrying the run's name proves it was deployed from the
-run's own topology file, and acts on a run only while its topology and manifest still match what
-make up deployed.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -593,7 +584,7 @@ def render_preview(lab: str, run_id: str, build: Path) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python3 -m scripts.lab", description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(prog="python3 -m scripts.lab", description="Manage an isolated Containerlab run.")
     sub = parser.add_subparsers(dest="command", required=True)
     for command in ("preflight", "render", "up", "verify", "fault", "collect", "down"):
         cmd = sub.add_parser(command)
@@ -608,6 +599,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return dispatch(args)
+    except KeyboardInterrupt:
+        print(f"{args.command} interrupted", file=sys.stderr)
+        return 130
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

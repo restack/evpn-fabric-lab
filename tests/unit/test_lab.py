@@ -504,15 +504,15 @@ def test_fault_is_not_injected_on_a_broken_baseline(host, monkeypatch):
     assert "not injected" in events("demo")[1]["error"] and injected == []
 
 
-def test_interrupted_fault_still_runs_post_verification(host, monkeypatch):
+def test_interrupted_fault_still_runs_post_verification(host, monkeypatch, capsys):
     assert lab.main(["up", "--run-id", "demo"]) == 0
 
     def fault(run, scenario):
         raise KeyboardInterrupt
 
     use_modules(monkeypatch, fault=fault)
-    with pytest.raises(KeyboardInterrupt):
-        lab.main(["fault", "--scenario", "both-uplinks-down"])
+    assert lab.main(["fault", "--scenario", "both-uplinks-down"]) == 130
+    assert "fault interrupted" in capsys.readouterr().err
     assert [(e["phase"], e["error"]) for e in events("demo")] == [("pre", None), ("inject", "interrupted"), ("post", None)]
 
 
