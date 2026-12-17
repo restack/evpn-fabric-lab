@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import grp
+import gzip
 import os
 import platform
 import re
@@ -8,9 +9,14 @@ import shutil
 import stat
 import subprocess
 import sys
+import zlib
 from pathlib import Path
+from typing import Literal
 
 from scripts.runtime import LABS, check_lab, read_versions
+
+KernelOption = Literal["enabled", "disabled", "unknown"]
+MODULE_OPTIONS = {"bridge": ("CONFIG_BRIDGE_VLAN_FILTERING",)}
 
 
 def output(*argv: str) -> str | None:
@@ -53,6 +59,34 @@ def kernel_module(name: str, release: str, root: Path = Path("/")) -> str:
     return "missing"
 
 
+def kernel_option(name: str, release: str, root: Path = Path("/")) -> tuple[KernelOption, str]:
+    sources = (f"boot/config-{release}", "proc/config.gz")
+    for source in sources:
+        try:
+            data = (root / source).read_bytes()
+            config = gzip.decompress(data) if source.endswith(".gz") else data
+        except (OSError, EOFError, zlib.error):
+            continue
+        lines = set(config.decode(errors="replace").splitlines())
+        for line, state in ((f"{name}=y", "enabled"), (f"{name}=m", "enabled"),
+                            (f"# {name} is not set", "disabled"), (f"{name}=n", "disabled")):
+            if line in lines:
+                return state, f"{line} in /{source}"
+        return "unknown", f"unknown: {name} absent from /{source}"
+    return "unknown", f"unknown: no readable /{sources[0]} or /{sources[1]}"
+
+
+def has_network_namespaces(root: Path = Path("/")) -> bool:
+    return (root / "proc/self/ns/net").exists()
+
+
+def multipath_hash_policy(root: Path = Path("/")) -> str | None:
+    try:
+        return (root / "proc/sys/net/ipv4/fib_multipath_hash_policy").read_text().strip()
+    except OSError:
+        return None
+
+
 def privilege(euid: int, clab: os.stat_result | None, groups: list[int], admins_gid: int | None) -> str | None:
     if euid == 0:
         return "running as root"
@@ -84,6 +118,8 @@ def run(lab: str, root: Path = Path("/"), require_images: bool = False) -> dict:
     except KeyError:
         admins_gid = None
     reason = privilege(os.geteuid(), os.stat(clab) if clab else None, os.getgroups(), admins_gid)
+    netns = has_network_namespaces(root)
+    hash_policy = multipath_hash_policy(root)
     checks = [
         check("python", sys.version_info >= (3, 11), ">=3.11", host["python"], "python3 --version"),
         check("docker", host["docker_server"] is not None, "reachable daemon", host["docker_server"],
@@ -94,11 +130,20 @@ def run(lab: str, root: Path = Path("/"), require_images: bool = False) -> dict:
               reason or f"euid {os.geteuid()}, containerlab {clab}, clab_admins gid {admins_gid}",
               "id; stat containerlab"),
         check("iproute2", host["iproute2"] is not None, "ip -V succeeds", host["iproute2"], "ip -V", required=False),
+        check("kernel.netns", netns, "network namespaces (CONFIG_NET_NS)", "present" if netns else "missing",
+              "/proc/self/ns/net"),
+        check("kernel.multipath", hash_policy is not None, "IPv4 multipath routes (CONFIG_IP_ROUTE_MULTIPATH)",
+              f"fib_multipath_hash_policy={hash_policy}" if hash_policy is not None else "missing",
+              "/proc/sys/net/ipv4/fib_multipath_hash_policy"),
     ]
     for module in LABS[lab].kernel_modules:
         status = kernel_module(module, host["kernel"], root)
         checks.append(check(f"kernel.{module}", status != "missing", "loaded, builtin or module", status,
                             f"/sys/module/{module}, /lib/modules/{host['kernel']}/modules.{{builtin,dep}}"))
+        for option in MODULE_OPTIONS.get(module, ()):
+            state, observed = kernel_option(option, host["kernel"], root)
+            checks.append(check(f"kernel.{option}", state == "enabled", "y or m", observed,
+                                f"/boot/config-{host['kernel']}, /proc/config.gz", required=state != "unknown"))
     for key in ("FRR_IMAGE", "HOST_IMAGE"):
         image = pins.get(key, "")
         image_id = output("docker", "image", "inspect", "--format", "{{.Id}}", image) if image else None

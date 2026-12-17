@@ -1,4 +1,6 @@
+import gzip
 import os
+import platform
 import stat
 import subprocess
 
@@ -25,6 +27,29 @@ def test_kernel_module_status_without_loading_anything(tmp_path):
     )
     status = {name: preflight.kernel_module(name, "7.0.0", tmp_path) for name in ("veth", "bridge", "vxlan", "vrf", "bonding")}
     assert status == {"veth": "loaded", "bridge": "builtin", "vxlan": "module", "vrf": "missing", "bonding": "missing"}
+
+
+VLAN_FILTERING = "CONFIG_BRIDGE_VLAN_FILTERING"
+
+
+@pytest.mark.parametrize(
+    ("files", "state"),
+    [
+        ({"boot/config-7.0.0": b"CONFIG_BRIDGE=m\nCONFIG_BRIDGE_VLAN_FILTERING=y\n"}, "enabled"),
+        ({"boot/config-7.0.0": b"CONFIG_BRIDGE=m\n# CONFIG_BRIDGE_VLAN_FILTERING is not set\n"}, "disabled"),
+        ({"proc/config.gz": gzip.compress(b"CONFIG_BRIDGE_VLAN_FILTERING=y\n")}, "enabled"),
+        ({"proc/config.gz": gzip.compress(b"# CONFIG_BRIDGE_VLAN_FILTERING is not set\n")}, "disabled"),
+        ({"boot/config-6.1.0": b"CONFIG_BRIDGE_VLAN_FILTERING=y\n"}, "unknown"),
+        ({"boot/config-7.0.0": b"CONFIG_BRIDGE=m\n"}, "unknown"),
+        ({"proc/config.gz": b"not gzip"}, "unknown"),
+        ({}, "unknown"),
+    ],
+)
+def test_kernel_option_reads_the_running_kernel_config(tmp_path, files, state):
+    for name, data in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes(data)
+    assert preflight.kernel_option(VLAN_FILTERING, "7.0.0", tmp_path)[0] == state
 
 
 @pytest.mark.parametrize(
@@ -61,6 +86,15 @@ def host(monkeypatch, tmp_path):
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(platform, "release", lambda: "7.0.0")
+    for module in ("bridge", "vxlan"):
+        (tmp_path / "sys/module" / module).mkdir()
+    (tmp_path / "proc/self/ns").mkdir(parents=True)
+    (tmp_path / "proc/self/ns/net").write_text("")
+    (tmp_path / "proc/sys/net/ipv4").mkdir(parents=True)
+    (tmp_path / "proc/sys/net/ipv4/fib_multipath_hash_policy").write_text("0\n")
+    (tmp_path / "boot").mkdir()
+    (tmp_path / "boot/config-7.0.0").write_text(f"{VLAN_FILTERING}=y\n")
     return answers, tmp_path
 
 
@@ -68,10 +102,12 @@ def failed(report):
     return [c["id"] for c in report["checks"] if not c["passed"]]
 
 
-def test_report_passes_on_a_capable_host_and_lists_running_labs(host):
+@pytest.mark.parametrize("lab", ["00-compatibility", "01-l3-clos"])
+def test_report_passes_on_a_capable_host_and_lists_running_labs(host, lab):
     _, root = host
-    report = preflight.run("01-l3-clos", root)
+    report = preflight.run(lab, root)
     assert report["passed"], failed(report)
+    assert failed(report) == []
     assert report["host"]["containerlab"] == "0.78.0"
     assert report["running_labs"] == ["fabric"]
     assert all({"id", "passed", "node", "expected", "observed", "evidence"} <= c.keys() for c in report["checks"])
@@ -80,6 +116,8 @@ def test_report_passes_on_a_capable_host_and_lists_running_labs(host):
 def test_report_fails_on_unpinned_containerlab_and_missing_kernel_feature(host):
     answers, root = host
     answers[("containerlab", "version")] = "0.77.0"
+    for module in ("bridge", "vxlan"):
+        (root / "sys/module" / module).rmdir()
     report = preflight.run("00-compatibility", root)
     assert not report["passed"]
     assert set(failed(report)) == {"preflight.containerlab", "preflight.kernel.bridge", "preflight.kernel.vxlan"}
@@ -100,3 +138,39 @@ def test_optional_host_iproute2_does_not_fail_the_report(host):
     report = preflight.run("01-l3-clos", root)
     assert report["passed"]
     assert failed(report) == ["preflight.iproute2"]
+
+
+@pytest.mark.parametrize("lab", ["00-compatibility", "01-l3-clos"])
+@pytest.mark.parametrize(
+    ("probe", "check_id"),
+    [
+        ("proc/self/ns/net", "preflight.kernel.netns"),
+        ("proc/sys/net/ipv4/fib_multipath_hash_policy", "preflight.kernel.multipath"),
+    ],
+)
+def test_report_fails_without_network_namespaces_or_ipv4_multipath(host, lab, probe, check_id):
+    _, root = host
+    (root / probe).unlink()
+    report = preflight.run(lab, root)
+    assert not report["passed"]
+    assert failed(report) == [check_id]
+
+
+def test_disabled_bridge_vlan_filtering_fails_phase0_only(host):
+    _, root = host
+    (root / "boot/config-7.0.0").write_text(f"# {VLAN_FILTERING} is not set\n")
+    phase0 = preflight.run("00-compatibility", root)
+    assert not phase0["passed"]
+    assert failed(phase0) == [f"preflight.kernel.{VLAN_FILTERING}"]
+    assert preflight.run("01-l3-clos", root)["passed"]
+
+
+def test_unknown_kernel_config_warns_without_failing_phase0(host):
+    _, root = host
+    (root / "boot/config-7.0.0").unlink()
+    report = preflight.run("00-compatibility", root)
+    assert report["passed"]
+    [warning] = [c for c in report["checks"] if not c["passed"]]
+    assert warning["id"] == f"preflight.kernel.{VLAN_FILTERING}"
+    assert not warning["required"]
+    assert "/boot/config-7.0.0" in warning["observed"]
