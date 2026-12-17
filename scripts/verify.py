@@ -59,9 +59,13 @@ class Session:
     def vtysh(self, node: str, command: str) -> Any:
         return json.loads(self.exec(node, "vtysh", "-c", command))
 
-    def ip_json(self, node: str, tool: str, *args: str) -> Any:
-        """`ip -j ...` or `bridge -j ...`; an empty result is []."""
-        return json.loads(self.exec(node, tool, "-j", *args) or "[]")
+    def ip_json(self, node: str, tool: str, *args: str) -> list:
+        """`ip -j ...` or `bridge -j ...`, which print a JSON list, `[]` when nothing matches."""
+        out = self.exec(node, tool, "-j", *args)
+        reply = json.loads(out) if out.strip() else None
+        if not isinstance(reply, list):
+            raise ValueError(f"`{tool} -j {' '.join(args)}` printed {out.strip()[:80]!r}, not a JSON list")
+        return reply
 
     def check(self, check_id: str, node: str, expected: Any, probe: Probe, *, retry: bool = True) -> dict:
         """Run probe until it passes or the deadline expires; an error is a failed attempt."""

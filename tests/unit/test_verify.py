@@ -391,3 +391,15 @@ def test_lab01_absence_needs_the_evidence_fields(tmp_path, docker):
 
     assert checks["underlay.no-overlay", "leaf1"]["error"] == "KeyError: 'peers'"
     assert checks["underlay.host-unaddressed", "hostb"]["error"] == "KeyError: 'addr_info'"
+
+
+@pytest.mark.parametrize("reply", ["", "null", "{}", '{"ifname": "vx0"}'])
+def test_iproute2_must_print_a_json_list(tmp_path, docker, reply):
+    docker.update(healthy_underlay())
+    docker["leaf1", ("ip", "-j", "-d", "link", "show", "type", "vxlan")] = reply
+    docker["hostb", ("ip", "-j", "addr", "show", "dev", "eth1")] = reply
+
+    checks = verify(make_run(tmp_path), timeout=0)
+
+    assert failed(checks) == [("underlay.host-unaddressed", "hostb"), ("underlay.no-overlay", "leaf1")]
+    assert "not a JSON list" in by_key(checks)["underlay.no-overlay", "leaf1"]["error"]
