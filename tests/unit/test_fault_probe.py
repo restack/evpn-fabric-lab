@@ -1,15 +1,15 @@
 from pytest import approx, raises
 
-from scripts.fault_probe import REPLY_DEADLINE, assess, parse_ping, tail_streak
+from scripts.fault_probe import REPLY_DEADLINE_S, assess, parse_ping, tail_streak
 
 DST = "10.254.0.12"
+SEND_INTERVAL_S = 0.1
 
 
 def ping_log(last, lost=(), late=(), dup=(), t0=100.0):
-    """iputils `ping -n -D -O` output where seq n leaves at t0 + (n - 1) * 0.1 and replies take 0.6 ms."""
     lines = [f"PING {DST} ({DST}) from 10.254.0.11 : 120(148) bytes of data."]
     for seq in range(1, last + 1):
-        sent = t0 + (seq - 1) * 0.1
+        sent = t0 + (seq - 1) * SEND_INTERVAL_S
         if seq - 1 in set(lost) | set(late):
             lines.append(f"[{sent:.6f}] no answer yet for icmp_seq={seq - 1}")
         if seq in lost:
@@ -39,20 +39,20 @@ def test_parse_numbers_every_transmitted_probe_with_send_times():
 
 7 packets transmitted, 2 received, +1 duplicates, +1 errors, 71.4286% packet loss
 """
-    probes = parse_ping(text, DST, offset=40.0)
+    probes = parse_ping(text, DST, wall_minus_monotonic=40.0)
     assert [p.seq for p in probes] == [1, 2, 3, 4, 5, 6, 7]
     assert [p.ok for p in probes] == [True, True, False, False, False, True, False]
     assert probes[1].dups == 1 and probes[3].error == "Destination Net Unreachable"
-    sent = [p.sent for p in probes]
+    sent = [p.sent_monotonic for p in probes]
     assert sent == approx([60.0, 60.1, 60.2, 60.3, 60.5, 60.6, 60.7])
-    assert [p.estimated for p in probes] == [False, False, True, False, False, False, True]
+    assert [p.sent_interpolated for p in probes] == [False, False, True, False, False, False, True]
 
 
 def test_tail_streak_skips_probes_still_in_flight_but_not_lost_ones():
     probes = parse_ping(ping_log(30, lost=(10, 30)), DST, 0.0)
-    now = probes[-1].sent + 0.01
+    now = probes[-1].sent_monotonic + 0.01
     assert tail_streak(probes, since=100.0, now=now) == 19
-    assert tail_streak(probes, since=100.0, now=now + REPLY_DEADLINE) == 0
+    assert tail_streak(probes, since=100.0, now=now + REPLY_DEADLINE_S) == 0
     assert tail_streak(probes, since=101.45, now=now) == 14
 
 
@@ -78,7 +78,6 @@ def test_recover_fails_when_loss_outlasts_the_bound_or_traffic_is_not_sustained(
 
 
 def test_recover_bounds_loss_after_repair_like_loss_after_injection():
-    # Restoring the link must not hide a 40 s blackhole that a 3 s bound would fail at injection.
     at = marks(start=0.0, inject=2.95, injected=3.02, repair=7.95, stop=50.05)
     result = assess(parse_ping(ping_log(500, lost=range(81, 481)), DST, 0.0), at, "recover")
     ok, expected, observed = result["repair"]
@@ -131,9 +130,12 @@ def test_outage_keeps_the_restore_bound_after_repair():
 
 
 def test_gap_on_window_boundaries_keeps_last_reply_and_recovery_streak():
-    # Loss starts with the first probe after injection and ends with the last probe before repair.
-    at = marks(start=0.0, inject=3.45, injected=3.5, repair=6.15, stop=10.05)
-    result = assess(parse_ping(ping_log(100, lost=range(36, 63)), DST, 0.0), at, "outage")
+    lost = range(36, 63)
+    first_lost = (lost.start - 1) * SEND_INTERVAL_S
+    first_reply = (lost.stop - 1) * SEND_INTERVAL_S
+    at = marks(start=0.0, inject=first_lost - SEND_INTERVAL_S / 2, injected=first_lost,
+               repair=first_reply - SEND_INTERVAL_S / 2, stop=10.05)
+    result = assess(parse_ping(ping_log(100, lost=lost), DST, 0.0), at, "outage")
     assert all(ok for ok, _, _ in result.values())
     fault, repair = result["fault"][2], result["repair"][2]
     assert fault["gap_seqs"] == [36, 62] and fault["last_ok_before_gap"]["seq"] == 35
@@ -162,7 +164,6 @@ def test_streams_ending_before_injection_or_repair_fail_the_windows_they_miss():
 
 
 def test_unreported_probes_count_as_lost_after_repair():
-    # The log skips seqs 81-120 although ping transmitted them, so their send times are interpolated.
     text = "".join(line for line in ping_log(150).splitlines(keepends=True)
                    if not any(f"icmp_seq={seq} " in line for seq in range(81, 121)))
     at = marks(start=0.0, inject=2.95, injected=3.02, repair=7.95, stop=15.05)
@@ -173,7 +174,7 @@ def test_unreported_probes_count_as_lost_after_repair():
 def test_drifted_or_unmeasured_clock_fails_even_when_every_window_passes():
     at = marks(start=0.0, inject=2.95, injected=3.02, repair=7.95, stop=12.05)
     probes = parse_ping(ping_log(120), DST, 0.0)
-    for clock in (at | {"drift": 0.2}, {k: v for k, v in at.items() if k != "drift"}):
+    for clock in (at | {"drift": 0.2}, at | {"drift": -1}, {k: v for k, v in at.items() if k != "drift"}):
         assert [name for name, (ok, _, _) in assess(probes, clock, "recover").items() if not ok] == ["clock"]
 
 

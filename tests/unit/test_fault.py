@@ -34,9 +34,7 @@ def manifest(overlay="none"):
                       "hosta": hosts[0], "hostb": hosts[1]}}
 
 
-class Fabric:
-    """A run whose leaf1 forwards over whichever uplinks still have their spine end up."""
-
+class FakeRun:
     def __init__(self, path):
         self.path, self.manifest = path, manifest()
         self.down, self.shut, self.calls = set(), set(), []
@@ -115,8 +113,6 @@ class Fabric:
 
 
 class FakePopen:
-    """`docker exec` of ping or tcpdump inside the fake fabric, writing what the real tools print."""
-
     def __init__(self, fabric, argv, stdout=None, stderr=None, **_):
         self.fabric, self.returncode, self.thread = fabric, None, None
         if "ping" in argv:
@@ -151,7 +147,7 @@ class FakePopen:
                 if answered:
                     out.write(f"[{now + 0.00005:.6f}] 128 bytes from {self.dst}: icmp_seq={seq} ttl=63 time=0.05 ms\n")
                 out.flush()
-                time.sleep(fault_probe.INTERVAL)
+                time.sleep(fault_probe.INTERVAL_S)
             out.write(f"\n{seq} packets transmitted\n")
         self.returncode = 0
 
@@ -171,13 +167,13 @@ class FakePopen:
 
 @pytest.fixture
 def fabric(tmp_path, monkeypatch):
-    for name, value in dict(INTERVAL=0.01, REPLY_DEADLINE=0.1, SUSTAIN=5, RECOVERY_BOUND=0.5,
-                            RESTORE_BOUND=1.0, SETTLE=0.05).items():
+    for name, value in dict(INTERVAL_S=0.01, REPLY_DEADLINE_S=0.1, SUSTAINED_REPLIES=5, RECOVERY_BOUND_S=0.5,
+                            RESTORE_BOUND_S=1.0, SETTLE_S=0.05).items():
         monkeypatch.setattr(fault_probe, name, value)
-    for name, value in dict(CAPTURE=0.01, REROUTE_CAPTURE=0.01, OUTAGE_HOLD=0.2, POLL=0.01, BASELINE_DEADLINE=2.0,
-                            EVPN_WITHDRAW_DEADLINE=1.5).items():
+    for name, value in dict(CAPTURE_S=0.01, REROUTE_CAPTURE_S=0.01, OUTAGE_HOLD_S=0.2, POLL_S=0.01, BASELINE_DEADLINE_S=2.0,
+                            EVPN_WITHDRAW_DEADLINE_S=1.5, CONVERGENCE_TIMEOUT_S=0.5).items():
         monkeypatch.setattr(fault, name, value)
-    lab = Fabric(tmp_path)
+    lab = FakeRun(tmp_path)
     monkeypatch.setattr(fault_probe.subprocess, "Popen", lambda argv, **kw: FakePopen(lab, argv, **kw))
     return lab
 
@@ -280,11 +276,11 @@ def test_phase0_spine_down_needs_only_the_other_reflector_path_before_repair(fab
     checks = by_id(run_fault(fabric, "spine-down"))
     path, recovery = checks["fault.evpn.surviving-path"], checks["fault.probe.fault"]
     assert path["expected"] == [["10.255.0.2", "10.254.0.12"]]
-    assert path["passed"] == (withdraw_s < fault.EVPN_WITHDRAW_DEADLINE)
+    assert path["passed"] == (withdraw_s < fault.EVPN_WITHDRAW_DEADLINE_S)
     assert path["observed"]["value"] == (path["expected"] if path["passed"] else
                                          [["10.255.0.1", "10.254.0.12"], ["10.255.0.2", "10.254.0.12"]])
-    assert path["observed"]["after_s"] >= min(withdraw_s, fault.EVPN_WITHDRAW_DEADLINE)
-    assert recovery["passed"] and recovery["expected"]["recovery_bound_s"] == fault_probe.RECOVERY_BOUND
+    assert path["observed"]["after_s"] >= min(withdraw_s, fault.EVPN_WITHDRAW_DEADLINE_S)
+    assert recovery["passed"] and recovery["expected"]["recovery_bound_s"] == fault_probe.RECOVERY_BOUND_S
     others = [c for c in checks.values() if c["id"] != "fault.evpn.surviving-path" and not c["passed"]]
     assert not others and not fabric.down
 
@@ -359,7 +355,7 @@ def test_replies_return_on_any_uplink_and_requests_move_between_uplinks_only_aft
 def test_after_repair_trace_fails_without_matching_replies(fabric):
     repaired = ("spine1", "ip", "link", "set", "dev", "eth1", "up")
     fabric.echoes = lambda iface: (requests(range(1, 6)) if iface == "eth1" else []) if repaired in fabric.calls else (
-        Fabric.echoes(fabric, iface))
+        FakeRun.echoes(fabric, iface))
     checks = by_id(run_fault(fabric, "active-uplink-down"))
     after = checks["fault.uplink.after-repair"]
     assert not after["passed"] and after["observed"]["unanswered_seqs"] == [1, 2, 3, 4, 5]

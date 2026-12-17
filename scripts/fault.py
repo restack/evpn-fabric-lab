@@ -1,18 +1,3 @@
-"""Inject one named fault into a deployed lab, measure a numbered probe stream and always restore.
-
-The probe runs leaf1 VTEP -> leaf2 VTEP in Lab 01 and hosta -> hostb across the overlay in Phase 0.
-A link fails by taking its spine end down, so leaf1's port loses carrier without an admin change.
-
-- active-uplink-down: fail the leaf1 uplink that carries the probe; one ECMP next hop survives and
-  traffic recovers within RECOVERY_BOUND while the fault holds.
-- both-uplinks-down: fail both leaf1 uplinks; no reply and no packet toward leaf2's VTEP on any
-  leaf1 interface until repair, while spine1 still reaches that VTEP.
-- spine-down: take every link of the spine on the probe's path down and keep the spine running;
-  the other spine carries the traffic.
-- overlay-peer-down (route-reflector overlay only): shut leaf1's EVPN session to spine1; IPv4
-  sessions, both underlay next hops, the remote FDB entry and the traffic stay up on the path
-  reflected by spine2.
-"""
 from __future__ import annotations
 
 import json
@@ -33,12 +18,14 @@ if TYPE_CHECKING:
     from scripts.runtime import Run
 
 LEAF, REMOTE = "leaf1", "leaf2"
-BASELINE_DEADLINE = 10.0  # seconds for the stream to reach a stable baseline before any fault
-CAPTURE = 2.0             # seconds of uplink capture that locate the probe
-REROUTE_CAPTURE = 4.0
-EVPN_WITHDRAW_DEADLINE = 15.0
-OUTAGE_HOLD = 3.0         # seconds an outage is held while captures and the control flow run
-POLL = 0.2
+BASELINE_DEADLINE_S = 10.0
+CAPTURE_S = 2.0
+REROUTE_CAPTURE_S = 4.0
+EVPN_WITHDRAW_DEADLINE_S = 15.0
+OUTAGE_HOLD_S = 3.0
+POLL_S = 0.2
+MIN_TRACE_PAIRS = 3
+CONVERGENCE_TIMEOUT_S = 3.0
 
 
 @dataclass(frozen=True)
@@ -46,7 +33,7 @@ class Uplink:
     leaf_if: str
     spine: str
     spine_if: str
-    via: str  # the spine's link address, leaf1's next hop
+    next_hop: str
 
 
 @dataclass(frozen=True)
@@ -56,26 +43,24 @@ class Action:
     restore: tuple[str, ...]
 
 
-def link_down(node: str, iface: str) -> Action:
+def cut_spine_link(node: str, iface: str) -> Action:
     cmd = ("ip", "link", "set", "dev", iface)
     return Action(node, (*cmd, "down"), (*cmd, "up"))
 
 
 @dataclass
 class Plan:
-    expect: str  # uninterrupted, recover or outage, as judged by fault_probe.assess
+    expect: probe.Outcome
     actions: list[Action]
-    during: Callable[[], object]  # active checks while the fault holds
-    after: Callable[[], object]   # checks once it is repaired
+    during: Callable[[], object]
+    after: Callable[[], object]
 
 
 def legs(uplinks) -> list[list[str]]:
-    return sorted(([u.via, u.leaf_if] for u in uplinks), key=str)
+    return sorted(([u.next_hop, u.leaf_if] for u in uplinks), key=str)
 
 
-class Lab:
-    """One fault run: fabric facts from the manifest, its evidence directory and the checks it records."""
-
+class FaultRun:
     def __init__(self, run: Run, scenario: str):
         m, nodes = run.manifest, run.manifest["nodes"]
         self.run, self.overlay = run, m["overlay"]
@@ -128,11 +113,10 @@ class Lab:
             event["end_s"] = round(time.monotonic() - self.origin, 3)
         return event["ok"]
 
-    def poll(self, check_id: str, node: str, expected: object, observe: Callable[[], object],
-             ok: Callable[[object], bool] | None = None, deadline: float | None = None) -> bool:
-        """Observe until `ok` (default: equal to expected) or the deadline, then record the last observation."""
+    def poll_check(self, check_id: str, node: str, expected: object, observe: Callable[[], object],
+                   ok: Callable[[object], bool] | None = None, deadline: float | None = None) -> bool:
         ok = ok or (lambda seen: seen == expected)
-        deadline = probe.RECOVERY_BOUND if deadline is None else deadline
+        deadline = CONVERGENCE_TIMEOUT_S if deadline is None else deadline
         start = time.monotonic()
         while True:
             try:
@@ -142,7 +126,7 @@ class Lab:
             passed, now = ok(seen), time.monotonic()
             if passed or now - start >= deadline:
                 break
-            time.sleep(POLL)
+            time.sleep(POLL_S)
         return self.add(check_id, passed, node, expected,
                         {"value": seen, "at_s": round(now - self.origin, 3), "after_s": round(now - self.since, 3)})
 
@@ -166,11 +150,11 @@ class Lab:
     def fdb(self) -> list:
         return parse.remote_fdb(self.json(LEAF, "bridge", "-j", "fdb", "show"), self.remote_mac)
 
-    def trace(self, check_id: str, uplinks, rerouting: bool = False) -> Uplink | None:
+    def trace_uplink(self, check_id: str, uplinks, rerouting: bool = False) -> Uplink | None:
         _, src, dst = self.probe
-        size = 8 + probe.PAYLOAD
+        size = probe.ICMP_LENGTH
         caps = probe.capture(self.run, LEAF, [u.leaf_if for u in uplinks], "icmp or udp port 4789",
-                             REROUTE_CAPTURE if rerouting else CAPTURE, self.dir, check_id)
+                             REROUTE_CAPTURE_S if rerouting else CAPTURE_S, self.dir, check_id)
         seen, sent, answered = {}, set(), set()
         for iface, (out, err) in caps.items():
             found = [e for e in parse.echoes(out) if e["length"] == size]
@@ -182,11 +166,11 @@ class Lab:
                            "seqs": [min(seqs), max(seqs)] if seqs else None,
                            "capture": self.rel(f"{check_id}-{LEAF}-{iface}.txt")}
         used = [u for u in uplinks if seen[u.leaf_if]["requests"]]
-        hit = used[0] if len(used) == 1 and seen[used[0].leaf_if]["requests"] >= probe.STREAK else None
-        passed = ((hit or rerouting) and len(sent & answered) >= probe.STREAK
+        hit = used[0] if len(used) == 1 and seen[used[0].leaf_if]["requests"] >= MIN_TRACE_PAIRS else None
+        passed = ((hit or rerouting) and len(sent & answered) >= MIN_TRACE_PAIRS
                   and all(s["capture_ran"] for s in seen.values()))
-        expected = {"uplinks_carrying_requests": "at least 1" if rerouting else 1, "min_packets": probe.STREAK,
-                    "min_answered_requests": probe.STREAK, "replies_on": "any traced uplink",
+        expected = {"uplinks_carrying_requests": "at least 1" if rerouting else 1, "min_packets": MIN_TRACE_PAIRS,
+                    "min_answered_requests": MIN_TRACE_PAIRS, "replies_on": "any traced uplink",
                     "every_capture_ran": True, "probe": {"src": src, "dst": dst, "icmp_length": size}}
         self.add(check_id, passed, LEAF, expected,
                  {"uplinks": seen, "answered": len(sent & answered),
@@ -194,31 +178,30 @@ class Lab:
                   "carrier": hit.leaf_if if passed and hit else None})
         return hit if passed else None
 
-    def underlay_plan(self, expect: str, actions: list[Action], failed: list[Uplink], extra=()) -> Plan:
+    def underlay_plan(self, expect: probe.Outcome, actions: list[Action], failed: list[Uplink], extra=()) -> Plan:
         survivors = [u for u in self.uplinks if u not in failed]
 
         def during() -> None:
-            self.poll("fault.link.carrier", LEAF, {u.leaf_if: "DOWN" for u in failed}, lambda: self.carrier(failed))
+            self.poll_check("fault.link.carrier", LEAF, {u.leaf_if: "DOWN" for u in failed}, lambda: self.carrier(failed))
             if survivors:
-                self.poll("fault.ecmp.survivor", LEAF, {"frr": legs(survivors), "kernel": legs(survivors)},
-                          self.nexthops)
-                self.trace("fault.uplink.survivor", survivors)
+                self.poll_check("fault.ecmp.survivor", LEAF, {"frr": legs(survivors), "kernel": legs(survivors)},
+                                self.nexthops)
+                self.trace_uplink("fault.uplink.survivor", survivors)
             for check in extra:
                 check()
 
         def after() -> None:
-            self.poll("fault.ecmp.restored", LEAF, {"frr": legs(self.uplinks), "kernel": legs(self.uplinks)},
-                      self.nexthops, deadline=probe.RESTORE_BOUND)
-            self.trace("fault.uplink.after-repair", self.uplinks, rerouting=True)
+            self.poll_check("fault.ecmp.restored", LEAF, {"frr": legs(self.uplinks), "kernel": legs(self.uplinks)},
+                            self.nexthops, deadline=probe.RESTORE_BOUND_S)
+            self.trace_uplink("fault.uplink.after-repair", self.uplinks, rerouting=True)
 
         return Plan(expect, actions, during, after)
 
     def isolated(self) -> None:
-        """Both uplinks are down: no route, no packet toward the remote VTEP, while a spine still reaches it."""
-        self.poll("fault.path.unreachable", LEAF, f"route get {self.remote} from {self.local} fails",
-                  lambda: self.json(LEAF, "ip", "-j", "route", "get", self.remote, "from", self.local),
-                  ok=lambda seen: isinstance(seen, dict) and parse.no_route(seen.get("error", "")))
-        out, err = probe.capture(self.run, LEAF, ["any"], f"dst host {self.remote}", OUTAGE_HOLD, self.dir,
+        self.poll_check("fault.path.unreachable", LEAF, f"route get {self.remote} from {self.local} fails",
+                        lambda: self.json(LEAF, "ip", "-j", "route", "get", self.remote, "from", self.local),
+                        ok=lambda seen: isinstance(seen, dict) and parse.no_route(seen.get("error", "")))
+        out, err = probe.capture(self.run, LEAF, ["any"], f"dst host {self.remote}", OUTAGE_HOLD_S, self.dir,
                                  "fault.path.no-leak")["any"]
         leaked, ran, counts = parse.packets(out), parse.capture_ran(err, "any"), parse.capture_counts(err)
         silent = {"captured": 0, "received by filter": 0, "dropped by kernel": 0}
@@ -239,38 +222,38 @@ class Lab:
                  {"dst": self.remote, "transmitted": 5, "received": 5}, got, self.rel("fault.control.txt"))
 
 
-def plan_active_uplink(lab: Lab) -> Plan | None:
-    u = lab.trace("fault.uplink.in-use", lab.uplinks)
-    return u and lab.underlay_plan("recover", [link_down(u.spine, u.spine_if)], [u])
+def plan_active_uplink(lab: FaultRun) -> Plan | None:
+    u = lab.trace_uplink("fault.uplink.in-use", lab.uplinks)
+    return u and lab.underlay_plan("recover", [cut_spine_link(u.spine, u.spine_if)], [u])
 
 
-def plan_both_uplinks(lab: Lab) -> Plan:
-    return lab.underlay_plan("outage", [link_down(u.spine, u.spine_if) for u in lab.uplinks], list(lab.uplinks),
+def plan_both_uplinks(lab: FaultRun) -> Plan:
+    return lab.underlay_plan("outage", [cut_spine_link(u.spine, u.spine_if) for u in lab.uplinks], list(lab.uplinks),
                              [lab.isolated])
 
 
-def plan_spine(lab: Lab) -> Plan | None:
-    u = lab.trace("fault.uplink.in-use", lab.uplinks)
+def plan_spine(lab: FaultRun) -> Plan | None:
+    u = lab.trace_uplink("fault.uplink.in-use", lab.uplinks)
     if not u:
         return None
     links = [link for link in lab.run.manifest["links"] if link["a"] == u.spine]
-    actions = [link_down(u.spine, link["a_if"]) for link in links]
+    actions = [cut_spine_link(u.spine, link["a_if"]) for link in links]
     peers = {link["b_ip"] for link in links}
     offline = ("Active", "Connect", "Idle")
-    extra = [lambda: lab.poll("fault.spine.isolated", u.spine, {"peers": sorted(peers), "states": offline},
-                              lambda: lab.sessions("ipv4 unicast", u.spine),
-                              ok=lambda seen: set(seen) == peers and all(s in offline for s in seen.values()))]
+    extra = [lambda: lab.poll_check("fault.spine.isolated", u.spine, {"peers": sorted(peers), "states": offline},
+                                    lambda: lab.sessions("ipv4 unicast", u.spine),
+                                    ok=lambda seen: set(seen) == peers and all(s in offline for s in seen.values()))]
     if lab.overlay != "none":
         other = next(rid for spine, rid in lab.rr.items() if spine != u.spine)
-        extra.append(lambda: lab.poll("fault.evpn.surviving-path", LEAF, [[other, lab.remote]], lab.evpn_paths,
-                                      deadline=EVPN_WITHDRAW_DEADLINE))
+        extra.append(lambda: lab.poll_check("fault.evpn.surviving-path", LEAF, [[other, lab.remote]], lab.evpn_paths,
+                                            deadline=EVPN_WITHDRAW_DEADLINE_S))
     return lab.underlay_plan("recover", actions, [u], extra)
 
 
-def plan_overlay_peer(lab: Lab) -> Plan | None:
+def plan_overlay_peer(lab: FaultRun) -> Plan | None:
     down, up = (lab.rr[u.spine] for u in lab.uplinks)
     both = sorted([[down, lab.remote], [up, lab.remote]], key=str)
-    if not lab.poll("fault.evpn.baseline", LEAF, both, lab.evpn_paths, deadline=0):
+    if not lab.poll_check("fault.evpn.baseline", LEAF, both, lab.evpn_paths, deadline=0):
         return None
     fdb = lab.fdb()
     if not lab.add("fault.fdb.baseline", fdb and all(e[1] == lab.remote for e in fdb), LEAF,
@@ -280,24 +263,24 @@ def plan_overlay_peer(lab: Lab) -> Plan | None:
     action = Action(LEAF, (*vty, f"neighbor {down} shutdown"), (*vty, f"no neighbor {down} shutdown"))
 
     def during() -> None:
-        lab.poll("fault.bgp.overlay-down", LEAF, {down: "Idle (Admin)", up: "Established"},
-                 lambda: lab.sessions("l2vpn evpn"))
-        lab.poll("fault.bgp.underlay-up", LEAF, {u.via: "Established" for u in lab.uplinks},
-                 lambda: lab.sessions("ipv4 unicast"))
-        lab.poll("fault.evpn.surviving-path", LEAF, [[up, lab.remote]], lab.evpn_paths)
-        lab.poll("fault.fdb.unchanged", LEAF, fdb, lab.fdb)
-        lab.poll("fault.ecmp.intact", LEAF, {"frr": legs(lab.uplinks), "kernel": legs(lab.uplinks)}, lab.nexthops)
+        lab.poll_check("fault.bgp.overlay-down", LEAF, {down: "Idle (Admin)", up: "Established"},
+                       lambda: lab.sessions("l2vpn evpn"))
+        lab.poll_check("fault.bgp.underlay-up", LEAF, {u.next_hop: "Established" for u in lab.uplinks},
+                       lambda: lab.sessions("ipv4 unicast"))
+        lab.poll_check("fault.evpn.surviving-path", LEAF, [[up, lab.remote]], lab.evpn_paths)
+        lab.poll_check("fault.fdb.unchanged", LEAF, fdb, lab.fdb)
+        lab.poll_check("fault.ecmp.intact", LEAF, {"frr": legs(lab.uplinks), "kernel": legs(lab.uplinks)}, lab.nexthops)
 
     def after() -> None:
-        lab.poll("fault.bgp.overlay-restored", LEAF,
-                 {"sessions": {down: "Established", up: "Established"}, "paths": both},
-                 lambda: {"sessions": lab.sessions("l2vpn evpn"), "paths": lab.evpn_paths()},
-                 deadline=probe.RESTORE_BOUND)
+        lab.poll_check("fault.bgp.overlay-restored", LEAF,
+                       {"sessions": {down: "Established", up: "Established"}, "paths": both},
+                       lambda: {"sessions": lab.sessions("l2vpn evpn"), "paths": lab.evpn_paths()},
+                       deadline=probe.RESTORE_BOUND_S)
 
     return Plan("uninterrupted", [action], during, after)
 
 
-SCENARIOS: dict[str, Callable[[Lab], Plan | None]] = {
+SCENARIOS: dict[str, Callable[[FaultRun], Plan | None]] = {
     "active-uplink-down": plan_active_uplink,
     "both-uplinks-down": plan_both_uplinks,
     "spine-down": plan_spine,
@@ -322,7 +305,7 @@ def _handling(handler: Callable[[int, object], object], *signums: int) -> Iterat
             signal.signal(signum, old)
 
 
-def _inject(lab: Lab, stream: probe.Stream, plan: Plan) -> None:
+def _inject(lab: FaultRun, stream: probe.Stream, plan: Plan) -> None:
     applied: list[Action] = []
     nodes = ",".join(sorted({a.node for a in plan.actions}))
     try:
@@ -334,10 +317,10 @@ def _inject(lab: Lab, stream: probe.Stream, plan: Plan) -> None:
         lab.add("fault.inject", True, nodes, [[a.node, *a.apply] for a in plan.actions], lab.events[-len(applied):])
         plan.during()
         if plan.expect == "outage":
-            time.sleep(max(0.0, stream.marks["injected"] + probe.SETTLE + OUTAGE_HOLD - time.monotonic()))
+            time.sleep(max(0.0, stream.marks["injected"] + probe.SETTLE_S + OUTAGE_HOLD_S - time.monotonic()))
         else:
-            stream.wait_streak(stream.marks["injected"], probe.SUSTAIN, stream.marks["inject"] + probe.RECOVERY_BOUND
-                               + (probe.SUSTAIN + 1) * probe.INTERVAL + probe.REPLY_DEADLINE)
+            stream.wait_streak(stream.marks["injected"], probe.SUSTAINED_REPLIES, stream.marks["inject"] + probe.RECOVERY_BOUND_S
+                               + (probe.SUSTAINED_REPLIES + 1) * probe.INTERVAL_S + probe.REPLY_DEADLINE_S)
     finally:
         deferred: list[int] = []
         with _handling(lambda signum, frame: deferred.append(signum), signal.SIGINT, signal.SIGTERM):
@@ -354,25 +337,23 @@ def _inject(lab: Lab, stream: probe.Stream, plan: Plan) -> None:
         if deferred:
             signal.raise_signal(deferred[0])
     plan.after()
-    stream.wait_streak(stream.marks["repair"], probe.SUSTAIN, stream.marks["repair"] + probe.RESTORE_BOUND
-                       + (probe.SUSTAIN + 1) * probe.INTERVAL + probe.REPLY_DEADLINE)
+    stream.wait_streak(stream.marks["repair"], probe.SUSTAINED_REPLIES, stream.marks["repair"] + probe.RESTORE_BOUND_S
+                       + (probe.SUSTAINED_REPLIES + 1) * probe.INTERVAL_S + probe.REPLY_DEADLINE_S)
 
 
 def fault(run: Run, scenario: str) -> list[dict]:
-    """Run one named fault against a deployed lab and return its checks. The fabric is restored even on
-    errors and interrupts; evidence goes to faults/<scenario>/<id>/ under the run directory."""
     if scenario not in SCENARIOS:
         raise ValueError(f"unknown fault scenario {scenario!r}; expected one of: {', '.join(SCENARIOS)}")
     if scenario == "overlay-peer-down" and run.manifest.get("overlay") != "ibgp":
         raise ValueError(f"{scenario} needs the route-reflector overlay 'ibgp', not {run.manifest.get('overlay')!r}")
-    lab = Lab(run, scenario)
+    lab = FaultRun(run, scenario)
     stream, plan = None, None
     with _handling(_interrupt, signal.SIGTERM):
         try:
             node, src, dst = lab.probe
             stream = probe.Stream(run, node, src, dst, lab.dir / "probe.log")
             lab.origin = lab.since = stream.marks["start"]
-            if not stream.wait_streak(lab.origin, probe.SUSTAIN, lab.origin + BASELINE_DEADLINE):
+            if not stream.wait_streak(lab.origin, probe.SUSTAINED_REPLIES, lab.origin + BASELINE_DEADLINE_S):
                 raise TimeoutError("probe baseline did not stabilize before the injection deadline")
             plan = SCENARIOS[scenario](lab)
             if plan:
