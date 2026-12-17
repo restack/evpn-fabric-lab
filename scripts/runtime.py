@@ -1,0 +1,104 @@
+"""Shared handle on one lab run: its artifact directory and Docker access to its nodes."""
+
+from __future__ import annotations
+
+import json
+import re
+import shlex
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ARTIFACTS = ROOT / "artifacts"
+LABS = {"00-compatibility": "p0", "01-l3-clos": "l1"}
+SCENARIOS = {
+    "00-compatibility": ("active-uplink-down", "both-uplinks-down", "spine-down", "overlay-peer-down"),
+    "01-l3-clos": ("active-uplink-down", "both-uplinks-down", "spine-down"),
+}
+_RUN_ID = re.compile(r"[a-z0-9]{1,12}")
+
+
+def check_lab(lab: str) -> str:
+    if lab not in LABS:
+        raise ValueError(f"unknown LAB {lab!r}; expected one of: {', '.join(LABS)}")
+    return lab
+
+
+def check_run_id(run_id: str) -> str:
+    if not _RUN_ID.fullmatch(run_id):
+        raise ValueError(f"invalid RUN_ID {run_id!r}; expected 1-12 lower-case letters or digits")
+    return run_id
+
+
+def topology_name(lab: str, run_id: str) -> str:
+    return f"efl-{LABS[check_lab(lab)]}-{check_run_id(run_id)}"
+
+
+def tail(text: str, lines: int = 20) -> str:
+    return "\n".join(text.strip().splitlines()[-lines:])
+
+
+def docker(*argv: str, timeout: float) -> subprocess.CompletedProcess[str]:
+    """Run the Docker CLI without a shell or TTY. Raises RuntimeError only if it cannot run or times out."""
+    try:
+        return subprocess.run(
+            ["docker", *argv],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError("docker CLI not found on PATH") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"`docker {shlex.join(argv)}` timed out after {timeout:g}s") from exc
+
+
+class Run:
+    """One rendered or deployed lab, rooted at the directory that holds its manifest.json."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path).resolve()
+        manifest = json.loads((self.path / "manifest.json").read_text())
+        expected = topology_name(manifest.get("lab", ""), manifest.get("run_id", ""))
+        if manifest.get("name") != expected or not isinstance(manifest.get("nodes"), dict):
+            raise ValueError(f"{self.path / 'manifest.json'}: expected name {expected!r} and a nodes mapping")
+        self.manifest = manifest
+
+    @property
+    def lab(self) -> str:
+        return self.manifest["lab"]
+
+    @property
+    def run_id(self) -> str:
+        return self.manifest["run_id"]
+
+    @property
+    def name(self) -> str:
+        return self.manifest["name"]
+
+    @property
+    def topology(self) -> Path:
+        return self.path / "topology.clab.yml"
+
+    def container(self, node: str) -> str:
+        if node not in self.manifest["nodes"]:
+            raise ValueError(f"{node!r} is not a node of {self.name}")
+        return f"clab-{self.name}-{node}"
+
+    def exec(self, node: str, *argv: str, timeout: float = 10) -> str:
+        """Stdout of argv run in the node's container, with no shell or TTY."""
+        if not argv:
+            raise ValueError("exec needs a command")
+        container = self.container(node)
+        command = shlex.join(argv)
+        try:
+            proc = docker("exec", container, *argv, timeout=timeout)
+        except RuntimeError as exc:
+            raise RuntimeError(f"{node}: `{command}` in {container}: {exc}") from exc
+        if proc.returncode != 0:
+            detail = tail(proc.stderr) or tail(proc.stdout) or "no output"
+            raise RuntimeError(f"{node}: `{command}` in {container} exited {proc.returncode}: {detail}")
+        return proc.stdout

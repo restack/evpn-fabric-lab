@@ -1,0 +1,104 @@
+import json
+import subprocess
+
+import pytest
+
+from scripts.runtime import Run, check_lab, check_run_id, topology_name
+
+
+def write_manifest(path, **overrides):
+    manifest = {
+        "lab": "01-l3-clos",
+        "run_id": "demo",
+        "name": "efl-l1-demo",
+        "nodes": {"leaf1": {"role": "leaf"}, "hosta": {"role": "host"}},
+        "links": [],
+        **overrides,
+    }
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "manifest.json").write_text(json.dumps(manifest))
+    return path
+
+
+@pytest.fixture
+def docker_calls(monkeypatch):
+    calls = []
+    reply = {"returncode": 0, "stdout": "out\n", "stderr": ""}
+
+    def fake_run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        if isinstance(reply.get("raise"), BaseException):
+            raise reply["raise"]
+        return subprocess.CompletedProcess(argv, reply["returncode"], reply["stdout"], reply["stderr"])
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    return calls, reply
+
+
+@pytest.mark.parametrize("run_id", ["a", "demo", "abc123", "z" * 12])
+def test_accepts_lowercase_alphanumeric_run_ids(run_id):
+    assert check_run_id(run_id) == run_id
+
+
+@pytest.mark.parametrize("run_id", ["", "Demo", "a-b", "a_b", "z" * 13, "../x", "a b", "a;rm", "a\n"])
+def test_rejects_unsafe_run_ids(run_id):
+    with pytest.raises(ValueError, match="RUN_ID"):
+        check_run_id(run_id)
+
+
+def test_rejects_unknown_lab():
+    with pytest.raises(ValueError, match="00-compatibility, 01-l3-clos"):
+        check_lab("02-static-vxlan")
+
+
+def test_topology_names_follow_the_contract():
+    assert topology_name("00-compatibility", "demo") == "efl-p0-demo"
+    assert topology_name("01-l3-clos", "x1") == "efl-l1-x1"
+
+
+def test_run_exposes_manifest_and_container_names(tmp_path):
+    run = Run(write_manifest(tmp_path / "run"))
+    assert run.path.is_absolute()
+    assert run.manifest["name"] == run.name == "efl-l1-demo"
+    assert run.topology == run.path / "topology.clab.yml"
+    assert run.container("leaf1") == "clab-efl-l1-demo-leaf1"
+    with pytest.raises(ValueError, match="spine9"):
+        run.container("spine9")
+
+
+def test_run_rejects_manifest_whose_name_does_not_match_its_run(tmp_path):
+    with pytest.raises(ValueError, match="efl-l1-demo"):
+        Run(write_manifest(tmp_path / "run", name="fabric"))
+
+
+def test_exec_passes_argv_to_docker_without_shell_or_tty(tmp_path, docker_calls):
+    calls, _ = docker_calls
+    run = Run(write_manifest(tmp_path / "run"))
+    assert run.exec("leaf1", "vtysh", "-c", "show bgp summary json; reboot", timeout=3) == "out\n"
+    argv, kwargs = calls[0]
+    assert argv == ["docker", "exec", "clab-efl-l1-demo-leaf1", "vtysh", "-c", "show bgp summary json; reboot"]
+    assert kwargs["timeout"] == 3
+    assert kwargs["stdin"] is subprocess.DEVNULL
+    assert not kwargs.get("shell")
+
+
+def test_exec_failure_names_node_command_exit_code_and_stderr(tmp_path, docker_calls):
+    _, reply = docker_calls
+    reply.update(returncode=127, stderr="exec: \"vtysh\": executable file not found\n")
+    run = Run(write_manifest(tmp_path / "run"))
+    with pytest.raises(RuntimeError) as err:
+        run.exec("hosta", "vtysh", "-c", "show version")
+    message = str(err.value)
+    for part in ("hosta", "vtysh -c 'show version'", "clab-efl-l1-demo-hosta", "exited 127", "executable file not found"):
+        assert part in message
+
+
+def test_exec_timeout_and_missing_docker_raise_runtime_error(tmp_path, docker_calls):
+    _, reply = docker_calls
+    run = Run(write_manifest(tmp_path / "run"))
+    reply["raise"] = subprocess.TimeoutExpired(["docker"], 2)
+    with pytest.raises(RuntimeError, match="timed out after 2s"):
+        run.exec("leaf1", "sleep", "9", timeout=2)
+    reply["raise"] = FileNotFoundError("docker")
+    with pytest.raises(RuntimeError, match="docker CLI not found"):
+        run.exec("leaf1", "true")
