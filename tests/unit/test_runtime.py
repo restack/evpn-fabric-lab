@@ -1,5 +1,7 @@
 import json
+import os
 import subprocess
+import sys
 
 import pytest
 
@@ -93,6 +95,16 @@ def test_exec_passes_argv_to_docker_without_shell_or_tty(tmp_path, docker_calls)
     assert kwargs["timeout"] == 3
     assert kwargs["stdin"] is subprocess.DEVNULL
     assert not kwargs.get("shell")
+
+
+def test_restore_command_is_outside_the_terminal_interrupt_group(tmp_path, monkeypatch):
+    client = tmp_path / "docker"
+    client.write_text(f"#!{sys.executable}\nimport os\nprint(os.getpgrp())\n")
+    client.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    run = Run(write_manifest(tmp_path / "run"))
+    process_group = run.exec("leaf1", "ip", "link", "set", "dev", "eth1", "up")
+    assert int(process_group) != os.getpgrp()
 
 
 def test_exec_failure_names_node_command_exit_code_and_stderr(tmp_path, docker_calls):

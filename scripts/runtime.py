@@ -66,6 +66,7 @@ def docker(*argv: str, timeout: float) -> subprocess.CompletedProcess[str]:
             text=True,
             errors="replace",
             stdin=subprocess.DEVNULL,
+            process_group=0,
             timeout=timeout,
             check=False,
         )

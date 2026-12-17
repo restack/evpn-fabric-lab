@@ -227,7 +227,7 @@ class Stream:
         self.offset = time.time() - time.monotonic()
         self.marks = {"start": time.monotonic()}
         with log.open("wb") as out:
-            self.proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+            self.proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, process_group=0)
 
     def mark(self, name: str) -> float:
         self.marks[name] = time.monotonic()
