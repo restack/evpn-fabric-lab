@@ -379,7 +379,7 @@ def test_lab01_rejects_evpn_peers_vxlan_devices_and_host_addresses(tmp_path, doc
     observed = by_key(checks)
     assert observed["underlay.no-overlay", "spine1"]["observed"] == {"evpn_peers": ["10.255.0.11"], "vxlan": []}
     assert observed["underlay.no-overlay", "leaf2"]["observed"] == {"evpn_peers": [], "vxlan": ["vx0"]}
-    assert observed["underlay.host-unaddressed", "hosta"]["observed"] == {"ifname": "eth1", "ipv4": ["192.168.10.11"]}
+    assert observed["underlay.host-unaddressed", "hosta"]["observed"] == {"ifname": ["eth1"], "ipv4": ["192.168.10.11"]}
 
 
 def test_lab01_absence_needs_the_evidence_fields(tmp_path, docker):
@@ -403,3 +403,32 @@ def test_iproute2_must_print_a_json_list(tmp_path, docker, reply):
 
     assert failed(checks) == [("underlay.host-unaddressed", "hostb"), ("underlay.no-overlay", "leaf1")]
     assert "not a JSON list" in by_key(checks)["underlay.no-overlay", "leaf1"]["error"]
+
+
+@pytest.mark.parametrize("summary", [None, [], {"peers": []}, {"peers": None}])
+def test_lab01_evpn_absence_needs_an_object_with_a_peer_mapping(tmp_path, docker, summary):
+    docker.update(healthy_underlay())
+    docker["spine2", vtysh("show bgp l2vpn evpn summary json")] = summary
+    docker["leaf2", vtysh("show bgp l2vpn evpn summary json")] = {"routerId": "10.255.0.12", "as": 65102, "peers": {}}
+
+    checks = verify(make_run(tmp_path), timeout=0)
+
+    assert failed(checks) == [("underlay.no-overlay", "spine2")]
+    assert by_key(checks)["underlay.no-overlay", "spine2"]["error"].startswith("TypeError")
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [[], [{"ifname": "eth0", "addr_info": []}], [{"ifname": "eth1", "addr_info": {}}]],
+    ids=["no-interface", "other-interface", "addr-info-object"],
+)
+def test_idle_host_needs_its_access_interface_with_addr_info(tmp_path, docker, reply):
+    docker.update(healthy_underlay())
+    docker["hosta", ("ip", "-j", "addr", "show", "dev", "eth1")] = reply
+    docker["hostb", ("ip", "-j", "addr", "show", "dev", "eth1")] = [
+        {"ifname": "eth1", "addr_info": [{"family": "inet6", "local": "fe80::1", "prefixlen": 64, "scope": "link"}]}
+    ]
+
+    checks = verify(make_run(tmp_path), timeout=0)
+
+    assert failed(checks) == [("underlay.host-unaddressed", "hosta")]

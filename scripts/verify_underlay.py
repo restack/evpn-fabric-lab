@@ -182,7 +182,9 @@ def overlay_absent(session: Session) -> list[dict]:
 
         def probe(node: str = node) -> tuple[bool, Any]:
             summary = session.vtysh(node, "show bgp l2vpn evpn summary json")
-            peers = summary["peers"] if summary else {}
+            peers = {} if summary == {} else summary["peers"]
+            if not isinstance(peers, dict):
+                raise TypeError(f"EVPN summary peers are {type(peers).__name__}, not a mapping")
             vxlan = session.ip_json(node, "ip", "-d", "link", "show", "type", "vxlan")
             observed = {"evpn_peers": sorted(peers), "vxlan": sorted(link["ifname"] for link in vxlan)}
             return observed == {"evpn_peers": [], "vxlan": []}, observed
@@ -193,12 +195,13 @@ def overlay_absent(session: Session) -> list[dict]:
 
             def probe(host: str = host, ifname: str = ifname) -> tuple[bool, Any]:
                 links = session.ip_json(host, "ip", "addr", "show", "dev", ifname)
-                addresses = [
-                    addr["local"] for link in links for addr in link["addr_info"] if addr["family"] == "inet"
-                ]
-                return not addresses, {"ifname": ifname, "ipv4": addresses}
+                if not all(isinstance(link["addr_info"], list) for link in links):
+                    raise TypeError(f"addr_info of {ifname} is not a list")
+                names = [link["ifname"] for link in links]
+                addresses = [addr["local"] for link in links for addr in link["addr_info"] if addr["family"] == "inet"]
+                return names == [ifname] and not addresses, {"ifname": names, "ipv4": addresses}
 
-            results.append(session.check("underlay.host-unaddressed", host, {"ifname": ifname, "ipv4": []}, probe))
+            results.append(session.check("underlay.host-unaddressed", host, {"ifname": [ifname], "ipv4": []}, probe))
     return results
 
 
