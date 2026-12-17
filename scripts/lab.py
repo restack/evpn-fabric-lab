@@ -3,7 +3,8 @@
 LAB, RUN_ID and SCENARIO come from the environment (or --lab, --run-id, --scenario) and are
 validated before use. Docker and Containerlab run without a shell. A command touches a run's
 containers only after every container carrying the run's name proves it was deployed from the
-run's own topology file.
+run's own topology file, and acts on a run only while its topology and manifest still match what
+make up deployed.
 """
 
 from __future__ import annotations
@@ -173,7 +174,7 @@ def check_topology(path: Path, name: str) -> dict:
 
 
 def check_identity(run: Run) -> None:
-    """Refuse destructive work when the topology or manifest differs from what make up deployed."""
+    """Refuse a run whose topology or manifest differs from what make up deployed."""
     recorded = read_json(run.path / "run.json", {}).get("inputs", {})
     changed = [name for name in ("topology.clab.yml", "manifest.json") if not recorded.get(name) or sha256(run.path / name) != recorded[name]]
     if changed:
@@ -406,8 +407,14 @@ def down(lab: str, run_id: str | None, artifacts: Path) -> str:
         if read_json(path / "run.json", {}).get("state") == "down":
             return f"{lab} run {path.name} is already down; evidence kept in {path}"
         if not (path / "manifest.json").is_file():
-            record(path, "down", detail="nothing was rendered or deployed")
-            return f"{lab} run {path.name} had nothing deployed"
+            leftovers = [c.get("Name", "").lstrip("/") for c in carrying(topology_name(lab, path.name))]
+            if leftovers:
+                raise RuntimeError(
+                    f"{path / 'manifest.json'} is missing, so nothing proves {', '.join(leftovers)} belong to this run; "
+                    "restore the manifest or remove them yourself"
+                )
+            record(path, "down", detail="no manifest, and no container carries the run's name")
+            return f"{lab} run {path.name} has no manifest and nothing in Docker carries its name"
         run = open_run(path, lab)
         owned = owned_by(run)
         if owned:
@@ -572,7 +579,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return dispatch(args)
-    except (RuntimeError, ValueError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
@@ -606,6 +613,7 @@ def dispatch(args: argparse.Namespace) -> int:
         raise RuntimeError(f"{lab} has no active run; start one with make up LAB={lab}")
     with locked(path):
         run = open_run(path, lab)
+        check_identity(run)
         if args.command == "collect":
             dest, problems = collect(run)
             print(f"collected {run.name} into {dest}")
@@ -615,7 +623,6 @@ def dispatch(args: argparse.Namespace) -> int:
         require_running(run)
         if args.command == "verify":
             return 0 if run_step(run, {"command": "verify", "phase": "baseline"}, verify_step(run, args.timeout))["passed"] else 1
-        check_identity(run)
         return 0 if fault(run, args.scenario, args.timeout) else 1
 
 

@@ -325,7 +325,7 @@ def test_down_is_repeatable_and_leaves_other_labs_networks_and_evidence_alone(ho
 
 
 @pytest.mark.parametrize("edit", ["topology.clab.yml", "manifest.json"])
-def test_destructive_commands_refuse_a_topology_or_manifest_changed_since_up(host, monkeypatch, capsys, edit):
+def test_commands_refuse_a_topology_or_manifest_changed_since_up(host, monkeypatch, capsys, edit):
     assert lab.main(["up", "--run-id", "demo"]) == 0
     path = run_dir("demo") / edit
     if edit == "topology.clab.yml":
@@ -333,12 +333,27 @@ def test_destructive_commands_refuse_a_topology_or_manifest_changed_since_up(hos
     else:
         path.write_text(path.read_text().replace('"overlay": "none"', '"overlay": "ibgp"'))
     injected = []
-    use_modules(monkeypatch, fault=lambda run, scenario: injected.append(scenario))
-    assert lab.main(["fault", "--scenario", "spine-down"]) == 1
-    assert lab.main(["down"]) == 1
-    assert capsys.readouterr().err.count(f"{edit} in {run_dir('demo')} changed since make up") == 2
-    assert host.clab_calls("destroy") == [] and injected == []
+    verified = use_modules(monkeypatch, fault=lambda run, scenario: injected.append(scenario))
+    commands = (["verify"], ["fault", "--scenario", "spine-down"], ["collect"], ["down"])
+    assert [lab.main(command) for command in commands] == [1, 1, 1, 1]
+    assert capsys.readouterr().err.count(f"{edit} in {run_dir('demo')} changed since make up") == len(commands)
+    assert host.clab_calls("destroy") == [] and injected == [] and verified == []
+    assert not (run_dir("demo") / "collect").exists() and not (run_dir("demo") / "results.json").exists()
     assert run_state("demo")["state"] == "up"
+
+
+def test_down_keeps_a_deployed_run_whose_manifest_is_missing_until_its_containers_are_gone(host, monkeypatch, capsys):
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    (run_dir("demo") / "manifest.json").unlink()
+    use_modules(monkeypatch)
+    assert lab.main(["down"]) == 1
+    assert lab.main(["verify"]) == 1
+    err = capsys.readouterr().err
+    assert "manifest.json" in err and "clab-efl-l1-demo-leaf1" in err
+    assert host.clab_calls("destroy") == [] and run_state("demo")["state"] == "up"
+    host.containers.clear()
+    assert lab.main(["down"]) == 0
+    assert host.clab_calls("destroy") == [] and run_state("demo")["state"] == "down"
 
 
 @pytest.mark.parametrize("stdout", ["", "[]\n"])
