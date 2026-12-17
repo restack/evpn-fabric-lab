@@ -369,7 +369,7 @@ def test_reflected_paths_carry_origin_rt_rd_and_reflector_evidence(tmp_path, wir
 
 def test_reflection_needs_both_spines_local_preference_and_the_origin_rd(tmp_path, wire):
     responses = healthy_overlay()
-    type3 = f"[3]:[0]:[32]:[10.254.0.11]"
+    type3 = "[3]:[0]:[32]:[10.254.0.11]"
     responses["leaf2", ("vtysh", "-c", "show bgp l2vpn evpn route detail type 3 json")] = evpn_route(
         type3, "leaf1", spines=("10.255.0.1",)
     )

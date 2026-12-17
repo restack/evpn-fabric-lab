@@ -254,7 +254,9 @@ def test_up_rejects_an_existing_run_or_containers_already_using_the_name(host, m
     ],
 )
 def test_up_refuses_a_topology_that_reaches_outside_the_lab(host, monkeypatch, capsys, unsafe):
-    render = lambda lab_name, run_id, out: fake_render(lab_name, run_id, out, unsafe(topology_name(lab_name, run_id)))
+    def render(lab_name, run_id, out):
+        return fake_render(lab_name, run_id, out, unsafe(topology_name(lab_name, run_id)))
+
     monkeypatch.setitem(sys.modules, "scripts.render", types.SimpleNamespace(render=render))
     assert lab.main(["up", "--run-id", "bad"]) == 1
     assert "unsafe to deploy" in capsys.readouterr().err

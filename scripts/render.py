@@ -351,7 +351,10 @@ def _build(lab: str, run_id: str, fabric: Fabric, images: dict[str, str]) -> tup
         "topology": {
             "defaults": {"kind": "linux", "network-mode": "none", "cmd": "sleep infinity"},
             "nodes": topology_nodes,
-            "links": [{"endpoints": [f"{l.a}:{l.a_if}", f"{l.b}:{l.b_if}"], "mtu": l.mtu} for l in fabric.links],
+            "links": [
+                {"endpoints": [f"{link.a}:{link.a_if}", f"{link.b}:{link.b_if}"], "mtu": link.mtu}
+                for link in fabric.links
+            ],
         },
     }
     manifest = {
@@ -363,15 +366,15 @@ def _build(lab: str, run_id: str, fabric: Fabric, images: dict[str, str]) -> tup
         "nodes": {node.name: _manifest_node(node, evpn, rds) for node in fabric.nodes.values()},
         "links": [
             {
-                "a": l.a,
-                "a_if": l.a_if,
-                "a_ip": _address(l.ip(l.a)),
-                "b": l.b,
-                "b_if": l.b_if,
-                "b_ip": _address(l.ip(l.b)),
-                "mtu": l.mtu,
+                "a": link.a,
+                "a_if": link.a_if,
+                "a_ip": _address(link.ip(link.a)),
+                "b": link.b,
+                "b_if": link.b_if,
+                "b_ip": _address(link.ip(link.b)),
+                "mtu": link.mtu,
             }
-            for l in fabric.links
+            for link in fabric.links
         ],
     }
     if evpn:

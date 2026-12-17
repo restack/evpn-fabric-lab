@@ -89,7 +89,8 @@ def test_topology_is_isolated_and_wired_like_the_manifest(lab):
         }
         assert out.joinpath(name, "bootstrap.sh").is_file()
     assert topology["topology"]["links"] == [
-        {"endpoints": [f"{l['a']}:{l['a_if']}", f"{l['b']}:{l['b_if']}"], "mtu": l["mtu"]} for l in manifest["links"]
+        {"endpoints": [f"{link['a']}:{link['a_if']}", f"{link['b']}:{link['b_if']}"], "mtu": link["mtu"]}
+        for link in manifest["links"]
     ]
 
 
