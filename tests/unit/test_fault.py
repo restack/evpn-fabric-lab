@@ -10,34 +10,39 @@ from scripts import fault, fault_probe
 from scripts.fault import fault as run_fault
 
 UPLINKS = {"eth1": ("spine1", "eth1", "10.0.0.0"), "eth2": ("spine2", "eth1", "10.0.0.2")}
+RRS = ("10.255.0.1", "10.255.0.2")
+HOSTB_MAC = "02:00:00:00:10:12"
 
 
 def manifest(overlay="none"):
-    host = {"role": "host", "ip": None, "mac": None}
+    lab, name = ("01-l3-clos", "efl-l1-t") if overlay == "none" else ("00-compatibility", "efl-p0-t")
+    hosts = [{"role": "host", "ip": None, "mac": None}] * 2 if overlay == "none" else [
+        {"role": "host", "ip": "192.168.10.11", "mac": "02:00:00:00:10:11"},
+        {"role": "host", "ip": "192.168.10.12", "mac": HOSTB_MAC}]
     links = [{"a": s, "a_if": sif, "a_ip": via, "b": "leaf1", "b_if": lif, "b_ip": None, "mtu": 1600}
              for lif, (s, sif, via) in UPLINKS.items()]
     links += [{"a": "spine1", "a_if": "eth2", "a_ip": "10.0.0.4", "b": "leaf2", "b_if": "eth1", "b_ip": "10.0.0.5"},
               {"a": "spine2", "a_if": "eth2", "a_ip": "10.0.0.6", "b": "leaf2", "b_if": "eth2", "b_ip": "10.0.0.7"},
               {"a": "leaf1", "a_if": "eth3", "a_ip": None, "b": "hosta", "b_if": "eth1", "b_ip": None}]
-    return {"lab": "01-l3-clos", "run_id": "t", "name": "efl-l1-t", "overlay": overlay, "vni": 10010, "links": links,
+    return {"lab": lab, "run_id": "t", "name": name, "overlay": overlay, "vni": 10010, "links": links,
             "nodes": {"spine1": {"role": "spine", "asn": 65000, "router_id": "10.255.0.1"},
                       "spine2": {"role": "spine", "asn": 65000, "router_id": "10.255.0.2"},
                       "leaf1": {"role": "leaf", "asn": 65101, "router_id": "10.255.0.11", "vtep": "10.254.0.11"},
                       "leaf2": {"role": "leaf", "asn": 65102, "router_id": "10.255.0.12", "vtep": "10.254.0.12"},
-                      "hosta": host, "hostb": host}}
+                      "hosta": hosts[0], "hostb": hosts[1]}}
 
 
 class Fabric:
-    """A Lab 01 run whose leaf1 forwards over whichever uplinks still have their spine end up."""
+    """A run whose leaf1 forwards over whichever uplinks still have their spine end up."""
 
     def __init__(self, path):
         self.path, self.manifest = path, manifest()
-        self.down, self.calls = set(), []
-        self.stale_frr, self.raise_on, self.deaf = False, None, set()
+        self.down, self.shut, self.calls = set(), set(), []
+        self.stale_frr, self.raise_on, self.deaf, self.stuck = False, None, set(), set()
         self.stopped = threading.Event()
 
     def container(self, node):
-        return f"clab-efl-l1-t-{node}"
+        return f"clab-{self.manifest['name']}-{node}"
 
     def up(self):
         return [lif for lif, (s, sif, _) in UPLINKS.items() if (s, sif) not in self.down]
@@ -49,8 +54,10 @@ class Fabric:
         up = self.up()
         hops = [{"gateway": UPLINKS[i][2], "dev": i, "flags": []} for i in up]
         match argv:
-            case ("ip", "link", "set", "dev", iface, state):
+            case ("ip", "link", "set", "dev", iface, state) if (node, iface) not in self.stuck:
                 (self.down.add if state == "down" else self.down.discard)((node, iface))
+                return ""
+            case ("ip", "link", "set", "dev", _, _):
                 return ""
             case ("ip", "-j", "link", "show", "dev", iface):
                 return json.dumps([{"ifname": iface, "operstate": "UP" if iface in up else "DOWN"}])
@@ -66,6 +73,25 @@ class Fabric:
                 if not up:
                     raise RuntimeError(f"{node}: `ip ...` exited 2: RTNETLINK answers: Network unreachable")
                 return json.dumps([{"dst": "10.254.0.12", "gateway": hops[0]["gateway"]}])
+            case ("vtysh", "-c", "configure terminal", "-c", "router bgp 65101", "-c", command):
+                (self.shut.discard if command.startswith("no ") else self.shut.add)(command.split()[-2])
+                return ""
+            case ("vtysh", "-c", "show bgp l2vpn evpn summary json"):
+                return json.dumps({"peers": {rr: {"state": "Idle (Admin)" if rr in self.shut else "Established"}
+                                             for rr in RRS}})
+            case ("vtysh", "-c", "show bgp ipv4 unicast summary json"):
+                peers = ({via: lif in up for lif, (_, _, via) in UPLINKS.items()} if node == "leaf1" else
+                         {link["b"]: (node, link["a_if"]) not in self.down for link in self.manifest["links"]
+                          if link["a"] == node})
+                return json.dumps({"peers": {p: {"state": "Established" if ok else "Active"} for p, ok in peers.items()}})
+            case ("vtysh", "-c", "show bgp l2vpn evpn route type 2 json"):
+                prefix = f"[2]:[0]:[48]:[{HOSTB_MAC}]"
+                paths = [[{"valid": True, "peerId": rr, "nexthops": [{"ip": "10.254.0.12"}]}]
+                         for rr in RRS if rr not in self.shut]
+                return json.dumps({"10.255.0.12:10010": {prefix: {"prefix": prefix, "paths": paths}}})
+            case ("bridge", "-j", "fdb", "show"):
+                return json.dumps([{"mac": HOSTB_MAC, "ifname": "vx0", "vlan": 10, "master": "br0"},
+                                   {"mac": HOSTB_MAC, "ifname": "vx0", "dst": "10.254.0.12", "src_vni": 10010}])
             case ("ping", *_):
                 return "5 packets transmitted, 5 received, 0% packet loss\n"
             case ("kill", "-INT", _):
@@ -80,7 +106,7 @@ class FakePopen:
     def __init__(self, fabric, argv, stdout=None, stderr=None, **_):
         self.fabric, self.returncode, self.thread = fabric, None, None
         if "ping" in argv:
-            self.log = Path(stdout.name)
+            self.log, self.dst = Path(stdout.name), argv[-1]
             self.thread = threading.Thread(target=self.ping, daemon=True)
             self.thread.start()
             return
@@ -104,7 +130,7 @@ class FakePopen:
                     out.write(f"[{now:.6f}] no answer yet for icmp_seq={seq - 1}\n")
                 answered = bool(self.fabric.up())
                 if answered:
-                    out.write(f"[{now + 0.00005:.6f}] 128 bytes from 10.254.0.12: icmp_seq={seq} ttl=63 time=0.05 ms\n")
+                    out.write(f"[{now + 0.00005:.6f}] 128 bytes from {self.dst}: icmp_seq={seq} ttl=63 time=0.05 ms\n")
                 out.flush()
                 time.sleep(fault_probe.INTERVAL)
             out.write(f"\n{seq} packets transmitted\n")
@@ -170,6 +196,35 @@ def test_both_uplinks_down_proves_isolation_then_recovery_after_repair(fabric):
     assert checks["fault.probe.fault"]["observed"]["dark"]["replied"] == 0
     assert checks["fault.probe.repair"]["observed"]["recovered"] is not None
     assert not fabric.down
+
+
+def test_spine_down_isolates_the_carrying_spine_and_keeps_it_running(fabric):
+    checks = by_id(run_fault(fabric, "spine-down"))
+    assert all(c["passed"] for c in checks.values()), [c for c in checks.values() if not c["passed"]]
+    links = [call for call in fabric.calls if call[1:4] == ("ip", "link", "set")]
+    assert [(n, args[-2], args[-1]) for n, *args in links] == [
+        ("spine1", "eth1", "down"), ("spine1", "eth2", "down"), ("spine1", "eth2", "up"), ("spine1", "eth1", "up")]
+    assert checks["fault.spine.isolated"]["observed"]["value"] == {"leaf1": "Active", "leaf2": "Active"}
+    assert checks["fault.ecmp.survivor"]["observed"]["value"]["frr"] == [["10.0.0.2", "eth2"]]
+
+
+def test_spine_down_fails_when_the_spine_keeps_a_session(fabric):
+    fabric.stuck = {("spine1", "eth2")}
+    checks = by_id(run_fault(fabric, "spine-down"))
+    assert not checks["fault.spine.isolated"]["passed"]
+    assert checks["fault.spine.isolated"]["observed"]["value"] == {"leaf1": "Active", "leaf2": "Established"}
+
+
+def test_overlay_peer_down_shuts_one_reflector_session_and_keeps_traffic(fabric):
+    fabric.manifest = manifest("ibgp")
+    checks = by_id(run_fault(fabric, "overlay-peer-down"))
+    assert all(c["passed"] for c in checks.values()), [c for c in checks.values() if not c["passed"]]
+    sessions = [call[-1] for call in fabric.calls if "configure terminal" in call]
+    assert sessions == ["neighbor 10.255.0.1 shutdown", "no neighbor 10.255.0.1 shutdown"] and not fabric.shut
+    assert checks["fault.evpn.surviving-path"]["observed"]["value"] == [["10.255.0.2", "10.254.0.12"]]
+    assert checks["fault.fdb.unchanged"]["observed"]["value"] == [["vx0", "10.254.0.12", 10010]]
+    assert checks["fault.probe.fault"]["observed"]["lost"] == 0
+    assert_recorded(fabric, list(checks.values()), "overlay-peer-down")
 
 
 def test_unconverged_survivor_fails_the_check_but_still_restores(fabric):
