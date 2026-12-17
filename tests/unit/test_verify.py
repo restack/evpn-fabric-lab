@@ -23,8 +23,8 @@ LAB01 = {
         "spine2": {"role": "spine", "asn": 65000, "router_id": "10.255.0.2", "vtep": None},
         "leaf1": {"role": "leaf", "asn": 65101, "router_id": "10.255.0.11", "vtep": "10.254.0.11"},
         "leaf2": {"role": "leaf", "asn": 65102, "router_id": "10.255.0.12", "vtep": "10.254.0.12"},
-        "hosta": {"role": "host", "ip": "192.168.10.11", "mac": "02:00:00:00:10:11"},
-        "hostb": {"role": "host", "ip": "192.168.10.12", "mac": "02:00:00:00:10:12"},
+        "hosta": {"role": "host", "ip": None, "mac": None},
+        "hostb": {"role": "host", "ip": None, "mac": None},
     },
     "links": [
         {"a": "spine1", "a_if": "eth1", "a_ip": "10.0.0.0", "b": "leaf1", "b_if": "eth1", "b_ip": "10.0.0.1", "mtu": 1600},
@@ -45,6 +45,7 @@ PEERS = {
 UPLINKS = {"leaf1": [("10.0.0.0", "eth1"), ("10.0.0.2", "eth2")], "leaf2": [("10.0.0.4", "eth1"), ("10.0.0.6", "eth2")]}
 LOCAL = {"leaf1": ("10.255.0.11", "10.254.0.11"), "leaf2": ("10.255.0.12", "10.254.0.12")}
 REMOTE = {"leaf1": LOCAL["leaf2"], "leaf2": LOCAL["leaf1"]}
+AS_PATH = {"leaf1": "65000 65102", "leaf2": "65000 65101"}
 SPINE_LOOPBACKS = {"spine1": "10.255.0.1/32", "spine2": "10.255.0.2/32"}
 LEAF_LOOPBACKS = ["10.254.0.11/32", "10.254.0.12/32", "10.255.0.11/32", "10.255.0.12/32"]
 PING_ARGS = ("ping", "-n", "-c", "3", "-i", "0.2", "-w", "3", "-I")
@@ -81,6 +82,12 @@ def healthy_underlay():
             {"dst": "10.0.0.0/31", "dev": "eth1", "protocol": "kernel", "scope": "link"},
             *({"dst": p.removesuffix("/32"), "nhid": 20, "protocol": "bgp"} for p in routes),
         ]
+        responses[node, vtysh("show bgp l2vpn evpn summary json")] = {}
+        responses[node, ("ip", "-j", "-d", "link", "show", "type", "vxlan")] = "[]\n"
+    for host in ("hosta", "hostb"):
+        responses[host, ("ip", "-j", "addr", "show", "dev", "eth1")] = [
+            {"ifname": "eth1", "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"], "addr_info": []}
+        ]
     for leaf, hops in UPLINKS.items():
         router_id, vtep = LOCAL[leaf]
         remote_router_id, remote_vtep = REMOTE[leaf]
@@ -88,8 +95,14 @@ def healthy_underlay():
         responses[leaf, vtysh(f"show bgp ipv4 unicast {prefix} json")] = {
             "prefix": prefix,
             "paths": [
-                {"valid": True, "multipath": True, "bestpath": {"overall": True}, "nexthops": [{"ip": hops[0][0]}]},
-                {"valid": True, "multipath": True, "nexthops": [{"ip": hops[1][0]}]},
+                {
+                    "aspath": {"string": AS_PATH[leaf]},
+                    "valid": True,
+                    "multipath": True,
+                    "bestpath": {"overall": True},
+                    "nexthops": [{"ip": hops[0][0]}],
+                },
+                {"aspath": {"string": AS_PATH[leaf]}, "valid": True, "multipath": True, "nexthops": [{"ip": hops[1][0]}]},
             ],
         }
         responses[leaf, vtysh(f"show ip route {prefix} json")] = {
@@ -163,6 +176,8 @@ UNDERLAY_KEYS = sorted(
         for name in ("bgp-ecmp", "zebra-ecmp", "kernel-ecmp", "route-get", "ping-router", "ping-vtep")
         for leaf in UPLINKS
     ]
+    + [("underlay.no-overlay", node) for node in PEERS]
+    + [("underlay.host-unaddressed", host) for host in ("hosta", "hostb")]
 )
 
 
@@ -188,7 +203,10 @@ def test_ecmp_checks_report_each_layer(tmp_path, docker):
 
     checks = by_key(verify(make_run(tmp_path), timeout=0))
 
-    assert checks["underlay.bgp-ecmp", "leaf1"]["observed"]["nexthops"] == ["10.0.0.0", "10.0.0.2"]
+    assert checks["underlay.bgp-ecmp", "leaf1"]["observed"]["used"] == [
+        ["10.0.0.0", "65000 65102"],
+        ["10.0.0.2", "65000 65102"],
+    ]
     assert checks["underlay.zebra-ecmp", "leaf2"]["observed"]["nexthops"] == [["10.0.0.4", "eth1"], ["10.0.0.6", "eth2"]]
     assert checks["underlay.kernel-ecmp", "leaf1"]["observed"] == {
         "nhid": 25,
@@ -331,3 +349,34 @@ def test_each_verification_keeps_its_own_evidence(tmp_path, docker):
     verify(run, timeout=0)
 
     assert len(list((run.path / "verify").iterdir())) == 2
+
+
+def test_remote_vtep_paths_need_the_exact_as_path(tmp_path, docker):
+    docker.update(healthy_underlay())
+    docker["leaf2", vtysh("show bgp ipv4 unicast 10.254.0.11/32 json")]["paths"][1]["aspath"]["string"] = "65000 65101 65101"
+
+    checks = verify(make_run(tmp_path), timeout=0)
+
+    assert failed(checks) == [("underlay.bgp-ecmp", "leaf2")]
+    assert by_key(checks)["underlay.bgp-ecmp", "leaf2"]["observed"]["used"][1] == ["10.0.0.6", "65000 65101 65101"]
+
+
+def test_lab01_rejects_evpn_peers_vxlan_devices_and_host_addresses(tmp_path, docker):
+    docker.update(healthy_underlay())
+    docker["spine1", vtysh("show bgp l2vpn evpn summary json")] = {"peers": {"10.255.0.11": {"state": "Active"}}}
+    docker["leaf2", ("ip", "-j", "-d", "link", "show", "type", "vxlan")] = [{"ifname": "vx0"}]
+    docker["hosta", ("ip", "-j", "addr", "show", "dev", "eth1")] = [
+        {"ifname": "eth1", "addr_info": [{"family": "inet", "local": "192.168.10.11", "prefixlen": 24}]}
+    ]
+
+    checks = verify(make_run(tmp_path), timeout=0)
+
+    assert failed(checks) == [
+        ("underlay.host-unaddressed", "hosta"),
+        ("underlay.no-overlay", "leaf2"),
+        ("underlay.no-overlay", "spine1"),
+    ]
+    observed = by_key(checks)
+    assert observed["underlay.no-overlay", "spine1"]["observed"] == {"evpn_peers": ["10.255.0.11"], "vxlan": []}
+    assert observed["underlay.no-overlay", "leaf2"]["observed"] == {"evpn_peers": [], "vxlan": ["vx0"]}
+    assert observed["underlay.host-unaddressed", "hosta"]["observed"] == {"ifname": "eth1", "ipv4": ["192.168.10.11"]}

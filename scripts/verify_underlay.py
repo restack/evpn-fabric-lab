@@ -16,16 +16,19 @@ def nodes(manifest: dict, *roles: str) -> list[str]:
     return sorted(name for name, node in manifest["nodes"].items() if node["role"] in roles)
 
 
-def fabric_links(manifest: dict, node: str) -> list[tuple[str, str, str]]:
-    """(local interface, peer node, peer address) for each routed link of node."""
+def node_links(manifest: dict, node: str) -> list[tuple[str, str, str | None]]:
+    """(local interface, peer node, peer address or None) for each link of node."""
     found = []
     for link in manifest["links"]:
-        if link.get("a_ip") is None:
-            continue
         for local, remote in (("a", "b"), ("b", "a")):
             if link[local] == node:
-                found.append((link[f"{local}_if"], link[remote], link[f"{remote}_ip"]))
-    return sorted(found)
+                found.append((link[f"{local}_if"], link[remote], link.get(f"{remote}_ip")))
+    return sorted(found, key=lambda link: link[0])
+
+
+def fabric_links(manifest: dict, node: str) -> list[tuple[str, str, str]]:
+    """The routed links of node."""
+    return [link for link in node_links(manifest, node) if link[2]]
 
 
 def loopbacks(manifest: dict, node: str) -> list[str]:
@@ -120,18 +123,20 @@ def _ecmp(session: Session, leaf: str, remote: str) -> list[dict]:
     manifest = session.manifest
     source, target = manifest["nodes"][leaf]["vtep"], manifest["nodes"][remote]["vtep"]
     prefix = f"{target}/32"
-    uplinks = sorted([ip, ifname] for ifname, _, ip in fabric_links(manifest, leaf))
-    gateways = [ip for ip, _ in uplinks]
+    links = fabric_links(manifest, leaf)
+    uplinks = sorted([ip, ifname] for ifname, _, ip in links)
+    remote_asn = manifest["nodes"][remote]["asn"]
+    as_paths = sorted([ip, f"{manifest['nodes'][spine]['asn']} {remote_asn}"] for _, spine, ip in links)
 
     def bgp() -> tuple[bool, Any]:
         paths = session.vtysh(leaf, f"show bgp ipv4 unicast {prefix} json").get("paths", [])
         used = sorted(
-            hop["ip"]
+            [hop["ip"], path["aspath"]["string"]]
             for path in paths
             if path.get("valid") and (path.get("multipath") or path.get("bestpath", {}).get("overall"))
             for hop in path["nexthops"]
         )
-        return used == gateways, {"paths": len(paths), "nexthops": used}
+        return used == as_paths, {"paths": len(paths), "used": used}
 
     def zebra() -> tuple[bool, Any]:
         routes = session.vtysh(leaf, f"show ip route {prefix} json").get(prefix, [])
@@ -162,11 +167,38 @@ def _ecmp(session: Session, leaf: str, remote: str) -> list[dict]:
         return hop in uplinks, {"nexthop": hop}
 
     return [
-        session.check("underlay.bgp-ecmp", leaf, {"prefix": prefix, "nexthops": gateways}, bgp),
+        session.check("underlay.bgp-ecmp", leaf, {"prefix": prefix, "used": as_paths}, bgp),
         session.check("underlay.zebra-ecmp", leaf, {"prefix": prefix, "nexthops": uplinks}, zebra),
         session.check("underlay.kernel-ecmp", leaf, {"prefix": prefix, "nexthops": uplinks}, kernel),
         session.check("underlay.route-get", leaf, {"src": source, "dst": target, "one_of": uplinks}, route_get),
     ]
+
+
+def overlay_absent(session: Session) -> list[dict]:
+    """Lab 01 runs no overlay: no EVPN peers or VXLAN devices on routers, no IPv4 on host access ports."""
+    manifest = session.manifest
+    results = []
+    for node in nodes(manifest, "spine", "leaf"):
+
+        def probe(node: str = node) -> tuple[bool, Any]:
+            peers = session.vtysh(node, "show bgp l2vpn evpn summary json").get("peers", {})
+            vxlan = session.ip_json(node, "ip", "-d", "link", "show", "type", "vxlan")
+            observed = {"evpn_peers": sorted(peers), "vxlan": sorted(link["ifname"] for link in vxlan)}
+            return observed == {"evpn_peers": [], "vxlan": []}, observed
+
+        results.append(session.check("underlay.no-overlay", node, {"evpn_peers": [], "vxlan": []}, probe))
+    for host in nodes(manifest, "host"):
+        for ifname, _, _ in node_links(manifest, host):
+
+            def probe(host: str = host, ifname: str = ifname) -> tuple[bool, Any]:
+                links = session.ip_json(host, "ip", "addr", "show", "dev", ifname)
+                addresses = [
+                    addr["local"] for link in links for addr in link.get("addr_info", []) if addr.get("family") == "inet"
+                ]
+                return not addresses, {"ifname": ifname, "ipv4": addresses}
+
+            results.append(session.check("underlay.host-unaddressed", host, {"ifname": ifname, "ipv4": []}, probe))
+    return results
 
 
 def _resolve(nhid: int, objects: list[dict]) -> list[dict]:

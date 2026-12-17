@@ -93,8 +93,10 @@ class Session:
 
 
 def verify(run: Run, *, timeout: float = 45) -> list[dict]:
-    """Check the lab's underlay against its manifest, polling each condition until the shared deadline."""
+    """Check the lab against its manifest, polling each condition until the shared deadline."""
     session = Session(run, timeout)
     checks = verify_underlay.checks(session)
+    if run.manifest["overlay"] == "none":
+        checks += verify_underlay.overlay_absent(session)
     (session.dir / "checks.json").write_text(json.dumps(checks, indent=2) + "\n")
     return checks
