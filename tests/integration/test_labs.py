@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.lab import check_identity, open_run, require_running, write_json
+from scripts.lab import check_identity, now, open_run, require_running, write_json
 
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.skipif(
@@ -16,6 +16,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 LINK_FAULTS = ("active-uplink-down", "both-uplinks-down", "spine-down")
+VETHS = ("ip", "-j", "link", "show", "type", "veth")
 
 
 def resources(name):
@@ -30,6 +31,31 @@ def resources(name):
         {n for n in networks.split() if n == f"{name}-mgmt"},
         {p.name for p in Path("/run/netns").glob(f"clab-{name}-*")},
     )
+
+
+def host_veths():
+    links = json.loads(subprocess.check_output(VETHS, text=True))
+    if not isinstance(links, list) or not all(isinstance(link, dict) and isinstance(link.get("ifindex"), int) for link in links):
+        raise ValueError(f"{' '.join(VETHS)} did not return a list of links with an ifindex: {links!r:.300}")
+    fields = ("ifindex", "ifname", "link_netnsid", "master")
+    return {"at": now(), "links": [{key: link[key] for key in fields if key in link} for link in links]}
+
+
+def record_host_veths(path, before, timeout=5):
+    known = {link["ifindex"] for link in before["links"]}
+    deadline = time.monotonic() + timeout
+    while True:
+        after = host_veths()
+        added = [link for link in after["links"] if link["ifindex"] not in known]
+        if not added or time.monotonic() >= deadline:
+            break
+        time.sleep(0.25)
+    present = {link["ifindex"] for link in after["links"]}
+    removed = [link for link in before["links"] if link["ifindex"] not in present]
+    write_json(path / "host-veths.json", {
+        "command": " ".join(VETHS), "before": before, "after": after, "added": added, "removed": removed,
+    })
+    return added
 
 
 def check_origin_withdrawal(path, make):
@@ -118,6 +144,8 @@ def test_deploy_faults_and_clean_redeploy(lab, slug, scenarios):
         name = f"efl-{slug}-{run_id}"
         path = ROOT / "artifacts" / lab / run_id
         assert not path.exists() and not any(resources(name))
+        veths = host_veths()
+        leftover = None
 
         def make(target, *args, reject=False):
             command = ["make", "--no-print-directory", target, f"LAB={lab}", f"RUN_ID={run_id}", *args]
@@ -144,6 +172,8 @@ def test_deploy_faults_and_clean_redeploy(lab, slug, scenarios):
         finally:
             if (path / "run.json").exists():
                 make("down")
+                leftover = record_host_veths(path, veths)
+        assert leftover == [], f"host veths absent before deployment remain after teardown, maybe another process's: {leftover}"
         assert not any(resources(name))
         assert not (path / f"clab-{name}").exists()
         assert not Path(f"/etc/ssh/ssh_config.d/clab-{name}.conf").exists()
