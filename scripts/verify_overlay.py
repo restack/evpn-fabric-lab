@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import TYPE_CHECKING, Any
 
 from scripts.verify_capture import VXLAN_PORT, Capture, decode, frames
@@ -46,8 +47,8 @@ def _sessions(session: Session, node: str) -> dict:
     """Leaves peer with every spine loopback and spines with every leaf loopback, all in the shared EVPN AS."""
     manifest = session.manifest
     asn = manifest["evpn"]["asn"]
-    role = "leaf" if manifest["nodes"][node]["role"] == "spine" else "spine"
-    peers = sorted(manifest["nodes"][peer]["router_id"] for peer in nodes(manifest, role))
+    peer_role = "leaf" if manifest["nodes"][node]["role"] == "spine" else "spine"
+    peers = sorted(manifest["nodes"][peer]["router_id"] for peer in nodes(manifest, peer_role))
     expected = {ip: {"remoteAs": asn, "localAs": asn, "state": "Established"} for ip in peers}
 
     def probe() -> tuple[bool, Any]:
@@ -191,32 +192,48 @@ def _capture(session: Session, hosts: list[str], leaf_of: dict[str, str]) -> dic
             "vni": manifest["evpn"]["vni"],
             "inner_src_mac": manifest["nodes"][src]["mac"],
             "inner_dst_mac": manifest["nodes"][dst]["mac"],
+            "inner_vlan": None,
             "kind": kind,
             "inner_src": manifest["nodes"][src]["ip"],
             "inner_dst": manifest["nodes"][dst]["ip"],
         }
 
-    flows = [flow(src, dst, "icmp-echo-request") for src, dst in directions]
-    flows += [flow(dst, src, "icmp-echo-reply") for src, dst in directions]
+    requests = [flow(src, dst, "icmp-echo-request") for src, dst in directions]
+    replies = [flow(dst, src, "icmp-echo-reply") for src, dst in directions]
 
     def probe() -> tuple[bool, Any]:
         captures = [Capture(session.run.container(leaf), ifname, CAPTURE_SECONDS) for ifname in uplinks]
         pings = [_traffic(session, src, dst) for src, dst in directions]
         finished = [(capture, *capture.finish()) for capture in captures]
-        listening, packets, seen = {}, {}, []
+        listening, complete, decoded = {}, {}, {}
         for capture, pcap, log in finished:
             session.save(leaf, f"vxlan-{capture.iface}.pcap", pcap)
             session.save(leaf, f"vxlan-{capture.iface}.log", log)
             listening[capture.iface] = capture.listening
-            decoded = [d for d in map(decode, frames(pcap)) if d] if capture.listening else []
-            packets[capture.iface] = len(decoded)
-            seen += decoded
-        unique = [json.loads(text) for text in sorted({json.dumps(d, sort_keys=True) for d in seen})]
-        session.save(leaf, "vxlan-decoded.json", json.dumps(unique, indent=2) + "\n")
-        observed = {"listening": listening, "vxlan_packets": packets, "flows": unique, "pings": pings}
-        return all(listening.values()) and all(f in unique for f in flows), observed
+            records = frames(pcap) if capture.listening else []
+            complete[capture.iface] = bool(re.search(rf"^{len(records)} packets? captured$", log, re.M))
+            decoded[capture.iface] = [packet for packet in map(decode, records) if packet]
+        session.save(leaf, "vxlan-decoded.json", json.dumps(decoded, indent=2) + "\n")
 
-    return session.check("overlay.vxlan-capture", leaf, {"uplinks": uplinks, "flows": flows}, probe)
+        def echoes(expected: dict) -> set[tuple[int, int]]:
+            return {
+                (packet["icmp_id"], packet["icmp_seq"])
+                for packets in decoded.values() for packet in packets
+                if expected.items() <= packet.items()
+            }
+
+        matches = {
+            host: [list(pair) for pair in sorted(echoes(request) & echoes(reply))]
+            for host, request, reply in zip(hosts, requests, replies, strict=True)
+        }
+        observed = {
+            "listening": listening, "complete": complete, "pings": pings, "matched_echoes": matches,
+            "vxlan_packets": {dev: len(packets) for dev, packets in decoded.items()},
+        }
+        return all(listening.values()) and all(complete.values()) and all(matches.values()), observed
+
+    expected = {"uplinks": uplinks, "flows": requests + replies, "matched_echoes_per_host_min": 1}
+    return session.check("overlay.vxlan-capture", leaf, expected, probe)
 
 
 def _traffic(session: Session, src: str, dst: str) -> dict:

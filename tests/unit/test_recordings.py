@@ -48,6 +48,8 @@ def test_recorded_arp_and_ping():
     packets = [decode(frame) for frame in frames((FIXTURES / "phase0.pcap").read_bytes())]
     assert [p["kind"] for p in packets] == ["arp-request", "arp-reply", "icmp-echo-request", "icmp-echo-reply"]
     assert {(p["dport"], p["vni"]) for p in packets} == {(4789, 10010)}
+    assert all(p["inner_vlan"] is None for p in packets)
+    assert {(p["icmp_id"], p["icmp_seq"]) for p in packets[2:]} == {(47772, 1)}
     assert [(p["outer_src"], p["inner_src"], p["inner_dst"]) for p in packets[2:]] == [
         ("10.254.0.11", "192.168.10.11", "192.168.10.12"),
         ("10.254.0.12", "192.168.10.12", "192.168.10.11"),

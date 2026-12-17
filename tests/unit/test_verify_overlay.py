@@ -75,10 +75,12 @@ def vxlan(outer_src, outer_dst, vni, inner, dport=4789):
     return ether("aa:c1:ab:00:00:01", "aa:c1:ab:00:00:02", 0x0800, ipv4(outer_src, outer_dst, 17, udp))
 
 
-def echo(src, dst, icmp_type):
+def echo(src, dst, icmp_type, *, identifier=1, sequence=1, vlan=None):
     (src_ip, src_mac, src_leaf), (dst_ip, dst_mac, dst_leaf) = HOST[src], HOST[dst]
-    icmp = bytes([icmp_type, 0, 0, 0, 0, 1, 0, 1]) + bytes(56)
+    icmp = struct.pack("!BBHHH", icmp_type, 0, 0, identifier, sequence) + bytes(56)
     inner = ether(dst_mac, src_mac, 0x0800, ipv4(src_ip, dst_ip, 1, icmp))
+    if vlan is not None:
+        inner = inner[:12] + struct.pack("!HH", 0x8100, vlan) + inner[12:]
     return vxlan(LEAF[src_leaf][1], LEAF[dst_leaf][1], 10010, inner)
 
 
@@ -102,6 +104,7 @@ def flow(src, dst, kind):
         "outer_dst": LEAF[dst_leaf][1],
         "dport": 4789,
         "vni": 10010,
+        "inner_vlan": None,
         "inner_src_mac": src_mac,
         "inner_dst_mac": dst_mac,
         "kind": kind,
@@ -111,8 +114,10 @@ def flow(src, dst, kind):
 
 
 def test_decodes_icmp_inside_vxlan():
-    assert decode(echo("hosta", "hostb", 8)) == flow("hosta", "hostb", "icmp-echo-request")
-    assert decode(echo("hostb", "hosta", 0)) == flow("hostb", "hosta", "icmp-echo-reply")
+    fields = {"icmp_id": 1, "icmp_seq": 1}
+    assert decode(echo("hosta", "hostb", 8)) == {**flow("hosta", "hostb", "icmp-echo-request"), **fields}
+    assert decode(echo("hostb", "hosta", 0)) == {**flow("hostb", "hosta", "icmp-echo-reply"), **fields}
+    assert decode(echo("hosta", "hostb", 8, vlan=10))["inner_vlan"] == 10
 
 
 def test_decodes_flooded_arp_behind_a_vlan_tag():
@@ -149,6 +154,8 @@ def test_reads_pcap_in_either_byte_order():
         (b"", "shorter than its 24-byte header"),
         (b"\x0a\x0d\x0d\x0a" + bytes(28), "not a pcap file"),
         (pcap([], linktype=276), "not Ethernet"),
+        (pcap([]) + bytes(15), "truncated packet header"),
+        (pcap([echo("hosta", "hostb", 8)])[:-1], "truncated packet data"),
     ],
 )
 def test_rejects_unreadable_pcap(data, message):
@@ -316,7 +323,9 @@ def wire(monkeypatch):
         def finish(self):
             if not self.listening:
                 return b"", f"tcpdump: {self.iface}: No such device exists\n"
-            return pcap(traffic.get(self.iface, [])), f"tcpdump: listening on {self.iface}\n"
+            packets = traffic.get(self.iface, [])
+            log = f"tcpdump: listening on {self.iface}, link-type EN10MB\n{len(packets)} packets captured\n"
+            return pcap(packets), log
 
     monkeypatch.setattr(verify_overlay, "Capture", FakeCapture)
     return traffic, deaf
@@ -452,11 +461,29 @@ def test_capture_decodes_both_uplinks_and_keeps_the_pcaps(tmp_path, wire):
     assert check["passed"]
     assert check["observed"]["listening"] == {"eth1": True, "eth2": True}
     assert check["observed"]["vxlan_packets"] == {"eth1": 3, "eth2": 2}
-    assert flow("hosta", "hostb", "icmp-echo-request") in check["observed"]["flows"]
+    assert check["observed"]["matched_echoes"] == {"hosta": [[1, 1]], "hostb": [[1, 1]]}
     assert [ping["received"] for ping in check["observed"]["pings"]] == [3, 3]
     pcaps = {path.rsplit("/", 1)[1]: path for path in check["evidence"].split() if path.endswith(".pcap")}
     assert sorted(pcaps) == ["vxlan-eth1.pcap", "vxlan-eth2.pcap"]
     assert frames((tmp_path / pcaps["vxlan-eth1.pcap"]).read_bytes()) == HEALTHY_TRAFFIC["eth1"]
+
+
+@pytest.mark.parametrize("fields", [{"identifier": 13}, {"sequence": 13}, {"vlan": 10}])
+def test_reply_must_match_the_untagged_request_across_links(tmp_path, wire, fields):
+    traffic, _ = wire
+    traffic["eth2"][0] = echo("hostb", "hosta", 0, **fields)
+    assert failed(overlay_checks(tmp_path, healthy_overlay())) == [("overlay.vxlan-capture", "leaf1")]
+
+
+def test_capture_must_include_all_reported_records(tmp_path, wire, monkeypatch):
+    finish = verify_overlay.Capture.finish
+
+    def missing_record(capture):
+        data, log = finish(capture)
+        return data, log.replace("3 packets captured", "4 packets captured")
+
+    monkeypatch.setattr(verify_overlay.Capture, "finish", missing_record)
+    assert failed(overlay_checks(tmp_path, healthy_overlay())) == [("overlay.vxlan-capture", "leaf1")]
 
 
 @pytest.mark.parametrize("fault", ["no-replies", "deaf-uplink", "wrong-vni"])
