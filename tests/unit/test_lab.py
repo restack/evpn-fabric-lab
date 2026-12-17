@@ -67,10 +67,12 @@ class FakeHost:
         self.deploy_creates = True
         self.daemons = "mgmtd zebra bgpd staticd"
         self.failing_command = None
+        self.inspect_error = None
+        self.vanishing = None
 
     def add(self, name, labels, running=True, image="sha256:frr"):
         state = {"Status": "running" if running else "exited", "Running": running}
-        self.containers[name] = {"Name": f"/{name}", "Image": image, "State": state, "Config": {"Labels": labels, "Image": "evpn/frr"}}
+        self.containers[name] = {"Id": name, "Name": f"/{name}", "Image": image, "State": state, "Config": {"Labels": labels, "Image": "evpn/frr"}}
 
     def clab_calls(self, verb=None):
         return [argv for argv in self.calls if argv[0] == "containerlab" and verb in (None, argv[1])]
@@ -118,8 +120,13 @@ class FakeHost:
         return self.done(argv, out="".join(f"{n}\n" for n in hits))
 
     def docker_inspect(self, argv, rest):
+        """Like Docker 29: describe what exists, and report each missing ID on stderr."""
+        if self.inspect_error is not None:
+            return self.done(argv, 1, *self.inspect_error)
+        self.containers.pop(self.vanishing, None)
         found = [self.containers[n] for n in rest if n in self.containers]
-        return self.done(argv, 0 if len(found) == len(rest) else 1, json.dumps(found))
+        missing = "".join(f"error: no such object: {n}\n" for n in rest if n not in self.containers)
+        return self.done(argv, 1 if missing else 0, json.dumps(found) + "\n", missing)
 
     def docker_exec(self, argv, rest):
         container, *command = rest
@@ -267,6 +274,15 @@ def test_up_bounds_readiness_and_saves_diagnostics(host, capsys):
     assert (diag / "hosta" / "docker-logs.txt").read_text() == "bootstrap ok\n"
 
 
+def test_up_records_a_failed_run_when_docker_cannot_describe_its_containers(host, capsys):
+    host.inspect_error = ("", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n")
+    assert lab.main(["up", "--run-id", "blind", "--timeout", "0"]) == 1
+    assert "Cannot connect to the Docker daemon" in capsys.readouterr().err
+    assert run_state("blind")["state"] == "failed"
+    [diag] = (run_dir("blind") / "diagnostics").iterdir()
+    assert "Cannot connect to the Docker daemon" in (diag / "error.txt").read_text()
+
+
 def test_failed_deploy_leaves_a_run_that_down_cleans_up(host, monkeypatch, capsys):
     host.deploy_code = 1
     monkeypatch.setenv("RUN_ID", "partial")
@@ -323,6 +339,34 @@ def test_destructive_commands_refuse_a_topology_or_manifest_changed_since_up(hos
     assert capsys.readouterr().err.count(f"{edit} in {run_dir('demo')} changed since make up") == 2
     assert host.clab_calls("destroy") == [] and injected == []
     assert run_state("demo")["state"] == "up"
+
+
+@pytest.mark.parametrize("stdout", ["", "[]\n"])
+def test_down_fails_closed_when_docker_inspect_cannot_describe_listed_containers(host, monkeypatch, capsys, stdout):
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    host.inspect_error = (stdout, "Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n")
+    assert lab.main(["down"]) == 1
+    assert "Cannot connect to the Docker daemon" in capsys.readouterr().err
+    assert host.clab_calls("destroy") == [] and run_state("demo")["state"] == "up"
+
+    host.inspect_error = None
+
+    def destroy_that_loses_docker(argv, verb, rest):
+        host.inspect_error = (stdout, "Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n")
+        return host.done(argv)
+
+    monkeypatch.setattr(host, "containerlab", destroy_that_loses_docker)
+    assert lab.main(["down"]) == 1
+    assert "Cannot connect to the Docker daemon" in capsys.readouterr().err
+    assert run_state("demo")["state"] == "failed"
+
+
+def test_a_container_removed_between_listing_and_inspection_counts_as_gone(host, monkeypatch):
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    host.vanishing = "clab-efl-l1-demo-spine2"
+    assert lab.main(["down"]) == 0
+    assert len(host.clab_calls("destroy")) == 1 and not host.containers
+    assert run_state("demo")["state"] == "down"
 
 
 def test_down_refuses_when_a_container_with_the_run_name_was_deployed_elsewhere(host, monkeypatch, capsys):

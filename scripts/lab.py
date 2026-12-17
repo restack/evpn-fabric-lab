@@ -195,12 +195,20 @@ def carrying(name: str) -> list[dict]:
         ids.update(proc.stdout.split())
     if not ids:
         return []
-    # A container removed between ps and inspect makes inspect exit 1 while still listing the rest.
     proc = docker("inspect", *sorted(ids), timeout=60)
     try:
-        containers = json.loads(proc.stdout or "[]")
+        containers = json.loads(proc.stdout)
     except json.JSONDecodeError:
-        raise RuntimeError(f"docker inspect exited {proc.returncode}: {tail(proc.stderr)}") from None
+        containers = []
+    # A container removed between ps and inspect is left out and reported as "no such object: <id>".
+    # Any other listed container that inspect leaves out means Docker could not answer.
+    errors = proc.stderr.lower().splitlines()
+    unexplained = [i for i in sorted(ids - {c.get("Id") for c in containers}) if not any("no such" in e and i in e for e in errors)]
+    if unexplained:
+        raise RuntimeError(
+            f"docker inspect exited {proc.returncode} without describing listed containers "
+            f"{', '.join(i[:12] for i in unexplained)}: {tail(proc.stderr) or 'no output'}"
+        )
     prefix = f"clab-{name}-"
     return [
         c for c in containers
@@ -247,7 +255,10 @@ def require_running(run: Run) -> None:
 
 def unready(run: Run) -> list[str]:
     """Conditions that keep the run from being ready. Empty once every node is wired and FRR runs."""
-    owned = owned_by(run)
+    try:
+        owned = owned_by(run)
+    except RuntimeError as exc:
+        return [str(exc)]
     wanted = {node: set() for node in run.manifest["nodes"]}
     for link in run.manifest.get("links", []):
         wanted[link["a"]].add(link["a_if"])
@@ -404,13 +415,14 @@ def down(lab: str, run_id: str | None, artifacts: Path) -> str:
             code = containerlab(
                 path / "destroy.log", "destroy", "--cleanup", "--keep-mgmt-net", "--topo", str(run.topology), timeout=DESTROY_TIMEOUT
             )
-            remaining, foreign = survey(run)
-            stale = [run.container(node) for node in remaining] + foreign
-            if code or stale:
-                record(path, "failed", detail=f"destroy exited {code}; remaining: {', '.join(stale) or 'none'}")
-                raise RuntimeError(
-                    f"containerlab destroy exited {code}; still present: {', '.join(stale) or 'nothing'}; see {path / 'destroy.log'}"
-                )
+            try:
+                remaining, foreign = survey(run)
+                left = ", ".join([run.container(node) for node in remaining] + foreign)
+            except RuntimeError as exc:
+                left = f"unknown, {exc}"
+            if code or left:
+                record(path, "failed", detail=f"destroy exited {code}; remaining: {left or 'none'}")
+                raise RuntimeError(f"containerlab destroy exited {code}; still present: {left or 'nothing'}; see {path / 'destroy.log'}")
         record(path, "down", detail=f"removed {len(owned)} containers")
         network = f"{run.name}-mgmt"
         note = f"; Docker network {network} exists and was left alone" if network_exists(network) else ""
