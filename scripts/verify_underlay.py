@@ -154,12 +154,23 @@ def _ecmp(session: Session, leaf: str, remote: str) -> list[dict]:
         routes = session.ip_json(leaf, "ip", "route", "show", prefix)
         if len(routes) != 1:
             return False, {"routes": routes}
-        nhid = routes[0].get("nhid")
-        members = routes[0].get("nexthops") or routes[0:1]
+        route = routes[0]
+        nhid = route.get("nhid")
         if nhid is not None:
             members = _resolve(nhid, session.ip_json(leaf, "ip", "nexthop", "show"))
-        hops = sorted([hop.get("gateway"), hop.get("dev")] for hop in members)
-        return hops == uplinks, {"nhid": nhid, "nexthops": hops}
+        elif "nexthops" in route:
+            members = [(hop, hop["weight"]) for hop in route["nexthops"]]
+        else:
+            members = [(route, 1)]
+        legs = sorted(([hop.get("gateway"), hop.get("dev")], weight, _usable(hop)) for hop, weight in members)
+        observed = {
+            "nhid": nhid,
+            "nexthops": [hop for hop, _, _ in legs],
+            "weights": [weight for _, weight, _ in legs],
+            "unusable": [hop for hop, _, usable in legs if not usable],
+        }
+        equal = len(set(observed["weights"])) == 1
+        return observed["nexthops"] == uplinks and equal and not observed["unusable"], observed
 
     def route_get() -> tuple[bool, Any]:
         route = session.ip_json(leaf, "ip", "route", "get", target, "from", source)[0]
@@ -169,7 +180,12 @@ def _ecmp(session: Session, leaf: str, remote: str) -> list[dict]:
     return [
         session.check("underlay.bgp-ecmp", leaf, {"prefix": prefix, "used": as_paths}, bgp),
         session.check("underlay.zebra-ecmp", leaf, {"prefix": prefix, "nexthops": uplinks}, zebra),
-        session.check("underlay.kernel-ecmp", leaf, {"prefix": prefix, "nexthops": uplinks}, kernel),
+        session.check(
+            "underlay.kernel-ecmp",
+            leaf,
+            {"prefix": prefix, "nexthops": uplinks, "equal_weights": True, "unusable": []},
+            kernel,
+        ),
         session.check("underlay.route-get", leaf, {"src": source, "dst": target, "one_of": uplinks}, route_get),
     ]
 
@@ -205,15 +221,24 @@ def overlay_absent(session: Session) -> list[dict]:
     return results
 
 
-def _resolve(nhid: int, objects: list[dict]) -> list[dict]:
-    """Members of a kernel nexthop object, as `ip -j nexthop show` lists them."""
+def _usable(hop: dict) -> bool:
+    """The kernel lists the hop's flags and marks it neither dead nor linkdown."""
+    flags = hop["flags"]
+    return isinstance(flags, list) and not {"dead", "linkdown"} & set(flags)
+
+
+def _resolve(nhid: int, objects: list[dict]) -> list[tuple[dict, int]]:
+    """(nexthop object, weight) for each member of a kernel nexthop object, as `ip -j nexthop show` lists them.
+
+    iproute2 prints a group member's weight only when it is not 1.
+    """
     by_id = {obj["id"]: obj for obj in objects}
     if nhid not in by_id:
         raise LookupError(f"nhid {nhid} is absent from `ip nexthop show`")
     group = by_id[nhid].get("group")
     if not group:
-        return [by_id[nhid]]
+        return [(by_id[nhid], 1)]
     missing = [member["id"] for member in group if member["id"] not in by_id]
     if missing:
         raise LookupError(f"nexthop group {nhid} members {missing} are absent from `ip nexthop show`")
-    return [by_id[member["id"]] for member in group]
+    return [(by_id[member["id"]], member.get("weight", 1)) for member in group]

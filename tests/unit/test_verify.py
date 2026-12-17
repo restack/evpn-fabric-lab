@@ -120,13 +120,13 @@ def healthy_underlay():
                 "dst": remote_vtep,
                 "nhid": 25,
                 "protocol": "bgp",
-                "nexthops": [{"gateway": ip, "dev": dev, "weight": 1} for ip, dev in hops],
+                "nexthops": [{"gateway": ip, "dev": dev, "weight": 1, "flags": []} for ip, dev in hops],
             }
         ]
         responses[leaf, ("ip", "-j", "nexthop", "show")] = [
-            {"id": 25, "group": [{"id": 23}, {"id": 24}], "protocol": "zebra"},
-            {"id": 23, "gateway": hops[0][0], "dev": hops[0][1], "scope": "link", "protocol": "zebra"},
-            {"id": 24, "gateway": hops[1][0], "dev": hops[1][1], "scope": "link", "protocol": "zebra"},
+            {"id": 25, "group": [{"id": 23}, {"id": 24}], "protocol": "zebra", "flags": []},
+            {"id": 23, "gateway": hops[0][0], "dev": hops[0][1], "scope": "link", "protocol": "zebra", "flags": []},
+            {"id": 24, "gateway": hops[1][0], "dev": hops[1][1], "scope": "link", "protocol": "zebra", "flags": []},
         ]
         responses[leaf, ("ip", "-j", "route", "get", remote_vtep, "from", vtep)] = [
             {"dst": remote_vtep, "from": vtep, "gateway": hops[1][0], "dev": hops[1][1], "flags": []}
@@ -211,6 +211,8 @@ def test_ecmp_checks_report_each_layer(tmp_path, docker):
     assert checks["underlay.kernel-ecmp", "leaf1"]["observed"] == {
         "nhid": 25,
         "nexthops": [["10.0.0.0", "eth1"], ["10.0.0.2", "eth2"]],
+        "weights": [1, 1],
+        "unusable": [],
     }
     assert checks["underlay.route-get", "leaf1"]["observed"] == {"nexthop": ["10.0.0.2", "eth2"]}
     assert checks["underlay.ping-vtep", "leaf2"]["observed"] == {
@@ -225,7 +227,7 @@ def test_kernel_group_with_one_member_fails_only_kernel_ecmp(tmp_path, docker):
     docker.update(healthy_underlay())
     docker["leaf1", ("ip", "-j", "nexthop", "show")] = [
         {"id": 25, "group": [{"id": 23}]},
-        {"id": 23, "gateway": "10.0.0.0", "dev": "eth1"},
+        {"id": 23, "gateway": "10.0.0.0", "dev": "eth1", "flags": []},
     ]
 
     checks = verify(make_run(tmp_path), timeout=0)
@@ -432,3 +434,54 @@ def test_idle_host_needs_its_access_interface_with_addr_info(tmp_path, docker, r
     checks = verify(make_run(tmp_path), timeout=0)
 
     assert failed(checks) == [("underlay.host-unaddressed", "hosta")]
+
+
+def nexthop_objects(docker):
+    return docker["leaf1", ("ip", "-j", "nexthop", "show")]
+
+
+def inline_route(docker):
+    """leaf1's route to leaf2's VTEP as a kernel without nexthop objects lists it."""
+    [route] = docker["leaf1", ("ip", "-j", "route", "show", "10.254.0.12/32")]
+    del route["nhid"]
+    return route
+
+
+UNUSABLE_ECMP = {
+    "linkdown-member": lambda docker: nexthop_objects(docker)[2]["flags"].append("linkdown"),
+    "dead-member": lambda docker: nexthop_objects(docker)[1]["flags"].append("dead"),
+    "member-without-flags": lambda docker: nexthop_objects(docker)[2].pop("flags"),
+    "unequal-group-weights": lambda docker: nexthop_objects(docker)[0]["group"][1].update(weight=3),
+    "inline-linkdown": lambda docker: inline_route(docker)["nexthops"][0]["flags"].append("linkdown"),
+    "inline-unequal-weights": lambda docker: inline_route(docker)["nexthops"][1].update(weight=2),
+}
+
+
+@pytest.mark.parametrize("fault", sorted(UNUSABLE_ECMP))
+def test_kernel_ecmp_needs_usable_members_with_equal_weights(tmp_path, docker, fault):
+    docker.update(healthy_underlay())
+    UNUSABLE_ECMP[fault](docker)
+
+    checks = verify(make_run(tmp_path), timeout=0)
+
+    assert failed(checks) == [("underlay.kernel-ecmp", "leaf1")]
+
+
+def test_kernel_ecmp_accepts_inline_paths_equal_explicit_weights_and_other_flags(tmp_path, docker):
+    docker.update(healthy_underlay())
+    group, first, _ = nexthop_objects(docker)
+    group["group"] = [{"id": 23, "weight": 2}, {"id": 24, "weight": 2}]
+    first["flags"] = ["onlink"]
+    [route] = docker["leaf2", ("ip", "-j", "route", "show", "10.254.0.11/32")]
+    del route["nhid"]
+
+    checks = verify(make_run(tmp_path), timeout=0)
+
+    assert failed(checks) == []
+    assert by_key(checks)["underlay.kernel-ecmp", "leaf1"]["observed"]["weights"] == [2, 2]
+    assert by_key(checks)["underlay.kernel-ecmp", "leaf2"]["observed"] == {
+        "nhid": None,
+        "nexthops": [["10.0.0.4", "eth1"], ["10.0.0.6", "eth2"]],
+        "weights": [1, 1],
+        "unusable": [],
+    }
