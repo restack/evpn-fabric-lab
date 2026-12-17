@@ -61,6 +61,8 @@ One `make test-integration` run at revision `0937a33` used host A to host B in P
 
 In the Phase 0 spine test, the runner first saw just the surviving reflector's Type 2 path 7.763 seconds after both links went down. All 76 probes during the fault received replies. The path count and packet delivery tell us different things. Check `fault.evpn.surviving-path.json` alongside `probe.json` to compare them. Both tests of spine isolation lost packets when the links came back.
 
+The current runner also [tests each restored path](../labs/01-l3-clos/README.md#check-both-paths-after-repair) in all six underlay fault trials. The primary stream continues during this check, so a new run can record more probes in its repair window than this earlier sample. Each set of three tagged VTEP requests must elicit three matching replies. The timing and loss figures still come from the primary stream.
+
 ## Why check both sides of a repair?
 
 In a separate Lab 01 `spine-down` trace, the stream lost 0 of 22 probes during the cut and 11 of 32 after repair started. On leaf1 the two next hops returned before the restored spine had a route to leaf2. The first sustained reply came 1.267 seconds after the first repair command started.
@@ -99,6 +101,7 @@ Each run has its own `artifacts/<lab>/<run-id>/` directory outside Git.
 | `results.json` | Baseline and per-fault events with each expected result, observation, decision and evidence path |
 | `verify/<timestamp>/` | FRR and kernel command output, pings and the Phase 0 VXLAN captures |
 | `origin/` | On the second Phase 0 integration deployment, the two reflectors and leaf2 before traffic, after MAC learning, after withdrawal and after relearning |
+| `host-veths.json` | Host veth interface indexes before and after each integration deployment. A new link can also come from an unrelated concurrent workload. |
 | `faults/<scenario>/<attempt>/` | Probe logs, loss and recovery windows, uplink traces, injection and repair commands |
 | `collect/<timestamp>/` | Version and configuration metadata, command index with exit codes and per-node snapshots |
 

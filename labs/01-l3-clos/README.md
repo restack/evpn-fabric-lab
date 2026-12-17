@@ -61,4 +61,17 @@ Read `artifacts/$LAB/$RUN_ID/results.json` for the pre-check, injection and post
 
 The CLI reports probe loss twice. The first window starts when the runner cuts the link. The second starts when it brings the link back. In [one observed spine repair](../../docs/compatibility.md#why-check-both-sides-of-a-repair), the leaf resumed using the restored spine before that spine had the remote route. Look at `unanswered_seqs` in `fault.uplink.after-repair.json` and find those requests in the two captures. The stream can change ports during repair.
 
+## Check both paths after repair
+
+The continuous ping follows one hash-selected path at a time. After the repair trace, the runner also sends three VTEP requests through each leaf1 uplink. Compare the following files under `faults/<scenario>/<attempt>/`.
+
+| File | Question |
+| --- | --- |
+| `fault.ecmp.restored.json` | Did Zebra and Linux reinstall both next hops? |
+| `probe.json` | How long did the original flow take to recover? |
+| `fault.forwarding.restored.json` | Did all three requests sent through each uplink have matching replies? |
+| `fault.forwarding.restored-leaf1-any.txt` | Where did each tagged request leave and where did its reply arrive? |
+
+On the default topology, look for `eth1 (3/3), eth2 (3/3)` in the CLI. Those counts use the **request** interface. A reply can return on either uplink. On the tested host an interface-bound `ping` can miss replies that come back on another device. The check pairs packets by address, ICMP length, identifier and sequence across both links. It leaves the original stream running throughout.
+
 If the session count is low, check `deploy.log` and the two ends of each /31 first. An established peer with missing routes points to the prefix lists or a missing loopback. If Zebra has both next hops but Linux disagrees, compare `ip nexthop show` with the interfaces in the saved route. After `make down`, use the saved evidence or start a fresh run with a new ID.
