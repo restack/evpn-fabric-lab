@@ -74,7 +74,19 @@ These events came from `ip -ts monitor route nexthop` and `tcpdump -n -i any -tt
 | 17:46:14.190064 | Spine2 installed `10.254.0.12` via `10.0.0.7` on eth2. |
 | 17:46:14.208743 | Request 74 left spine2 on eth2. The reply came back through spine1. |
 
-The trace locates the gap. It does not establish why the two kernels installed the routes in that order. To inspect a new run, start the monitors in the router containers before `make fault`. Compare their timestamps with `probe.log`. The active spine, interface and sequence numbers can all change.
+A second experiment compared `active-uplink-down` and `spine-down` on the same Lab 01 deployment. Both used spine1. The difference was whether spine1 kept its own route to `10.254.0.12/32`. Cutting just the link to leaf1 left that route in place. Cutting both links removed it.
+
+| Observation during spine repair | UTC on the shared host |
+| --- | --- |
+| Before repair, leaf1's BGP table showed one valid path. Zebra still listed two next hops, one inactive. | 18:23:46.872 to 18:23:46.908 |
+| Leaf1 regained carrier on eth1, then Linux installed the two-member group for `10.254.0.12`. | 18:23:46.961320 and 18:23:46.961586 |
+| Zebra showed both next hops active. The BGP samples continued to show only the path via spine2. | First sample by 18:23:46.997, last single-path sample by 18:23:48.090 |
+| Spine1 installed its route via `10.0.0.5` after receiving requests 63 through 74 with no matching egress. | 18:23:48.155768 |
+| Request 75 left spine1. Leaf1 received the reply through spine2. | 18:23:48.239580 and 18:23:48.239603 |
+
+The two-member route check passed 0.142 seconds after repair began. Forwarding recovered at 1.331 seconds. This explains why checking the route alone can miss a forwarding gap. The samples show the order of events. They do not identify the FRR code path responsible for that order.
+
+To repeat the comparison, start `ip -ts monitor route nexthop link` and `tcpdump -n -i any -tt icmp` on leaf1 and both spines before `make fault`. On leaf1, sample `show bgp ipv4 unicast 10.254.0.12/32 json` and `show ip route 10.254.0.12/32 json` with `vtysh`. Compare the active flags and path counts with the packet timestamps in `probe.log`. The active spine, interface and sequence numbers can change.
 
 ## Find the raw results
 
