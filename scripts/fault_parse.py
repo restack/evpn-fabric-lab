@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 
 _NO_ROUTE = re.compile(r"RTNETLINK answers: (?:Network (?:is )?unreachable|Host is unreachable|No route to host)")
 _SUMMARY = re.compile(r"^(?P<n>\d+) packets? (?P<what>captured|received by filter|dropped by \w+)$", re.M)
@@ -36,6 +37,24 @@ def echoes(text: str) -> list[dict]:
     return [{"t": r["t"], "ifname": r["ifname"], "dir": r["dir"], "src": m["src"], "dst": m["dst"],
              "kind": m["kind"], "id": int(m["id"]), "seq": int(m["seq"]), "length": int(m["length"])}
             for r in packets(text) for m in _ECHO.finditer(r["text"])]
+
+
+def pinned(text: str, tags: dict[str, int], src: str, dst: str) -> dict[str, dict]:
+    found = echoes(text)
+    out = {}
+    for iface, length in tags.items():
+        mine = [e for e in found if e["length"] == length]
+        requests = [e for e in mine if e["kind"] == "request" and (e["src"], e["dst"]) == (src, dst)]
+        sent = {(e["id"], e["seq"]) for e in requests if (e["ifname"], e["dir"]) == (iface, "Out")}
+        replies = [e for e in mine if e["kind"] == "reply" and (e["src"], e["dst"]) == (dst, src)
+                   and e["dir"] == "In" and (e["id"], e["seq"]) in sent]
+        answered = {(e["id"], e["seq"]) for e in replies if e["ifname"] in tags}
+        out[iface] = {"icmp_length": length, "requests_out": len(sent), "answered": len(answered),
+                      "unanswered": sorted([i, seq] for i, seq in sent - answered),
+                      "misrouted": [f"{e['ifname']} {e['dir']} id {e['id']} seq {e['seq']}" for e in requests
+                                    if (e["ifname"], e["dir"]) != (iface, "Out")],
+                      "replies_in": dict(Counter(e["ifname"] for e in replies))}
+    return out
 
 
 def frr_nexthops(routes: dict | None, prefix: str) -> list[list[str]]:

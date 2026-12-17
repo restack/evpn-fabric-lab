@@ -26,6 +26,8 @@ OUTAGE_HOLD_S = 3.0
 POLL_S = 0.2
 MIN_TRACE_PAIRS = 3
 CONVERGENCE_TIMEOUT_S = 3.0
+PIN_COUNT = 3
+PIN_CAPTURE_S = 6.0
 
 
 @dataclass(frozen=True)
@@ -178,6 +180,33 @@ class FaultRun:
                   "carrier": hit.leaf_if if passed and hit else None})
         return hit if passed else None
 
+    def pin_uplinks(self, check_id: str) -> bool:
+        tags = {u.leaf_if: probe.ICMP_LENGTH + 10 * (i + 1) for i, u in enumerate(self.uplinks)}
+        pings = {iface: ["ping", "-n", "-c", str(PIN_COUNT), "-i", "0.1", "-W", "1", "-s", str(length - 8),
+                         "-I", iface, "-I", self.local, self.remote] for iface, length in tags.items()}
+        after_s = round(time.monotonic() - self.since, 3)
+        cap = probe.capture_pings(self.run, LEAF, f"icmp and host {self.local} and host {self.remote}", pings,
+                                  PIN_CAPTURE_S, self.dir, check_id)
+        members = parse.pinned(cap["stdout"], tags, self.local, self.remote)
+        for iface, m in members.items():
+            ran = cap["pings"].get(iface)
+            m["ping"] = ran and {**ran, "log": self.rel(f"{check_id}-{LEAF}-{iface}.txt")}
+        counts = parse.capture_counts(cap["stderr"])
+        passed = (len(members) == 2 and cap["ready"] and parse.capture_ran(cap["stderr"], "any")
+                  and counts.get("dropped by kernel") == 0
+                  and all(m["ping"] and m["ping"]["exit"] in (0, 1) and m["ping"]["transmitted"] == PIN_COUNT
+                          and m["requests_out"] == m["answered"] == PIN_COUNT and not m["misrouted"]
+                          for m in members.values()))
+        expected = {"src": self.local, "dst": self.remote, "replies_in": "any of " + ", ".join(tags),
+                    "uplinks": {iface: {"icmp_length": length, "requests_out": PIN_COUNT, "answered": PIN_COUNT,
+                                        "misrouted": []} for iface, length in tags.items()},
+                    "ping": {"exit": [0, 1], "transmitted": PIN_COUNT,
+                             "received": "not judged, SO_BINDTODEVICE drops replies that return on the other uplink"},
+                    "capture": {"on": "any", "listening_before_pings": True, "dropped by kernel": 0}}
+        return self.add(check_id, passed, LEAF, expected,
+                        {"after_s": after_s, "ready": cap["ready"], "ready_s": cap["ready_s"], "pings_s": cap["pings_s"],
+                         "tcpdump": counts, "capture": self.rel(f"{check_id}-{LEAF}-any.txt"), "uplinks": members})
+
     def underlay_plan(self, expect: probe.Outcome, actions: list[Action], failed: list[Uplink], extra=()) -> Plan:
         survivors = [u for u in self.uplinks if u not in failed]
 
@@ -194,6 +223,7 @@ class FaultRun:
             self.poll_check("fault.ecmp.restored", LEAF, {"frr": legs(self.uplinks), "kernel": legs(self.uplinks)},
                             self.nexthops, deadline=probe.RESTORE_BOUND_S)
             self.trace_uplink("fault.uplink.after-repair", self.uplinks, rerouting=True)
+            self.pin_uplinks("fault.forwarding.restored")
 
         return Plan(expect, actions, during, after)
 

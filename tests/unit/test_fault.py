@@ -41,6 +41,7 @@ class FakeRun:
         self.stale_frr, self.raise_on, self.signal_on, self.deaf, self.stuck = False, None, None, set(), set()
         self.summary, self.cut_at, self.withdraw_s = {}, {}, 0.0
         self.stopped = threading.Event()
+        self.pinged = []
 
     def container(self, node):
         return f"clab-{self.manifest['name']}-{node}"
@@ -55,6 +56,28 @@ class FakeRun:
     def echoes(self, iface):
         up = self.up()
         return [(kind, 7, seq) for seq in range(1, 6) for kind in ("request", "reply")] if up and iface == up[0] else []
+
+    def pin_packets(self, iface, icmp_id):
+        back = self.up()[0]
+        return [p for seq in range(1, 4) for p in ((iface, "Out", "request", icmp_id, seq), (back, "In", "reply", icmp_id, seq))]
+
+    def ping_result(self, iface, received):
+        return (0 if received else 1), f"\n--- 10.254.0.12 ping statistics ---\n3 packets transmitted, {received} received\n"
+
+    def pin(self, argv, log):
+        iface, length, icmp_id = argv[argv.index("-I") + 1], int(argv[argv.index("-s") + 1]) + 8, 100 + len(self.pinged)
+        packets = self.pin_packets(iface, icmp_id) if iface in self.up() else []
+        self.pinged.append((argv, length, packets))
+        code, text = self.ping_result(iface, sum(p[:3] == (iface, "In", "reply") for p in packets)) if packets else (
+            2, "ping: connect: Network is unreachable\n")
+        log.write_text(text)
+        return code
+
+    def pinned_capture(self):
+        noise = [("eth1", "Out", "request", 7, 99), ("eth1", "In", "reply", 7, 99)] if self.manifest["overlay"] == "none" else []
+        return [f"{time.time():.6f} {ifname:5} {way:3} IP 10.254.0.{a} > 10.254.0.{b}: ICMP echo {kind}, id {i}, seq {seq}, "
+                f"length {length}" for length, packets in [(128, noise)] + [(n, ps) for _, n, ps in self.pinged]
+                for ifname, way, kind, i, seq in packets for a, b in [(11, 12) if kind == "request" else (12, 11)]]
 
     def exec(self, node, *argv, timeout=10):
         self.calls.append((node, *argv))
@@ -114,13 +137,22 @@ class FakeRun:
 
 class FakePopen:
     def __init__(self, fabric, argv, stdout=None, stderr=None, **_):
-        self.fabric, self.returncode, self.thread = fabric, None, None
-        if "ping" in argv:
+        self.fabric, self.returncode, self.thread, self.pinned = fabric, None, None, None
+        if "-D" in argv:
             self.log, self.dst = Path(stdout.name), argv[-1]
             self.thread = threading.Thread(target=self.ping, daemon=True)
             self.thread.start()
             return
+        if "ping" in argv:
+            self.returncode = fabric.pin(argv, Path(stdout.name))
+            return
         iface = argv[argv.index("-i") + 1]
+        if "INT" in argv:
+            self.pinned = Path(stdout.name), Path(stderr.name)
+            Path(stderr.name).write_text("" if iface in fabric.deaf else
+                                         "tcpdump: WARNING: any: That device doesn't support promiscuous mode\n"
+                                         "listening on any, link-type LINUX_SLL2 (Linux cooked v2), snapshot length 262144\n")
+            return
         net = "10.254.0" if fabric.manifest["overlay"] == "none" else "192.168.10"
         lines = [f"{time.time():.6f} " + ("" if net == "10.254.0" else
                                           f"IP 10.254.0.{a}.59996 > 10.254.0.{b}.4789: VXLAN, flags [I] (0x08), vni 10010\n")
@@ -155,6 +187,15 @@ class FakePopen:
         return self.returncode
 
     def wait(self, timeout=None):
+        if self.pinned and self.returncode is None:
+            out, err = self.pinned
+            lines = self.fabric.pinned_capture()
+            out.write_text("".join(line + "\n" for line in lines))
+            counts = {"captured": len(lines), "received by filter": len(lines), "dropped by kernel": 0,
+                      **self.fabric.summary.get("any", {})}
+            if err.read_text():
+                err.write_text(err.read_text() + "".join(f"{n} packets {what}\n" for what, n in counts.items()))
+            self.returncode = 0
         if self.thread:
             self.thread.join(timeout)
             if self.thread.is_alive():
@@ -168,7 +209,7 @@ class FakePopen:
 @pytest.fixture
 def fabric(tmp_path, monkeypatch):
     for name, value in dict(INTERVAL_S=0.01, REPLY_DEADLINE_S=0.1, SUSTAINED_REPLIES=5, RECOVERY_BOUND_S=0.5,
-                            RESTORE_BOUND_S=1.0, SETTLE_S=0.05).items():
+                            RESTORE_BOUND_S=1.0, SETTLE_S=0.05, READY_S=0.2).items():
         monkeypatch.setattr(fault_probe, name, value)
     for name, value in dict(CAPTURE_S=0.01, REROUTE_CAPTURE_S=0.01, OUTAGE_HOLD_S=0.2, POLL_S=0.01, BASELINE_DEADLINE_S=2.0,
                             EVPN_WITHDRAW_DEADLINE_S=1.5, CONVERGENCE_TIMEOUT_S=0.5).items():
@@ -422,6 +463,92 @@ def test_a_failed_and_interrupted_restore_still_restores_the_rest_and_records_bo
     assert "Cannot find device" in events[2]["error"]
     restore = by_id(saved(fabric, "both-uplinks-down", "checks.json"))["fault.restore"]
     assert not restore["passed"] and restore["observed"]["restored"] == [["spine1", "ip", "link", "set", "dev", "eth1", "up"]]
+
+
+def forwarding(checks):
+    fwd = checks["fault.forwarding.restored"]
+    return fwd, fwd["observed"]["uplinks"]
+
+
+@pytest.mark.parametrize("overlay", ["none", "ibgp"])
+@pytest.mark.parametrize("scenario", fault.SCENARIOS.keys() - {"overlay-peer-down"})
+def test_every_link_repair_proves_each_uplink_forwards_between_the_vteps(fabric, overlay, scenario):
+    fabric.manifest = manifest(overlay)
+    checks = by_id(run_fault(fabric, scenario))
+    assert all(c["passed"] for c in checks.values()), [c for c in checks.values() if not c["passed"]]
+    order = list(checks)
+    assert order.index("fault.ecmp.restored") < order.index("fault.uplink.after-repair") < order.index(
+        "fault.forwarding.restored")
+    assert [argv[argv.index("-I"):] for argv, _, _ in fabric.pinged] == [
+        ["-I", iface, "-I", "10.254.0.11", "10.254.0.12"] for iface in ("eth1", "eth2")]
+    assert len({fault_probe.ICMP_LENGTH, *(length for _, length, _ in fabric.pinged)}) == 3
+    fwd, uplinks = forwarding(checks)
+    assert {i: (u["requests_out"], u["answered"], u["replies_in"], u["ping"]["exit"]) for i, u in uplinks.items()} == {
+        "eth1": (3, 3, {"eth1": 3}, 0), "eth2": (3, 3, {"eth1": 3}, 1)}
+    assert fwd["observed"]["ready"] and (fabric.path / fwd["observed"]["capture"]).read_text().count("length 148") == 6
+    assert all((fabric.path / u["ping"]["log"]).is_file() for u in uplinks.values())
+    assert_recorded(fabric, list(checks.values()), scenario)
+
+
+@pytest.mark.parametrize("change,seen", [
+    (lambda p: [] if p[2] == "reply" else [p], {"requests_out": 3, "answered": 0, "unanswered": [[101, 1], [101, 2], [101, 3]]}),
+    (lambda p: [p, ("eth1", *p[1:])] if p[2] == "request" else [p],
+     {"requests_out": 3, "answered": 3, "misrouted": [f"eth1 Out id 101 seq {seq}" for seq in (1, 2, 3)]}),
+    (lambda p: [] if p[2:] == ("request", 101, 3) else [p], {"requests_out": 2, "answered": 2}),
+    (lambda p: [("eth3", *p[1:]) if p[2] == "reply" else p], {"answered": 0, "replies_in": {"eth3": 3}}),
+    (lambda p: [(*p[:3], 999, p[4]) if p[2] == "reply" else p], {"answered": 0, "unanswered": [[101, 1], [101, 2], [101, 3]]}),
+], ids=["silent", "misrouted", "missing", "foreign-port", "foreign-id"])
+def test_a_restored_uplink_without_matched_pinned_echoes_fails_only_forwarding(fabric, change, seen):
+    def pin_packets(iface, icmp_id):
+        packets = FakeRun.pin_packets(fabric, iface, icmp_id)
+        return [q for p in packets for q in (change(p) if iface == "eth2" else [p])]
+
+    fabric.pin_packets = pin_packets
+    checks = by_id(run_fault(fabric, "spine-down"))
+    fwd, uplinks = forwarding(checks)
+    assert {k: uplinks["eth2"][k] for k in seen} == seen and uplinks["eth1"]["answered"] == 3
+    assert [c["id"] for c in checks.values() if not c["passed"]] == ["fault.forwarding.restored"]
+
+
+@pytest.mark.parametrize("ping", [(2, "ping: sendmsg: Operation not permitted\n3 packets transmitted, 0 received, +3 errors\n"),
+                                  (1, "Error response from daemon: No such container\n"),
+                                  (0, "4 packets transmitted, 4 received\n")])
+def test_forwarding_needs_each_ping_to_report_exactly_its_pinned_requests(fabric, ping):
+    fabric.ping_result = lambda iface, received: ping if iface == "eth2" else FakeRun.ping_result(fabric, iface, received)
+    fwd, uplinks = forwarding(by_id(run_fault(fabric, "active-uplink-down")))
+    assert not fwd["passed"] and uplinks["eth2"]["answered"] == 3 and uplinks["eth2"]["ping"]["exit"] == ping[0]
+
+
+@pytest.mark.parametrize("broken,ready", [({"deaf": {"any"}}, False), ({"summary": {"any": {"dropped by kernel": 1}}}, True)])
+def test_forwarding_needs_a_listening_lossless_capture(fabric, broken, ready):
+    for name, value in broken.items():
+        setattr(fabric, name, value)
+    fwd, uplinks = forwarding(by_id(run_fault(fabric, "active-uplink-down")))
+    assert not fwd["passed"] and fwd["observed"]["ready"] is ready
+    assert bool(fabric.pinged) is ready and all((u["ping"] is None) is not ready for u in uplinks.values())
+
+
+def test_forwarding_needs_both_uplinks(fabric):
+    fabric.manifest["links"] = [link for link in fabric.manifest["links"] if (link["a"], link["b"]) != ("spine2", "leaf1")]
+    fwd, uplinks = forwarding(by_id(run_fault(fabric, "both-uplinks-down")))
+    assert not fwd["passed"] and list(uplinks) == ["eth1"] and uplinks["eth1"]["answered"] == 3
+
+
+def test_an_interrupted_pin_waits_for_its_capture_and_keeps_the_raw_output(fabric):
+    pin = fabric.pin
+
+    def interrupted(argv, log):
+        if "eth2" in argv:
+            raise KeyboardInterrupt
+        return pin(argv, log)
+
+    fabric.pin = interrupted
+    with pytest.raises(KeyboardInterrupt):
+        run_fault(fabric, "active-uplink-down")
+    capture = next((fabric.path / "faults" / "active-uplink-down").glob("*/fault.forwarding.restored-leaf1-any.txt"))
+    assert capture.read_text().count("length 138") == 6 and "packets captured" in capture.with_suffix(".err").read_text()
+    assert by_id(saved(fabric, "active-uplink-down", "checks.json"))["fault.restore"]["passed"]
+    assert not fabric.down and fabric.stopped.is_set()
 
 
 def test_rejects_unknown_or_unsupported_scenarios_before_touching_the_lab(fabric):

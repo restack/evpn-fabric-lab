@@ -11,6 +11,22 @@ IP 192.168.10.11 > 192.168.10.12: ICMP echo request, id 54372, seq 2, length 128
 1797527531.055726 eth1  In  IP 10.254.0.12.59996 > 10.254.0.11.4789: VXLAN, flags [I] (0x08), vni 10010
 IP 192.168.10.12 > 192.168.10.11: ICMP echo reply, id 54372, seq 2, length 128
 """
+PINNED = """\
+1797531712.188761 eth1  Out IP 10.254.0.11 > 10.254.0.12: ICMP echo request, id 7113, seq 1, length 150
+1797531712.188796 eth1  In  IP 10.254.0.12 > 10.254.0.11: ICMP echo reply, id 7113, seq 1, length 150
+1797531712.296543 eth1  Out IP 10.254.0.11 > 10.254.0.12: ICMP echo request, id 7113, seq 2, length 150
+1797531712.296597 eth1  In  IP 10.254.0.12 > 10.254.0.11: ICMP echo reply, id 7113, seq 2, length 150
+1797531712.400528 eth1  Out IP 10.254.0.11 > 10.254.0.12: ICMP echo request, id 7113, seq 3, length 150
+1797531712.400572 eth1  In  IP 10.254.0.12 > 10.254.0.11: ICMP echo reply, id 7113, seq 3, length 150
+1797531712.470369 eth1  Out IP 10.254.0.11 > 10.254.0.12: ICMP echo request, id 7114, seq 1, length 151
+1797531712.470407 eth1  In  IP 10.254.0.12 > 10.254.0.11: ICMP echo reply, id 7114, seq 1, length 151
+1797531712.783338 eth2  Out IP 10.254.0.11 > 10.254.0.12: ICMP echo request, id 7115, seq 1, length 160
+1797531712.783379 eth1  In  IP 10.254.0.12 > 10.254.0.11: ICMP echo reply, id 7115, seq 1, length 160
+1797531712.888531 eth2  Out IP 10.254.0.11 > 10.254.0.12: ICMP echo request, id 7115, seq 2, length 160
+1797531712.888576 eth1  In  IP 10.254.0.12 > 10.254.0.11: ICMP echo reply, id 7115, seq 2, length 160
+1797531712.992555 eth2  Out IP 10.254.0.11 > 10.254.0.12: ICMP echo request, id 7115, seq 3, length 160
+1797531712.992612 eth1  In  IP 10.254.0.12 > 10.254.0.11: ICMP echo reply, id 7115, seq 3, length 160
+"""
 
 
 def test_echoes_from_plain_and_vxlan_captures():
@@ -109,3 +125,16 @@ def test_capture_counts_reads_every_tcpdump_summary_line():
                                           "dropped by interface": 2}
     assert parse.capture_counts(no_leak.split("0 packets received")[0]) == {"captured": 0}
     assert parse.capture_counts("tcpdump: eth9: No such device exists\n") == {}
+
+
+def test_pinned_matches_requests_out_of_each_uplink_to_replies_on_any_uplink():
+    vteps = ("10.254.0.11", "10.254.0.12")
+    pinned = parse.pinned(PINNED, {"eth1": 150, "eth2": 160}, *vteps)
+    assert pinned == {iface: {"icmp_length": length, "requests_out": 3, "answered": 3, "unanswered": [], "misrouted": [],
+                              "replies_in": {"eth1": 3}} for iface, length in (("eth1", 150), ("eth2", 160))}
+    swapped = parse.pinned(PINNED, {"eth1": 160, "eth2": 150}, *vteps)
+    assert swapped["eth1"]["misrouted"] == [f"eth2 Out id 7115 seq {seq}" for seq in (1, 2, 3)]
+    assert swapped["eth2"]["misrouted"] == [f"eth1 Out id 7113 seq {seq}" for seq in (1, 2, 3)]
+    assert all((m["requests_out"], m["answered"], m["replies_in"]) == (0, 0, {}) for m in swapped.values())
+    reversed_pair = parse.pinned(PINNED, {"eth1": 150, "eth2": 160}, *reversed(vteps))
+    assert all(m["requests_out"] == 0 and not m["misrouted"] for m in reversed_pair.values())

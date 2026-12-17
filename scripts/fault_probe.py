@@ -23,6 +23,8 @@ RESTORE_BOUND_S = 60.0
 SETTLE_S = 1.0
 CLOCK_DRIFT_S = 0.05
 MAX_STREAM_S = 300.0
+READY_S = 5.0
+PING_TIMEOUT_S = 10.0
 
 _STAMP = r"^\[(?P<wall>\d+\.\d+)\] "
 _REPLY = re.compile(_STAMP + r"\d+ bytes from (?P<src>[\d.]+): icmp_seq=(?P<seq>\d+) .*time=(?P<ms>[\d.]+) ms(?P<dup> \(DUP!\))?")
@@ -30,6 +32,7 @@ _PENDING = re.compile(_STAMP + r"no answer yet for icmp_seq=(?P<seq>\d+)")
 _ERROR = re.compile(_STAMP + r"From [\d.]+ icmp_seq=(?P<seq>\d+) (?P<msg>.+)")
 _TRANSMITTED = re.compile(r"^(?P<n>\d+) packets transmitted")
 _PID = re.compile(r"^pid (?P<pid>\d+)$", re.M)
+_STATS = re.compile(r"^(?P<sent>\d+) packets transmitted, (?P<got>\d+) received", re.M)
 
 Outcome = Literal["uninterrupted", "recover", "outage"]
 
@@ -257,9 +260,49 @@ def capture(run: Run, node: str, ifaces: list[str], bpf: str, seconds: float, ou
         with out.open("wb") as o, err.open("wb") as e:
             procs.append(subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=o, stderr=e))
     for p in procs:
-        try:
-            p.wait(timeout=seconds + 10)
-        except subprocess.TimeoutExpired:
-            p.kill()
-            p.wait()
+        _finish(p, seconds + 10)
     return {i: (out.read_text(errors="replace"), err.read_text(errors="replace")) for i, (out, err) in files.items()}
+
+
+def capture_pings(run: Run, node: str, bpf: str, pings: dict[str, list[str]], seconds: float, out_dir: Path,
+                  prefix: str) -> dict:
+    out, err = out_dir / f"{prefix}-{node}-any.txt", out_dir / f"{prefix}-{node}-any.err"
+    argv = ["docker", "exec", run.container(node), "timeout", "-s", "INT", f"{seconds:g}",
+            "tcpdump", "-n", "-l", "-tt", "-i", "any", bpf]
+    start = time.monotonic()
+    with out.open("wb") as o, err.open("wb") as e:
+        cap = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=o, stderr=e)
+    results: dict[str, dict] = {}
+    try:
+        while not (ready := "listening on any," in err.read_text(errors="replace")):
+            if cap.poll() is not None or time.monotonic() - start >= READY_S:
+                break
+            time.sleep(0.05)
+        ready_s = round(time.monotonic() - start, 3)
+        for key, ping in pings.items() if ready else ():
+            results[key] = _ping(run, node, ping, out_dir / f"{prefix}-{node}-{key}.txt")
+        pings_s = round(time.monotonic() - start, 3)
+    finally:
+        _finish(cap, seconds + 10)
+    return {"ready": ready, "ready_s": ready_s, "pings_s": pings_s, "pings": results,
+            "stdout": out.read_text(errors="replace"), "stderr": err.read_text(errors="replace")}
+
+
+def _ping(run: Run, node: str, argv: list[str], log: Path) -> dict:
+    with log.open("wb") as out:
+        proc = subprocess.Popen(["docker", "exec", run.container(node), *argv], stdin=subprocess.DEVNULL,
+                                stdout=out, stderr=subprocess.STDOUT)
+    code = _finish(proc, PING_TIMEOUT_S)
+    m = _STATS.search(log.read_text(errors="replace"))
+    return {"exit": code, "transmitted": int(m["sent"]) if m else None, "received": int(m["got"]) if m else None}
+
+
+def _finish(proc: subprocess.Popen, timeout: float) -> int | None:
+    try:
+        return proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
