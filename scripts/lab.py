@@ -435,6 +435,11 @@ def observation(check: dict) -> str | None:
             return f"{node} sent requests on {dev} before injection"
         case "fault.uplink.survivor", {"carrier": dev}:
             return f"{node} sent requests and received replies on {dev} during the fault"
+        case "fault.forwarding.restored", {"uplinks": members}:
+            counts = ", ".join(
+                f"{dev} ({row['answered']}/{row['requests_out']})" for dev, row in sorted(members.items())
+            )
+            return f"{node} matched VTEP replies after repair for requests sent via {counts}"
         case "fault.evpn.surviving-path", {"value": [[peer, vtep]]}:
             return f"{node} retained the path from {peer} with next hop {vtep}"
         case "fault.probe.fault" | "fault.probe.repair", {"lost": lost, "probes": count, "duplicates": duplicates} as window:

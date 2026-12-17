@@ -450,11 +450,13 @@ def test_cli_distinguishes_loss_during_failure_from_loss_after_repair(host, monk
     common = {"passed": True, "node": "leaf1", "expected": {}, "evidence": "probe.json"}
     quiet = {"lost": 0, "probes": 22, "duplicates": 0, "recovered": None, "recovery_s": 0.0}
     gap = {"lost": 11, "probes": 32, "duplicates": 0, "recovered": {"seq": 72}, "recovery_s": 1.272}
+    restored = {"uplinks": {name: {"requests_out": 3, "answered": 3} for name in ("eth7", "eth9")}}
 
     def fault(run, scenario):
         return [
             {**common, "id": "fault.uplink.in-use", "observed": {"carrier": "eth1"}},
             {**common, "id": "fault.uplink.survivor", "observed": {"carrier": "eth2"}},
+            {**common, "id": "fault.forwarding.restored", "observed": restored},
             {**common, "id": "fault.probe.fault", "observed": quiet},
             {**common, "id": "fault.probe.repair", "observed": gap},
         ]
@@ -463,6 +465,7 @@ def test_cli_distinguishes_loss_during_failure_from_loss_after_repair(host, monk
     assert lab.main(["fault", "--scenario", "spine-down"]) == 0
     output = capsys.readouterr().out
     assert "eth1 before injection" in output and "eth2 during the fault" in output
+    assert "leaf1 matched VTEP replies after repair for requests sent via eth7 (3/3), eth9 (3/3)" in output
     assert "0/22 probes during the fault" in output
     assert "11/32 probes after repair" in output
     assert "1.272 s" in output and "0.000 s" not in output
