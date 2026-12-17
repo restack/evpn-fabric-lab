@@ -76,12 +76,13 @@ def test_remote_fdb_and_peer_states():
     assert parse.peer_states(None) == {}
 
 
-def test_no_route_accepts_both_iproute2_wordings_only():
+def test_no_route_accepts_musl_and_glibc_unreachable_wordings_only():
     prefix = "leaf1: `ip -j route get 10.254.0.12 from 10.254.0.11` in clab-efl-p0-unreachable-leaf1 exited 2: "
-    for message in ("RTNETLINK answers: Network unreachable", "RTNETLINK answers: Network is unreachable",
-                    "RTNETLINK answers: No route to host"):
+    for message in ("RTNETLINK answers: Network unreachable", "RTNETLINK answers: Host is unreachable",
+                    "RTNETLINK answers: Network is unreachable", "RTNETLINK answers: No route to host"):
         assert parse.no_route(prefix + message)
-    for message in ("RTNETLINK answers: Permission denied", "Error: No such container", ""):
+    for message in ("RTNETLINK answers: Permission denied", "RTNETLINK answers: Network is down",
+                    "RTNETLINK answers: Host is down", "Error: No such container", ""):
         assert not parse.no_route(prefix + message)
 
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-_NO_ROUTE = re.compile(r"RTNETLINK answers: (?:Network (?:is )?unreachable|No route to host)")
+_NO_ROUTE = re.compile(r"RTNETLINK answers: (?:Network (?:is )?unreachable|Host is unreachable|No route to host)")
 _RECORD = re.compile(r"^(?P<t>\d+\.\d+) (?:(?P<ifname>\S+)\s+(?P<dir>In|Out|B|M|P)\s+)?")
 _ECHO = re.compile(r"IP (?P<src>[\d.]+) > (?P<dst>[\d.]+): ICMP echo (?P<kind>request|reply), "
                    r"id \d+, seq (?P<seq>\d+), length (?P<length>\d+)")
