@@ -65,4 +65,21 @@ make down
 
 The first fault shuts the EVPN session from leaf1 to spine1. One reflected path to host B remains. Both IPv4 next hops and the remote FDB entry must survive, with no observed probe loss. The second fault uses a capture to find the active uplink, takes its spine end down and checks forwarding over the remaining link before repair. Each fault restores the configuration and repeats baseline verification.
 
-`spine-down` and `both-uplinks-down` also work here. They use the faults described in [Lab 01](../01-l3-clos/README.md#test-each-failure) with host A to host B as the measured flow. Inspect `artifacts/$LAB/$RUN_ID/verify/` for per-pass JSON, both pcaps and `vxlan-decoded.json`. A flow can use one uplink in each direction. An empty capture on the other link is normal if both listeners started.
+`spine-down` and `both-uplinks-down` also work here. They use the faults described in [Lab 01](../01-l3-clos/README.md#test-each-failure) with host A to host B as the measured flow. When a spine loses both links, the EVPN route through its loopback can outlast the link event. The test waits for just the other spine's path before repair.
+
+Inspect `artifacts/$LAB/$RUN_ID/verify/` for per-pass JSON, both pcaps and `vxlan-decoded.json`. The decoder records the inner VLAN, echo ID and sequence number. The inner frame should be untagged. Verification pairs requests and replies across both captures because each direction can use a different path. An empty capture on one link is normal when both directions use the other one.
+
+## Withdraw one MAC while both sessions stay up
+
+The second Phase 0 deployment in `make test-integration` exercises a withdrawal at the source. The [integration test](../../tests/integration/test_labs.py) temporarily disables learning on leaf1's access port before deleting host A's dynamic FDB entry. Otherwise a new frame from A can immediately teach the bridge the MAC again. The test restores learning even if the withdrawal check fails.
+
+Inspect `origin/*.json` in the second run's artifacts. Each snapshot contains the two spines' EVPN tables, leaf2's table and the FDB on leaf2. Find RD `10.255.0.11:10010`.
+
+| Stage | Type 2 paths per spine | Type 2 paths on leaf2 | FDB rows on leaf2 for A |
+| --- | ---: | ---: | ---: |
+| Before host traffic | 0 | 0 | 0 |
+| After the first verification | 1 | 2 | 2 |
+| While learning is off and the entry is deleted | 0 | 0 | 0 |
+| After learning resumes and traffic returns | 1 | 2 | 2 |
+
+At every stage the Type 3 route for `10.254.0.11` must still have one path on each spine and two paths on leaf2. Losing the VNI or a reflector session fails this check.

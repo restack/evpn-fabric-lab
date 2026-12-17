@@ -59,4 +59,6 @@ Every fault starts and ends with full verification. The probe is bound to leaf1'
 
 Read `artifacts/$LAB/$RUN_ID/results.json` for the pre-check, injection and post-check of each attempt. Under `faults/<scenario>/<attempt>/`, compare the two uplink traces with `events.json`, `probe.log` and `probe.json`. See [how recovery is measured](../../docs/compatibility.md#how-recovery-is-measured).
 
+The CLI reports probe loss twice. The first window starts when the runner cuts the link. The second starts when it brings the link back. In [one observed spine repair](../../docs/compatibility.md#why-check-both-sides-of-a-repair), the leaf resumed using the restored spine before that spine had the remote route. Look at `unanswered_seqs` in `fault.uplink.after-repair.json` and find those requests in the two captures. The stream can change ports during repair.
+
 If the session count is low, check `deploy.log` and the two ends of each /31 first. An established peer with missing routes points to the prefix lists or a missing loopback. If Zebra has both next hops but Linux disagrees, compare `ip nexthop show` with the interfaces in the saved route. After `make down`, use the saved evidence or start a fresh run with a new ID.

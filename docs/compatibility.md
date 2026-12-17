@@ -39,11 +39,26 @@ A `ping -M do -s 1472` request carried 1472 bytes of payload, an 8-byte ICMP hea
 
 The [fault runner](../scripts/fault.py) starts a source-bound numbered ping at a nominal 100 ms interval. It needs 20 consecutive replies before injection. The reply deadline is one second. Commands record start and end on the host monotonic clock. [Probe analysis](../scripts/fault_probe.py) maps ping's wall-clock stamps onto that clock, reconstructs send times using RTT and outstanding-probe reports, and flags interpolated sends. A change in clock offset above 50 ms invalidates the timing check.
 
-- For a single link or spine failure, the first reply in a recovery streak of at least three must arrive within three seconds of starting injection. The surviving path must carry sustained traffic before repair.
+- For a single link or spine failure, the first reply in a recovery streak of at least three must arrive within three seconds of starting injection. The surviving path must carry sustained traffic before repair. If bringing the link back causes a second gap, the same three-second limit applies from the start of repair.
 - With both uplinks down, the runner allows one second to settle, then requires silence, a failed route lookup, no escaping packet and a working control from a spine. Recovery starts at repair. The restoration budget is 60 seconds.
 - With one EVPN session shut, the host stream must show no loss. The surviving RR supplies the route while both IPv4 next hops remain installed.
 
-The three- and 60-second limits are lab acceptance targets. The router configuration uses 3-second BGP keepalives and a 9-second hold time. A carrier failure allows an immediate link event. These tests do not simulate a silent drop with carrier up. Zero missed replies means there was no outage visible at the sampling interval. It cannot establish instantaneous recovery.
+The three- and 60-second limits are lab acceptance targets. The router configuration uses 3-second BGP keepalives and a 9-second hold time. A carrier failure allows an immediate link event. These tests do not simulate a silent drop with carrier up. The runner requires 20 consecutive replies to confirm sustained forwarding. Zero missed replies means there was no outage visible at the sampling interval. The corresponding `recovery_s` is `null`.
+
+## Why check both sides of a repair?
+
+In one Lab 01 `spine-down` run, the stream lost 0 of 22 probes during the cut and 11 of 32 after repair started. On leaf1 the two next hops returned before the restored spine had a route to leaf2. The first sustained reply came 1.267 seconds after the first repair command started.
+
+These events came from `ip -ts monitor route nexthop` and `tcpdump -n -i any -tt icmp` on the four lab routers. Times are UTC on the shared host. The probe used ICMP ID 63502.
+
+| Time | Observation |
+| --- | --- |
+| 17:46:12.992221 | Leaf1 installed the two-member group for `10.254.0.12` again. |
+| 17:46:13.064527 to 17:46:14.103703 | Requests 63–73 entered spine2 on eth1. None appeared on its eth2 or at leaf2. |
+| 17:46:14.190064 | Spine2 installed `10.254.0.12` via `10.0.0.7` on eth2. |
+| 17:46:14.208743 | Request 74 left spine2 on eth2. The reply came back through spine1. |
+
+The trace locates the gap. It does not establish why the two kernels installed the routes in that order. To inspect a new run, start the monitors in the router containers before `make fault`. Compare their timestamps with `probe.log`. The active spine, interface and sequence numbers can all change.
 
 ## Find the raw results
 
@@ -55,6 +70,7 @@ Each run has its own `artifacts/<lab>/<run-id>/` directory outside Git.
 | `preflight.json`, `deploy.log`, `destroy.log` | Privileges, versions, image IDs and Containerlab diagnostics |
 | `results.json` | Baseline and per-fault events with each expected result, observation, decision and evidence path |
 | `verify/<timestamp>/` | FRR and kernel command output, pings and the Phase 0 VXLAN captures |
+| `origin/` | On the second Phase 0 integration deployment, the two reflectors and leaf2 before traffic, after MAC learning, after withdrawal and after relearning |
 | `faults/<scenario>/<attempt>/` | Probe logs, loss and recovery windows, uplink traces, injection and repair commands |
 | `collect/<timestamp>/` | Version and configuration metadata, command index with exit codes and per-node snapshots |
 
