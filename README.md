@@ -60,7 +60,7 @@ The nodes have no Docker management interface. All control commands use `docker 
 
 ## Test changes
 
-- `make test-static` runs offline in CI after dependency installation. It checks the inventory, deterministic rendering and parsers.
+- `make test-static` checks the inventory, deterministic rendering and parsers offline. The [GitHub Actions workflow](.github/workflows/static.yml) is configured to install the Python dependencies and run this target on pull requests and pushes to `main`.
 - `make test-integration` uses the locally built images on a privileged host. It deploys both labs, exercises the fault scenarios and checks teardown and clean redeployment. It retains the run artifacts.
 
 [The BGP decision](docs/adr/0001-bgp-peering.md) explains the mixed-AS experiment and its FRR version dependency. [The VXLAN decision](docs/adr/0002-vxlan-device.md) explains the Linux device model. The measurements describe this software lab. Physical switches, hardware offload and production convergence times are outside its scope.

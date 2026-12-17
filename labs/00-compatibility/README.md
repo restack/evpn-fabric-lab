@@ -14,7 +14,30 @@ make up
 leaf2=clab-efl-p0-$RUN_ID-leaf2
 ```
 
-`make up` waits for the links and daemons. BGP can still be converging. Once both EVPN sessions are established, inspect leaf2 **before** sending any host traffic.
+`make up` waits for the links and daemons. BGP can still be converging. Wait for leaf2 to receive leaf1's Type 3 route from both reflectors **before** sending any host traffic. This check uses the default inventory and sends no packets between hosts.
+
+```bash
+python3 - "$leaf2" <<'PY'
+import json
+import subprocess
+import sys
+import time
+
+command = ["docker", "exec", sys.argv[1], "vtysh", "-c", "show bgp l2vpn evpn route detail json"]
+deadline = time.monotonic() + 45
+while time.monotonic() < deadline:
+    routes = json.loads(subprocess.check_output(command, timeout=5))
+    rd = routes.get("10.255.0.11:10010", {})
+    if rd.get("[3]:[0]:[32]:[10.254.0.11]", {}).get("pathCount") == 2:
+        print("leaf2 has both Type 3 paths")
+        break
+    time.sleep(0.5)
+else:
+    raise SystemExit("Missing Type 3 paths on leaf2. Run make collect and inspect the EVPN peers.")
+PY
+```
+
+Inspect the EVPN table and the Linux bridge while the hosts are idle.
 
 ```bash
 docker exec "$leaf2" vtysh -c 'show bgp l2vpn evpn summary'
