@@ -255,9 +255,10 @@ class Stream:
         self.marks["drift"] = round(abs(time.time() - time.monotonic() - self.offset), 6)
 
 
-def capture(run: Run, node: str, ifaces: list[str], bpf: str, seconds: float, out_dir: Path) -> dict[str, tuple[str, str]]:
+def capture(run: Run, node: str, ifaces: list[str], bpf: str, seconds: float, out_dir: Path,
+            prefix: str = "capture") -> dict[str, tuple[str, str]]:
     """Run one bounded tcpdump per interface concurrently; return {iface: (stdout, stderr)}, also saved in out_dir."""
-    files = {i: (out_dir / f"capture-{node}-{i}.txt", out_dir / f"capture-{node}-{i}.err") for i in ifaces}
+    files = {i: (out_dir / f"{prefix}-{node}-{i}.txt", out_dir / f"{prefix}-{node}-{i}.err") for i in ifaces}
     procs = []
     for iface, (out, err) in files.items():
         argv = ["docker", "exec", run.container(node), "timeout", f"{seconds:g}",

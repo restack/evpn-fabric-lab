@@ -1,0 +1,76 @@
+from scripts import fault_parse as parse
+
+PLAIN = """\
+1797528118.416518 IP 10.254.0.11 > 10.254.0.12: ICMP echo request, id 58015, seq 21, length 128
+1797528118.416549 IP 10.254.0.12 > 10.254.0.11: ICMP echo reply, id 58015, seq 21, length 128
+1797528118.500000 ARP, Request who-has 10.0.0.0 tell 10.0.0.1, length 28
+"""
+VXLAN = """\
+1797527531.055671 eth1  Out IP 10.254.0.11.59996 > 10.254.0.12.4789: VXLAN, flags [I] (0x08), vni 10010
+IP 192.168.10.11 > 192.168.10.12: ICMP echo request, id 54372, seq 2, length 128
+1797527531.055726 eth1  In  IP 10.254.0.12.59996 > 10.254.0.11.4789: VXLAN, flags [I] (0x08), vni 10010
+IP 192.168.10.12 > 192.168.10.11: ICMP echo reply, id 54372, seq 2, length 128
+"""
+
+
+def test_echoes_from_plain_and_vxlan_captures():
+    plain = parse.echoes(PLAIN)
+    assert [(e["kind"], e["src"], e["seq"], e["length"], e["ifname"]) for e in plain] == [
+        ("request", "10.254.0.11", 21, 128, None), ("reply", "10.254.0.12", 21, 128, None)]
+    inner = parse.echoes(VXLAN)
+    assert [(e["kind"], e["src"], e["dst"], e["ifname"], e["dir"]) for e in inner] == [
+        ("request", "192.168.10.11", "192.168.10.12", "eth1", "Out"),
+        ("reply", "192.168.10.12", "192.168.10.11", "eth1", "In")]
+    assert len(parse.packets(VXLAN)) == 2 and len(parse.packets(PLAIN)) == 3 and parse.packets("") == []
+
+
+def test_frr_nexthops_keep_only_installed_active_legs():
+    routes = {"10.254.0.12/32": [{"selected": True, "installed": True, "nexthops": [
+        {"ip": "10.0.0.2", "interfaceName": "eth2", "fib": True, "active": True},
+        {"ip": "10.0.0.0", "interfaceName": "eth1", "fib": True, "active": True},
+        {"ip": "10.0.0.9", "interfaceName": "eth9", "active": True}]}]}
+    assert parse.frr_nexthops(routes, "10.254.0.12/32") == [["10.0.0.0", "eth1"], ["10.0.0.2", "eth2"]]
+    assert parse.frr_nexthops({}, "10.254.0.12/32") == [] and parse.frr_nexthops(None, "x") == []
+
+
+def test_kernel_nexthops_inline_single_and_nhid_groups():
+    objects = [{"id": 19, "gateway": "10.0.0.0", "dev": "eth1"}, {"id": 20, "gateway": "10.0.0.2", "dev": "eth2"},
+               {"id": 25, "group": [{"id": 19}, {"id": 20}]}]
+    inline = [{"dst": "10.254.0.12", "nhid": 25, "nexthops": [
+        {"gateway": "10.0.0.0", "dev": "eth1", "flags": []},
+        {"gateway": "10.0.0.2", "dev": "eth2", "flags": ["linkdown"]}]}]
+    assert parse.kernel_nexthops(inline, objects) == [["10.0.0.0", "eth1"]]
+    assert parse.kernel_nexthops([{"dst": "10.254.0.12", "nhid": 25}], objects) == [
+        ["10.0.0.0", "eth1"], ["10.0.0.2", "eth2"]]
+    assert parse.kernel_nexthops([{"dst": "10.254.0.12", "nhid": 20, "gateway": "10.0.0.2", "dev": "eth2"}], []) == [
+        ["10.0.0.2", "eth2"]]
+    assert parse.kernel_nexthops([{"type": "unreachable", "dst": "10.254.0.0/16"}], objects) == []
+    assert parse.kernel_nexthops([], objects) == []
+
+
+def test_evpn_paths_for_one_mac_across_reflectors():
+    def path(peer, valid=True):
+        return {"valid": valid, "peerId": peer, "nexthops": [{"ip": "10.254.0.12", "used": True}]}
+
+    table = {
+        "10.255.0.11:10010": {"rd": "10.255.0.11:10010", "[2]:[0]:[48]:[02:00:00:00:10:11]": {
+            "prefix": "[2]:[0]:[48]:[02:00:00:00:10:11]", "paths": [[path("(unspec)")]]}},
+        "10.255.0.12:10010": {"rd": "10.255.0.12:10010", "[2]:[0]:[48]:[02:00:00:00:10:12]": {
+            "prefix": "[2]:[0]:[48]:[02:00:00:00:10:12]",
+            "paths": [[path("10.255.0.2")], [path("10.255.0.1")], [path("10.255.0.9", valid=False)]]}},
+        "numPrefix": 2,
+    }
+    assert parse.evpn_paths(table, "02:00:00:00:10:12") == [["10.255.0.1", "10.254.0.12"],
+                                                            ["10.255.0.2", "10.254.0.12"]]
+    assert parse.evpn_paths({"numPrefix": 0}, "02:00:00:00:10:12") == []
+
+
+def test_remote_fdb_and_peer_states():
+    fdb = [{"mac": "02:00:00:00:10:12", "ifname": "vx0", "vlan": 10, "flags": ["extern_learn"], "master": "br0"},
+           {"mac": "02:00:00:00:10:12", "ifname": "vx0", "dst": "10.254.0.12", "src_vni": 10010,
+            "flags": ["self", "extern_learn"]},
+           {"mac": "00:00:00:00:00:00", "ifname": "vx0", "dst": "10.254.0.12", "src_vni": 10010}]
+    assert parse.remote_fdb(fdb, "02:00:00:00:10:12") == [["vx0", "10.254.0.12", 10010]]
+    summary = {"peers": {"10.255.0.1": {"state": "Idle (Admin)"}, "10.255.0.2": {"state": "Established"}}}
+    assert parse.peer_states(summary) == {"10.255.0.1": "Idle (Admin)", "10.255.0.2": "Established"}
+    assert parse.peer_states(None) == {}
