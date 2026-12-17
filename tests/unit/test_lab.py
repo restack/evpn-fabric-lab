@@ -57,8 +57,6 @@ def fake_render(lab_name, run_id, out, topo=None):
 
 
 class FakeHost:
-    """Stands in for the docker and containerlab CLIs at the subprocess boundary."""
-
     def __init__(self):
         self.containers = {}
         self.networks = set()
@@ -120,7 +118,6 @@ class FakeHost:
         return self.done(argv, out="".join(f"{n}\n" for n in hits))
 
     def docker_inspect(self, argv, rest):
-        """Like Docker 29: describe what exists, and report each missing ID on stderr."""
         if self.inspect_error is not None:
             return self.done(argv, 1, *self.inspect_error)
         self.containers.pop(self.vanishing, None)

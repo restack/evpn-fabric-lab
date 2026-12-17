@@ -1,8 +1,3 @@
-"""Phase 0 overlay checks against a fake run and capture, and the VXLAN decoder against hand-built frames.
-
-EVPN, Zebra and FDB responses are trimmed copies of FRR 10.7.1 and iproute2 JSON from the mixed-AS spike.
-"""
-
 import copy
 import ipaddress
 import json
@@ -165,7 +160,6 @@ def test_rejects_unreadable_pcap(data, message):
 
 @pytest.fixture
 def fake_docker(tmp_path, monkeypatch):
-    """A `docker` on PATH that records argv, prints a tcpdump banner and replays a pcap."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     script = bin_dir / "docker"
@@ -311,7 +305,6 @@ class FakeRun:
 
 @pytest.fixture
 def wire(monkeypatch):
-    """Per-interface frames that a fake Capture replays, plus interfaces whose tcpdump never listens."""
     traffic = copy.deepcopy(HEALTHY_TRAFFIC)
     deaf = set()
 

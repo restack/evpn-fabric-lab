@@ -1,9 +1,7 @@
-"""Underlay checks: eBGP sessions, loopback /32s, ECMP in FRR and the kernel, loopback probes."""
-
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING:
     from scripts.verify import Session
@@ -16,19 +14,23 @@ def nodes(manifest: dict, *roles: str) -> list[str]:
     return sorted(name for name, node in manifest["nodes"].items() if node["role"] in roles)
 
 
-def node_links(manifest: dict, node: str) -> list[tuple[str, str, str | None]]:
-    """(local interface, peer node, peer address or None) for each link of node."""
+class LinkEndpoint(NamedTuple):
+    interface: str
+    peer: str
+    peer_ip: str | None
+
+
+def node_links(manifest: dict, node: str) -> list[LinkEndpoint]:
     found = []
     for link in manifest["links"]:
         for local, remote in (("a", "b"), ("b", "a")):
             if link[local] == node:
-                found.append((link[f"{local}_if"], link[remote], link.get(f"{remote}_ip")))
-    return sorted(found, key=lambda link: link[0])
+                found.append(LinkEndpoint(link[f"{local}_if"], link[remote], link.get(f"{remote}_ip")))
+    return sorted(found, key=lambda link: link.interface)
 
 
-def fabric_links(manifest: dict, node: str) -> list[tuple[str, str, str]]:
-    """The routed links of node."""
-    return [link for link in node_links(manifest, node) if link[2]]
+def fabric_links(manifest: dict, node: str) -> list[LinkEndpoint]:
+    return [link for link in node_links(manifest, node) if link.peer_ip is not None]
 
 
 def loopbacks(manifest: dict, node: str) -> list[str]:
@@ -37,7 +39,6 @@ def loopbacks(manifest: dict, node: str) -> list[str]:
 
 
 def ping(session: Session, node: str, src: str, dst: str) -> tuple[bool, dict]:
-    """Source-bound ping; passes once PING_COUNT replies arrive within ping's own deadline."""
     out = session.exec(node, *PING, "-I", src, dst)
     match = re.search(r"(\d+) packets transmitted, (\d+) (?:packets )?received", out)
     if not match:
@@ -76,8 +77,8 @@ def checks(session: Session) -> list[dict]:
 def _sessions(session: Session, node: str) -> dict:
     manifest = session.manifest
     expected = {
-        ip: {"remoteAs": manifest["nodes"][peer]["asn"], "state": "Established"}
-        for _, peer, ip in fabric_links(manifest, node)
+        link.peer_ip: {"remoteAs": manifest["nodes"][link.peer]["asn"], "state": "Established"}
+        for link in fabric_links(manifest, node)
     }
 
     def probe() -> tuple[bool, Any]:
@@ -104,7 +105,7 @@ def _bgp_routes(session: Session, node: str, required: list[str], allowed: list[
 
 def _kernel_routes(session: Session, node: str, required: list[str], allowed: list[str]) -> dict:
     def probe() -> tuple[bool, Any]:
-        table = session.ip_json(node, "ip", "route", "show")
+        table = session.iproute_json(node, "ip", "route", "show")
         bgp = sorted(_prefix(route["dst"]) for route in table if route.get("protocol") == "bgp")
         passed, observed = _compare(bgp, required, allowed)
         observed["default"] = any(route["dst"] == "default" for route in table)
@@ -119,14 +120,13 @@ def _prefix(dst: str) -> str:
 
 
 def _ecmp(session: Session, leaf: str, remote: str) -> list[dict]:
-    """FRR best paths, Zebra next hops, the kernel next-hop group and the kernel's path choice to remote's VTEP."""
     manifest = session.manifest
     source, target = manifest["nodes"][leaf]["vtep"], manifest["nodes"][remote]["vtep"]
     prefix = f"{target}/32"
     links = fabric_links(manifest, leaf)
-    uplinks = sorted([ip, ifname] for ifname, _, ip in links)
+    uplinks = sorted([link.peer_ip, link.interface] for link in links)
     remote_asn = manifest["nodes"][remote]["asn"]
-    as_paths = sorted([ip, f"{manifest['nodes'][spine]['asn']} {remote_asn}"] for _, spine, ip in links)
+    as_paths = sorted([link.peer_ip, f"{manifest['nodes'][link.peer]['asn']} {remote_asn}"] for link in links)
 
     def bgp() -> tuple[bool, Any]:
         paths = session.vtysh(leaf, f"show bgp ipv4 unicast {prefix} json").get("paths", [])
@@ -151,13 +151,13 @@ def _ecmp(session: Session, leaf: str, remote: str) -> list[dict]:
         return protocols == ["bgp"] and hops == uplinks, {"protocols": protocols, "nexthops": hops}
 
     def kernel() -> tuple[bool, Any]:
-        routes = session.ip_json(leaf, "ip", "route", "show", prefix)
+        routes = session.iproute_json(leaf, "ip", "route", "show", prefix)
         if len(routes) != 1:
             return False, {"routes": routes}
         route = routes[0]
         nhid = route.get("nhid")
         if nhid is not None:
-            members = _resolve(nhid, session.ip_json(leaf, "ip", "nexthop", "show"))
+            members = _resolve(nhid, session.iproute_json(leaf, "ip", "nexthop", "show"))
         elif "nexthops" in route:
             members = [(hop, hop["weight"]) for hop in route["nexthops"]]
         else:
@@ -173,7 +173,7 @@ def _ecmp(session: Session, leaf: str, remote: str) -> list[dict]:
         return observed["nexthops"] == uplinks and equal and not observed["unusable"], observed
 
     def route_get() -> tuple[bool, Any]:
-        route = session.ip_json(leaf, "ip", "route", "get", target, "from", source)[0]
+        route = session.iproute_json(leaf, "ip", "route", "get", target, "from", source)[0]
         hop = [route.get("gateway"), route.get("dev")]
         return hop in uplinks, {"nexthop": hop}
 
@@ -191,7 +191,6 @@ def _ecmp(session: Session, leaf: str, remote: str) -> list[dict]:
 
 
 def overlay_absent(session: Session) -> list[dict]:
-    """Lab 01 runs no overlay: no EVPN peers or VXLAN devices on routers, no IPv4 on host access ports."""
     manifest = session.manifest
     results = []
     for node in nodes(manifest, "spine", "leaf"):
@@ -201,7 +200,7 @@ def overlay_absent(session: Session) -> list[dict]:
             peers = {} if summary == {} else summary["peers"]
             if not isinstance(peers, dict):
                 raise TypeError(f"EVPN summary peers are {type(peers).__name__}, not a mapping")
-            vxlan = session.ip_json(node, "ip", "-d", "link", "show", "type", "vxlan")
+            vxlan = session.iproute_json(node, "ip", "-d", "link", "show", "type", "vxlan")
             observed = {"evpn_peers": sorted(peers), "vxlan": sorted(link["ifname"] for link in vxlan)}
             return observed == {"evpn_peers": [], "vxlan": []}, observed
 
@@ -210,7 +209,7 @@ def overlay_absent(session: Session) -> list[dict]:
         for ifname, _, _ in node_links(manifest, host):
 
             def probe(host: str = host, ifname: str = ifname) -> tuple[bool, Any]:
-                links = session.ip_json(host, "ip", "addr", "show", "dev", ifname)
+                links = session.iproute_json(host, "ip", "addr", "show", "dev", ifname)
                 if not all(isinstance(link["addr_info"], list) for link in links):
                     raise TypeError(f"addr_info of {ifname} is not a list")
                 names = [link["ifname"] for link in links]
@@ -222,16 +221,12 @@ def overlay_absent(session: Session) -> list[dict]:
 
 
 def _usable(hop: dict) -> bool:
-    """The kernel lists the hop's flags and marks it neither dead nor linkdown."""
     flags = hop["flags"]
     return isinstance(flags, list) and not {"dead", "linkdown"} & set(flags)
 
 
 def _resolve(nhid: int, objects: list[dict]) -> list[tuple[dict, int]]:
-    """(nexthop object, weight) for each member of a kernel nexthop object, as `ip -j nexthop show` lists them.
-
-    iproute2 prints a group member's weight only when it is not 1.
-    """
+    # iproute2 omits the weight of a group member when it is 1.
     by_id = {obj["id"]: obj for obj in objects}
     if nhid not in by_id:
         raise LookupError(f"nhid {nhid} is absent from `ip nexthop show`")

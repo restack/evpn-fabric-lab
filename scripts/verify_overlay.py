@@ -1,5 +1,3 @@
-"""Phase 0 overlay checks: EVPN sessions, reflected Type 3 and Type 2 routes, flood and MAC state, VXLAN on the wire."""
-
 from __future__ import annotations
 
 import json
@@ -18,12 +16,11 @@ FDB_FIELDS = ("ifname", "dst", "src_vni", "vlan", "master")
 
 
 def checks(session: Session) -> list[dict]:
-    """iBGP route-reflected EVPN with one VNI, as rendered in the manifest's evpn section."""
     manifest = session.manifest
     if manifest["overlay"] != "ibgp":
         raise ValueError(f"overlay model {manifest['overlay']!r} is not verified; only 'ibgp' is rendered")
     leaves, hosts = nodes(manifest, "leaf"), nodes(manifest, "host")
-    leaf_of = {host: node_links(manifest, host)[0][1] for host in hosts}
+    leaf_of = {host: node_links(manifest, host)[0].peer for host in hosts}
     pairs = [(leaf, remote) for leaf in leaves for remote in leaves if remote != leaf]
     results = [_sessions(session, node) for node in nodes(manifest, "spine", "leaf")]
     for leaf, remote in pairs:
@@ -44,7 +41,6 @@ def checks(session: Session) -> list[dict]:
 
 
 def _sessions(session: Session, node: str) -> dict:
-    """Leaves peer with every spine loopback and spines with every leaf loopback, all in the shared EVPN AS."""
     manifest = session.manifest
     asn = manifest["evpn"]["asn"]
     peer_role = "leaf" if manifest["nodes"][node]["role"] == "spine" else "spine"
@@ -76,7 +72,6 @@ def _path(path: dict) -> dict:
 
 
 def _reflected(session: Session, check_id: str, leaf: str, remote: str, route_type: int, prefix: str) -> dict:
-    """The remote leaf's route under its own RD on leaf, received once through each spine reflector."""
     manifest = session.manifest
     evpn, origin = manifest["evpn"], manifest["nodes"][remote]
     reflectors = sorted(manifest["nodes"][spine]["router_id"] for spine in nodes(manifest, "spine"))
@@ -115,7 +110,6 @@ def _reflected(session: Session, check_id: str, leaf: str, remote: str, route_ty
 
 
 def _fdb(entries: list[dict], mac: str) -> list[dict]:
-    """Kernel FDB entries for mac, reduced to the fields that place it on the tunnel."""
     found = [
         {**{field: entry.get(field) for field in FDB_FIELDS}, "extern_learn": "extern_learn" in entry["flags"]}
         for entry in entries
@@ -125,7 +119,6 @@ def _fdb(entries: list[dict], mac: str) -> list[dict]:
 
 
 def _flood(session: Session, leaf: str) -> dict:
-    """Head-end replication toward every remote VTEP, in Zebra and on the rendered VXLAN device."""
     manifest = session.manifest
     evpn = manifest["evpn"]
     vteps = sorted(manifest["nodes"][other]["vtep"] for other in nodes(manifest, "leaf") if other != leaf)
@@ -139,7 +132,7 @@ def _flood(session: Session, leaf: str) -> dict:
         remote_vteps = session.vtysh(leaf, f"show evpn vni {evpn['vni']} json")["remoteVteps"]
         observed = {
             "zebra": sorted(({"ip": v.get("ip"), "flood": v.get("flood")} for v in remote_vteps), key=json.dumps),
-            "fdb": _fdb(session.ip_json(leaf, "bridge", "fdb", "show"), ZERO_MAC),
+            "fdb": _fdb(session.iproute_json(leaf, "bridge", "fdb", "show"), ZERO_MAC),
         }
         return observed == expected, observed
 
@@ -147,7 +140,6 @@ def _flood(session: Session, leaf: str) -> dict:
 
 
 def _remote_mac(session: Session, leaf: str, remote: str, host: str) -> dict:
-    """The remote host's MAC is learned from EVPN: bridge entry on the tunnel port and a tunnel entry to the VTEP."""
     manifest = session.manifest
     evpn = manifest["evpn"]
     mac, vtep = manifest["nodes"][host]["mac"], manifest["nodes"][remote]["vtep"]
@@ -162,7 +154,7 @@ def _remote_mac(session: Session, leaf: str, remote: str, host: str) -> dict:
         entry = session.vtysh(leaf, f"show evpn mac vni {evpn['vni']} json")["macs"].get(mac, {})
         observed = {
             "zebra": {"type": entry.get("type"), "remoteVtep": entry.get("remoteVtep")},
-            "fdb": _fdb(session.ip_json(leaf, "bridge", "fdb", "show"), mac),
+            "fdb": _fdb(session.iproute_json(leaf, "bridge", "fdb", "show"), mac),
         }
         return observed == expected, observed
 
@@ -177,11 +169,10 @@ def _host_ping(session: Session, src: str, dst: str) -> dict:
 
 
 def _capture(session: Session, hosts: list[str], leaf_of: dict[str, str]) -> dict:
-    """Capture UDP/4789 on both uplinks of the first host's leaf while the hosts ping each other."""
     manifest = session.manifest
     first, second = hosts
     leaf = leaf_of[first]
-    uplinks = [ifname for ifname, _, _ in fabric_links(manifest, leaf)]
+    uplinks = [link.interface for link in fabric_links(manifest, leaf)]
     directions = ((first, second), (second, first))
 
     def flow(src: str, dst: str, kind: str) -> dict:

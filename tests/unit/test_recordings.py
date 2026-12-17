@@ -1,5 +1,3 @@
-"""Replay captured FRR and Linux responses against the rendered lab inventory."""
-
 import json
 import shlex
 from pathlib import Path

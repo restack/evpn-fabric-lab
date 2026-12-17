@@ -1,8 +1,3 @@
-"""verify() against a fake Docker CLI.
-
-Responses are trimmed copies of FRR 10.7.1 and iproute2 JSON from the mixed-AS spike, keyed by node and command.
-"""
-
 import json
 import subprocess
 
@@ -138,7 +133,6 @@ def healthy_underlay():
 
 @pytest.fixture
 def docker(monkeypatch):
-    """Fake `docker exec` keyed by (node, argv); unknown commands fail like a missing binary."""
     responses = {}
 
     def fake_run(argv, **kwargs):
@@ -441,7 +435,6 @@ def nexthop_objects(docker):
 
 
 def inline_route(docker):
-    """leaf1's route to leaf2's VTEP as a kernel without nexthop objects lists it."""
     [route] = docker["leaf1", ("ip", "-j", "route", "show", "10.254.0.12/32")]
     del route["nhid"]
     return route

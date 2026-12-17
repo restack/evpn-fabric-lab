@@ -60,7 +60,6 @@ def now() -> str:
 
 
 def stamp() -> str:
-    """Sortable, unique name for one collection, diagnosis or fault attempt."""
     return dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ-") + secrets.token_hex(2)
 
 
@@ -82,7 +81,6 @@ def write_json(path: Path, data) -> None:
 
 
 def record(path: Path, state: str, detail: str | None = None, **fields) -> None:
-    """Update run.json with a new lifecycle state and append it to the run's history."""
     data = read_json(path / "run.json", {})
     data.update(fields, state=state)
     data.setdefault("history", []).append({"at": now(), "state": state, "detail": detail})
@@ -94,7 +92,6 @@ def sha256(path: Path) -> str | None:
 
 
 def input_files(path: Path) -> dict[str, str | None]:
-    """sha256 of every rendered file, keyed by its path relative to the run directory."""
     files = (p for p in sorted(path.rglob("*")) if p.is_file())
     return {p.relative_to(path).as_posix(): sha256(p) for p in files if p.relative_to(path).as_posix() not in LIFECYCLE_FILES}
 
@@ -105,7 +102,6 @@ def digest(files: dict[str, str | None]) -> str:
 
 @contextmanager
 def locked(path: Path):
-    """Serialize lifecycle commands on one run. A concurrent command fails instead of waiting."""
     with open(path / ".lock", "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -115,7 +111,6 @@ def locked(path: Path):
 
 
 def resolve(lab: str, run_id: str | None, artifacts: Path) -> Path | None:
-    """The run directory a command acts on, or None when the lab has no active run."""
     if run_id:
         path = artifacts / lab / check_run_id(run_id)
         if not (path / "run.json").is_file():
@@ -135,7 +130,6 @@ def open_run(path: Path, lab: str) -> Run:
 
 
 def check_topology(path: Path, name: str) -> dict:
-    """Refuse a topology that could touch anything outside its own containers."""
     topo = yaml.safe_load(path.read_text()) or {}
     body = topo.get("topology") or {}
     nodes, defaults = body.get("nodes") or {}, body.get("defaults") or {}
@@ -165,7 +159,6 @@ def check_topology(path: Path, name: str) -> dict:
 
 
 def check_identity(run: Run) -> None:
-    """Refuse a run whose topology or manifest differs from what make up deployed."""
     recorded = read_json(run.path / "run.json", {}).get("inputs", {})
     changed = [name for name in ("topology.clab.yml", "manifest.json") if not recorded.get(name) or sha256(run.path / name) != recorded[name]]
     if changed:
@@ -178,7 +171,6 @@ def network_exists(name: str) -> bool:
 
 
 def carrying(name: str) -> list[dict]:
-    """docker inspect data for every container labelled with or named after topology `name`."""
     ids: set[str] = set()
     for selector in (f"label=containerlab={name}", f"name=clab-{name}-"):
         proc = docker("ps", "-aq", "--no-trunc", "--filter", selector, timeout=60)
@@ -193,7 +185,6 @@ def carrying(name: str) -> list[dict]:
     except json.JSONDecodeError:
         containers = []
     # A container removed between ps and inspect is left out and reported as "no such object: <id>".
-    # Any other listed container that inspect leaves out means Docker could not answer.
     errors = proc.stderr.lower().splitlines()
     unexplained = [i for i in sorted(ids - {c.get("Id") for c in containers}) if not any("no such" in e and i in e for e in errors)]
     if unexplained:
@@ -209,7 +200,6 @@ def carrying(name: str) -> list[dict]:
 
 
 def survey(run: Run) -> tuple[dict[str, dict], list[str]]:
-    """Containers carrying the run's name: the ones it owns by node, and descriptions of the rest."""
     owned, foreign = {}, []
     for c in carrying(run.name):
         name = c.get("Name", "").lstrip("/")
@@ -246,7 +236,6 @@ def require_running(run: Run) -> None:
 
 
 def unready(run: Run) -> list[str]:
-    """Conditions that keep the run from being ready. Empty once every node is wired and FRR runs."""
     try:
         owned = owned_by(run)
     except RuntimeError as exc:
@@ -286,7 +275,6 @@ def wait_ready(run: Run, timeout: float) -> list[str]:
 
 
 def containerlab(log: Path, *argv: str, timeout: float) -> int:
-    """Run containerlab with its output appended to log. Returns its exit code, 124 on timeout."""
     with log.open("a") as out:
         out.write(f"\n# {now()}\n$ containerlab {shlex.join(argv)}\n")
         out.flush()
@@ -303,7 +291,6 @@ def containerlab(log: Path, *argv: str, timeout: float) -> int:
 
 
 def snapshot(run: Run, dest: Path, owned: dict[str, dict]) -> list[dict]:
-    """Write each node's container log, kernel state and FRR state under dest/<node>/."""
     overlay = run.manifest.get("overlay", "none") != "none"
     index = []
     for node, spec in run.manifest["nodes"].items():
@@ -390,7 +377,6 @@ def up(lab: str, run_id: str | None, artifacts: Path, ready_timeout: float) -> R
 
 
 def down(lab: str, run_id: str | None, artifacts: Path) -> str:
-    """Destroy only containers proven to come from this run's unchanged topology. Networks are never removed."""
     path = resolve(lab, run_id, artifacts)
     if path is None:
         return f"{lab} has no active run; nothing to remove"
@@ -461,10 +447,6 @@ def observation(check: dict) -> str | None:
 
 
 def run_step(run: Run, step: dict, produce) -> dict:
-    """Run one verify or fault step, append its outcome to results.json and print a summary.
-
-    The step passes only when it returns at least one well-formed check and every check passed.
-    """
     event = {**step, "started_at": now(), "checks": [], "error": None}
     interrupted = None
     try:
@@ -519,7 +501,6 @@ def not_injected():
 
 
 def fault(run: Run, scenario: str, timeout: float) -> bool:
-    """Verify, inject one fault, then verify again even if the fault failed or was interrupted."""
     step = {"command": "fault", "scenario": scenario, "attempt": stamp()}
     events = [run_step(run, {**step, "phase": "pre"}, verify_step(run, timeout))]
     try:
@@ -531,7 +512,6 @@ def fault(run: Run, scenario: str, timeout: float) -> bool:
 
 
 def collect(run: Run) -> tuple[Path, list[str]]:
-    """Save metadata and node state under collect/<stamp>/. Returns the problems that make evidence incomplete."""
     owned = owned_by(run)
     dest = run.path / "collect" / stamp()
     dest.mkdir(parents=True)
@@ -572,7 +552,6 @@ def collect(run: Run) -> tuple[Path, list[str]]:
 
 
 def render_preview(lab: str, run_id: str, build: Path) -> Path:
-    """Static preview in build/<lab>, replacing the previous preview."""
     dest = build / lab
     if dest.exists():
         shutil.rmtree(dest)
