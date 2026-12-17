@@ -444,6 +444,31 @@ def well_formed(check) -> bool:
     )
 
 
+def observation(check: dict) -> str | None:
+    node = check["node"]
+    match check["id"], check["observed"]:
+        case "underlay.kernel-ecmp", {"nexthops": hops}:
+            paths = ", ".join(f"{ip} on {dev}" for ip, dev in hops)
+            return f"{node} reaches {check['expected']['prefix']} via {paths}"
+        case "overlay.vxlan-capture", {"vxlan_packets": counts}:
+            vni = check["expected"]["flows"][0]["vni"]
+            totals = ", ".join(f"{count} on {dev}" for dev, count in counts.items())
+            return f"{node} captured VXLAN traffic for VNI {vni} ({totals})"
+        case "fault.uplink.in-use", {"carrier": dev}:
+            return f"{node} sent requests on {dev} before injection"
+        case "fault.uplink.survivor", {"carrier": dev}:
+            return f"{node} sent requests and received replies on {dev} during the fault"
+        case "fault.evpn.surviving-path", {"value": [[peer, vtep]]}:
+            return f"{node} retained the path from {peer} with next hop {vtep}"
+        case "fault.probe.fault" | "fault.probe.repair", {"lost": lost, "probes": count, "duplicates": duplicates} as window:
+            phase = "during the fault" if check["id"] == "fault.probe.fault" else "after repair"
+            line = f"{node} lost {lost}/{count} probes {phase} ({duplicates} duplicates)"
+            if window.get("recovered") and window.get("recovery_s") is not None:
+                line += f", first sustained reply after {window['recovery_s']:.3f} s"
+            return line
+    return None
+
+
 def run_step(run: Run, step: dict, produce) -> dict:
     """Run one verify or fault step, append its outcome to results.json and print a summary.
 
@@ -478,10 +503,14 @@ def run_step(run: Run, step: dict, produce) -> dict:
     passed = sum(1 for check in checks if isinstance(check, dict) and check.get("passed") is True)
     print(f"{'PASS' if event['passed'] else 'FAIL'} {label}: {passed}/{len(checks)} checks passed", flush=True)
     for check in checks:
-        if isinstance(check, dict) and check.get("passed") is not True:
+        if well_formed(check) and check["passed"]:
+            if line := observation(check):
+                print(f"  {line}")
+        elif isinstance(check, dict):
+            detail = check.get("error") or repr(check.get("observed"))
             print(
                 f"  FAIL {check.get('id')} on {check.get('node')}: expected {check.get('expected')!r}, "
-                f"observed {check.get('observed')!r} ({check.get('evidence')})"
+                f"observed {detail} ({check.get('evidence')})"
             )
     if event["error"]:
         print(f"  error: {event['error']}")

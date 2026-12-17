@@ -440,6 +440,37 @@ def test_verify_records_passing_checks(host, monkeypatch):
     assert event["passed"] and event["checks"][0]["id"] == "underlay.sessions"
 
 
+def test_cli_prints_the_command_error_and_evidence_path(host, monkeypatch, capsys):
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    check = {**failing(1)[0], "observed": None, "error": "vtysh exited 1"}
+    use_modules(monkeypatch, checks=lambda _: [check])
+    assert lab.main(["verify"]) == 1
+    assert "vtysh exited 1 (verify/r.json)" in capsys.readouterr().out
+
+
+def test_cli_distinguishes_loss_during_failure_from_loss_after_repair(host, monkeypatch, capsys):
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    common = {"passed": True, "node": "leaf1", "expected": {}, "evidence": "probe.json"}
+    quiet = {"lost": 0, "probes": 22, "duplicates": 0, "recovered": None, "recovery_s": 0.0}
+    gap = {"lost": 11, "probes": 32, "duplicates": 0, "recovered": {"seq": 72}, "recovery_s": 1.272}
+
+    def fault(run, scenario):
+        return [
+            {**common, "id": "fault.uplink.in-use", "observed": {"carrier": "eth1"}},
+            {**common, "id": "fault.uplink.survivor", "observed": {"carrier": "eth2"}},
+            {**common, "id": "fault.probe.fault", "observed": quiet},
+            {**common, "id": "fault.probe.repair", "observed": gap},
+        ]
+
+    use_modules(monkeypatch, fault=fault)
+    assert lab.main(["fault", "--scenario", "spine-down"]) == 0
+    output = capsys.readouterr().out
+    assert "eth1 before injection" in output and "eth2 during the fault" in output
+    assert "0/22 probes during the fault" in output
+    assert "11/32 probes after repair" in output
+    assert "1.272 s" in output and "0.000 s" not in output
+
+
 def test_verify_refuses_a_run_whose_containers_are_gone(host, monkeypatch, capsys):
     assert lab.main(["up", "--run-id", "demo"]) == 0
     calls = use_modules(monkeypatch)
