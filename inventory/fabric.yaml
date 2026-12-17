@@ -1,0 +1,41 @@
+# Fabric inventory shared by every lab. scripts/render.py validates it and
+# derives ASNs, addresses, interface names, RDs and RTs from it.
+
+# Access segment of hosts A and B. The VNI is also the RD suffix, which the
+# IPv4 RD format limits to 16 bits.
+segment:
+  vlan: 10
+  vni: 10010
+  subnet: 192.168.10.0/24
+
+# VXLAN over IPv4 adds 50 bytes, so fabric links need at least access + 50.
+mtu:
+  fabric: 1600
+  access: 1500
+
+nodes:
+  spine1: {role: spine, asn: 65000, router_id: 10.255.0.1}
+  spine2: {role: spine, asn: 65000, router_id: 10.255.0.2}
+  leaf1: {role: leaf, asn: 65101, router_id: 10.255.0.11, vtep: 10.254.0.11}
+  leaf2: {role: leaf, asn: 65102, router_id: 10.255.0.12, vtep: 10.254.0.12}
+  hosta: {role: host, ip: 192.168.10.11, mac: "02:00:00:00:10:11"}
+  hostb: {role: host, ip: 192.168.10.12, mac: "02:00:00:00:10:12"}
+
+# A fabric link runs from a spine (a, even address) to a leaf (b, odd address)
+# on a /31. An access link runs from a leaf (a) to a host (b) without addresses.
+links:
+  - {a: spine1, a_if: eth1, b: leaf1, b_if: eth1, subnet: 10.0.0.0/31}
+  - {a: spine2, a_if: eth1, b: leaf1, b_if: eth2, subnet: 10.0.0.2/31}
+  - {a: spine1, a_if: eth2, b: leaf2, b_if: eth1, subnet: 10.0.0.4/31}
+  - {a: spine2, a_if: eth2, b: leaf2, b_if: eth2, subnet: 10.0.0.6/31}
+  - {a: leaf1, a_if: eth3, b: hosta, b_if: eth1}
+  - {a: leaf2, a_if: eth3, b: hostb, b_if: eth1}
+
+# Allocations held for later labs (PLAN 3.2). They are checked for collisions
+# with the fabric above and never rendered.
+reserved:
+  nodes:
+    border1: {asn: 65103, router_id: 10.255.0.13, vtep: 10.254.0.13}
+    leaf3: {asn: 65104, router_id: 10.255.0.14, vtep: 10.254.0.14}
+    ce1: {asn: 65201, router_id: 10.255.0.21}
+  subnets: [10.0.0.8/31, 10.0.0.10/31, 10.0.0.12/31, 10.0.0.14/31, 10.1.0.0/31]

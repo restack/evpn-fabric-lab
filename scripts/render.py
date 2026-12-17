@@ -1,0 +1,375 @@
+"""Render a lab's Containerlab topology and node configuration from the fabric inventory."""
+
+from __future__ import annotations
+
+import argparse
+import itertools
+import json
+import re
+import sys
+from collections import Counter
+from dataclasses import dataclass
+from ipaddress import IPv4Address, IPv4Network
+from pathlib import Path
+from typing import Any
+
+import jinja2
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+INVENTORY = ROOT / "inventory" / "fabric.yaml"
+VERSIONS = ROOT / "versions.env"
+
+RUN_ID = re.compile(r"[a-z0-9]{1,12}")
+NAME = re.compile(r"[a-z][a-z0-9]{0,15}")
+IFACE = re.compile(r"eth[1-9][0-9]?")
+MAC = re.compile(r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}")
+IMAGE = re.compile(r"[a-z0-9][a-z0-9._/-]*(?::[\w.-]+)?(?:@sha256:[0-9a-f]{64})?")
+
+TEMPLATES = jinja2.Environment(
+    loader=jinja2.FileSystemLoader(ROOT / "templates"),
+    undefined=jinja2.StrictUndefined,
+    trim_blocks=True,
+    lstrip_blocks=True,
+    keep_trailing_newline=True,
+)
+
+
+@dataclass(frozen=True)
+class Lab:
+    prefix: str
+    overlay: str
+
+
+LABS = {"01-l3-clos": Lab("efl-l1", "none")}
+
+
+@dataclass(frozen=True)
+class Router:
+    name: str
+    role: str
+    asn: int
+    router_id: IPv4Address
+    vtep: IPv4Address | None = None
+
+    @property
+    def loopbacks(self) -> list[IPv4Address]:
+        return [self.router_id] if self.vtep is None else [self.router_id, self.vtep]
+
+
+@dataclass(frozen=True)
+class Host:
+    name: str
+    ip: IPv4Address
+    mac: str
+    role = "host"
+
+
+@dataclass(frozen=True)
+class Link:
+    a: str
+    a_if: str
+    b: str
+    b_if: str
+    mtu: int
+    subnet: IPv4Network | None
+
+    def ip(self, node: str) -> IPv4Address | None:
+        if self.subnet is None:
+            return None
+        return self.subnet[0] if node == self.a else self.subnet[1]
+
+
+@dataclass(frozen=True)
+class Port:
+    name: str
+    ip: IPv4Address | None
+    prefixlen: int | None
+    peer: str
+    peer_ip: IPv4Address | None
+
+
+@dataclass(frozen=True)
+class Fabric:
+    vlan: int
+    vni: int
+    subnet: IPv4Network
+    nodes: dict[str, Router | Host]
+    links: tuple[Link, ...]
+
+    def ports(self, node: str) -> list[Port]:
+        ports = []
+        for link in self.links:
+            if node in (link.a, link.b):
+                name, peer = (link.a_if, link.b) if node == link.a else (link.b_if, link.a)
+                prefixlen = link.subnet.prefixlen if link.subnet else None
+                ports.append(Port(name, link.ip(node), prefixlen, peer, link.ip(peer)))
+        return ports
+
+
+def _mapping(value: Any, where: str) -> dict:
+    if not isinstance(value, dict):
+        raise ValueError(f"{where}: expected a mapping, got {value!r}")
+    return value
+
+
+def _list(value: Any, where: str) -> list:
+    if not isinstance(value, list):
+        raise ValueError(f"{where}: expected a list, got {value!r}")
+    return value
+
+
+def _fields(value: Any, where: str, required: tuple[str, ...], optional: tuple[str, ...] = ()) -> dict:
+    value = _mapping(value, where)
+    missing = [key for key in required if key not in value]
+    unknown = sorted(str(key) for key in value if key not in required + optional)
+    if missing:
+        raise ValueError(f"{where}: missing keys {missing}")
+    if unknown:
+        raise ValueError(f"{where}: unknown keys {unknown}")
+    return value
+
+
+def _int(value: Any, where: str, low: int, high: int) -> int:
+    if type(value) is not int or not low <= value <= high:
+        raise ValueError(f"{where}: expected an integer in {low}..{high}, got {value!r}")
+    return value
+
+
+def _text(value: Any, where: str, pattern: re.Pattern[str]) -> str:
+    if not isinstance(value, str) or not pattern.fullmatch(value):
+        raise ValueError(f"{where}: invalid value {value!r}")
+    return value
+
+
+def _ip(value: Any, where: str, kind: type = IPv4Address) -> Any:
+    if not isinstance(value, str):
+        raise ValueError(f"{where}: expected an IPv4 string, got {value!r}")
+    try:
+        return kind(value)
+    except ValueError as error:
+        raise ValueError(f"{where}: {error}") from None
+
+
+FIELDS = {
+    "asn": lambda value, where: _int(value, where, 1, 4294967295),
+    "router_id": _ip,
+    "vtep": _ip,
+    "ip": _ip,
+    "mac": lambda value, where: _text(value, where, MAC),
+}
+ROLES = {"spine": ("asn", "router_id"), "leaf": ("asn", "router_id", "vtep"), "host": ("ip", "mac")}
+
+
+def _node(name: Any, spec: Any) -> Router | Host:
+    where = f"nodes.{name}"
+    _text(name, where, NAME)
+    role = _mapping(spec, where).get("role")
+    if role not in ROLES:
+        raise ValueError(f"{where}.role: expected one of {sorted(ROLES)}, got {role!r}")
+    _fields(spec, where, ("role", *ROLES[role]))
+    values = {key: FIELDS[key](spec[key], f"{where}.{key}") for key in ROLES[role]}
+    return Host(name, **values) if role == "host" else Router(name, role, **values)
+
+
+def _links(specs: Any, nodes: dict[str, Router | Host], fabric_mtu: int, access_mtu: int) -> tuple[Link, ...]:
+    links, ports = [], set()
+    for index, spec in enumerate(_list(specs, "links")):
+        where = f"links[{index}]"
+        for end in ("a", "b"):
+            name = _mapping(spec, where).get(end)
+            if not isinstance(name, str) or name not in nodes:
+                raise ValueError(f"{where}.{end}: unknown node {name!r}")
+        roles = (nodes[spec["a"]].role, nodes[spec["b"]].role)
+        if roles == ("spine", "leaf"):
+            _fields(spec, where, ("a", "a_if", "b", "b_if", "subnet"))
+            subnet = _ip(spec["subnet"], f"{where}.subnet", IPv4Network)
+            if subnet.prefixlen != 31:
+                raise ValueError(f"{where}.subnet: expected a /31, got {subnet}")
+            mtu = fabric_mtu
+        elif roles == ("leaf", "host"):
+            _fields(spec, where, ("a", "a_if", "b", "b_if"))
+            subnet, mtu = None, access_mtu
+        else:
+            raise ValueError(f"{where}: expected a spine-to-leaf or leaf-to-host link, got {roles[0]}-to-{roles[1]}")
+        for end in ("a", "b"):
+            port = (spec[end], _text(spec[f"{end}_if"], f"{where}.{end}_if", IFACE))
+            if port in ports:
+                raise ValueError(f"{where}.{end}_if: {port[0]} {port[1]} is used twice")
+            ports.add(port)
+        links.append(Link(spec["a"], spec["a_if"], spec["b"], spec["b_if"], mtu, subnet))
+    return tuple(links)
+
+
+def parse_inventory(data: Any) -> Fabric:
+    """Parse the inventory into typed values, rejecting anything the templates cannot render safely."""
+    top = _fields(data, "inventory", ("segment", "mtu", "nodes", "links", "reserved"))
+    segment = _fields(top["segment"], "segment", ("vlan", "vni", "subnet"))
+    vlan = _int(segment["vlan"], "segment.vlan", 1, 4094)
+    vni = _int(segment["vni"], "segment.vni", 1, 65535)
+    subnet = _ip(segment["subnet"], "segment.subnet", IPv4Network)
+    mtu = _fields(top["mtu"], "mtu", ("fabric", "access"))
+    access_mtu = _int(mtu["access"], "mtu.access", 1280, 9000)
+    fabric_mtu = _int(mtu["fabric"], "mtu.fabric", access_mtu + 50, 9216)
+    nodes = {name: _node(name, spec) for name, spec in _mapping(top["nodes"], "nodes").items()}
+    links = _links(top["links"], nodes, fabric_mtu, access_mtu)
+
+    spines = [node for node in nodes.values() if node.role == "spine"]
+    leaves = [node for node in nodes.values() if node.role == "leaf"]
+    hosts = [node for node in nodes.values() if node.role == "host"]
+    if not spines or not leaves:
+        raise ValueError("nodes: expected at least one spine and one leaf")
+    if len({spine.asn for spine in spines}) != 1:
+        raise ValueError("nodes: spines must share one ASN so leaves can use both as equal-cost paths")
+    leaf_asns = [leaf.asn for leaf in leaves]
+    if len(set(leaf_asns)) != len(leaf_asns) or spines[0].asn in leaf_asns:
+        raise ValueError("nodes: each leaf needs its own ASN, distinct from the spine ASN")
+    mesh = Counter((link.a, link.b) for link in links if link.subnet)
+    if mesh != Counter((spine.name, leaf.name) for spine in spines for leaf in leaves):
+        raise ValueError("links: fabric links must connect every spine to every leaf exactly once")
+    attached = Counter(link.b for link in links if link.subnet is None)
+    for host in hosts:
+        where = f"nodes.{host.name}"
+        if attached[host.name] != 1:
+            raise ValueError(f"{where}: expected exactly one access link, found {attached[host.name]}")
+        if host.ip not in subnet or host.ip in (subnet.network_address, subnet.broadcast_address):
+            raise ValueError(f"{where}.ip: {host.ip} is outside the usable range of {subnet}")
+        if int(host.mac[:2], 16) & 1:
+            raise ValueError(f"{where}.mac: {host.mac} is not a unicast MAC")
+    for label, values in (("host IP", [host.ip for host in hosts]), ("host MAC", [host.mac for host in hosts])):
+        duplicates = [value for value, count in Counter(values).items() if count > 1]
+        if duplicates:
+            raise ValueError(f"nodes: duplicate {label} {duplicates[0]}")
+
+    claims = [("segment.subnet", subnet)]
+    for router in spines + leaves:
+        claims += [(f"nodes.{router.name} loopback", IPv4Network(ip)) for ip in router.loopbacks]
+    claims += [(f"links[{index}].subnet", link.subnet) for index, link in enumerate(links) if link.subnet]
+    reserved = _fields(top["reserved"], "reserved", ("nodes", "subnets"))
+    for name, spec in _mapping(reserved["nodes"], "reserved.nodes").items():
+        where = f"reserved.nodes.{name}"
+        if _text(name, where, NAME) in nodes:
+            raise ValueError(f"{where}: already an active node")
+        for key in _fields(spec, where, ("asn", "router_id"), ("vtep",)):
+            value = FIELDS[key](spec[key], f"{where}.{key}")
+            if key != "asn":
+                claims.append((f"{where}.{key}", IPv4Network(value)))
+    for index, value in enumerate(_list(reserved["subnets"], "reserved.subnets")):
+        claims.append((f"reserved.subnets[{index}]", _ip(value, f"reserved.subnets[{index}]", IPv4Network)))
+    for (first, a), (second, b) in itertools.combinations(claims, 2):
+        if a.overlaps(b):
+            raise ValueError(f"{second}: {b} overlaps {first} {a}")
+
+    return Fabric(vlan, vni, subnet, nodes, links)
+
+
+def load_images(path: Path = VERSIONS) -> dict[str, str]:
+    values = dict(
+        line.split("=", 1) for line in path.read_text().splitlines() if "=" in line and not line.startswith("#")
+    )
+    return {role: _text(values.get(key), f"{path.name} {key}", IMAGE) for role, key in (("router", "FRR_IMAGE"), ("host", "HOST_IMAGE"))}
+
+
+def _render(template: str, **context: Any) -> str:
+    return TEMPLATES.get_template(template).render(**context)
+
+
+def _address(value: IPv4Address | None) -> str | None:
+    return None if value is None else str(value)
+
+
+def _manifest_node(node: Router | Host, addressed: bool) -> dict:
+    if isinstance(node, Host):
+        return {"role": "host", "ip": _address(node.ip) if addressed else None, "mac": node.mac if addressed else None}
+    return {"role": node.role, "asn": node.asn, "router_id": str(node.router_id), "vtep": _address(node.vtep)}
+
+
+def _build(lab: str, run_id: str, fabric: Fabric, images: dict[str, str]) -> tuple[dict, dict[str, str]]:
+    spec = LABS[lab]
+    name = f"{spec.prefix}-{run_id}"
+    evpn = spec.overlay != "none"
+    loopbacks = [ip for node in fabric.nodes.values() if isinstance(node, Router) for ip in node.loopbacks]
+    files: dict[str, str] = {}
+    topology_nodes = {}
+    for node in fabric.nodes.values():
+        ports = fabric.ports(node.name)
+        if isinstance(node, Router):
+            fabric_ports = [port for port in ports if port.ip is not None]
+            underlay = [{"ip": port.peer_ip, "asn": fabric.nodes[port.peer].asn} for port in fabric_ports]
+            files[f"{node.name}/frr.conf"] = _render(
+                "frr/frr.conf.j2", node=node, underlay=underlay, fabric_loopbacks=loopbacks
+            )
+            files[f"{node.name}/bootstrap.sh"] = _render("linux/router.sh.j2", node=node, fabric_ports=fabric_ports)
+        else:
+            files[f"{node.name}/bootstrap.sh"] = _render("linux/host.sh.j2", port=ports[0].name)
+        topology_nodes[node.name] = {
+            "image": images["host" if isinstance(node, Host) else "router"],
+            "binds": [f"./{node.name}:/efl:ro"],
+            "exec": ["sh /efl/bootstrap.sh"],
+        }
+
+    topology = {
+        "name": name,
+        "mgmt": {"network": f"{name}-mgmt", "skip-when-unused": True},
+        "topology": {
+            "defaults": {"kind": "linux", "network-mode": "none", "cmd": "sleep infinity"},
+            "nodes": topology_nodes,
+            "links": [{"endpoints": [f"{l.a}:{l.a_if}", f"{l.b}:{l.b_if}"], "mtu": l.mtu} for l in fabric.links],
+        },
+    }
+    manifest = {
+        "lab": lab,
+        "run_id": run_id,
+        "name": name,
+        "overlay": spec.overlay,
+        "vni": fabric.vni,
+        "nodes": {node.name: _manifest_node(node, evpn) for node in fabric.nodes.values()},
+        "links": [
+            {
+                "a": l.a,
+                "a_if": l.a_if,
+                "a_ip": _address(l.ip(l.a)),
+                "b": l.b,
+                "b_if": l.b_if,
+                "b_ip": _address(l.ip(l.b)),
+                "mtu": l.mtu,
+            }
+            for l in fabric.links
+        ],
+    }
+    files["topology.clab.yml"] = yaml.safe_dump(topology, sort_keys=False)
+    files["manifest.json"] = json.dumps(manifest, indent=2) + "\n"
+    return manifest, files
+
+
+def render(lab: str, run_id: str, out: Path) -> dict:
+    """Write topology.clab.yml, manifest.json and per-node configs into out and return the manifest."""
+    if lab not in LABS:
+        raise ValueError(f"unknown lab {lab!r}, expected one of {', '.join(LABS)}")
+    if not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id):
+        raise ValueError(f"run_id {run_id!r} must match ^[a-z0-9]{{1,12}}$")
+    fabric = parse_inventory(yaml.safe_load(INVENTORY.read_text()))
+    manifest, files = _build(lab, run_id, fabric, load_images())
+    for relative, text in files.items():
+        path = Path(out) / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    return manifest
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Render a lab from inventory/fabric.yaml.")
+    parser.add_argument("lab", choices=list(LABS))
+    parser.add_argument("--run-id", default="preview")
+    parser.add_argument("--out", type=Path, help="output directory, default build/<lab>")
+    args = parser.parse_args(argv)
+    try:
+        manifest = render(args.lab, args.run_id, args.out or ROOT / "build" / args.lab)
+    except ValueError as error:
+        parser.error(str(error))
+    print(json.dumps(manifest, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

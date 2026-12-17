@@ -1,0 +1,36 @@
+frr defaults traditional
+hostname {{ node.name }}
+log file /tmp/frr.log informational
+!
+{% for prefix in fabric_loopbacks %}
+ip prefix-list FABRIC-LOOPBACKS seq {{ loop.index * 10 }} permit {{ prefix }}/32
+{% endfor %}
+{% if node.role == "leaf" %}
+{% for prefix in node.loopbacks %}
+ip prefix-list LOCAL-LOOPBACKS seq {{ loop.index * 10 }} permit {{ prefix }}/32
+{% endfor %}
+{% endif %}
+!
+router bgp {{ node.asn }}
+ bgp router-id {{ node.router_id }}
+ no bgp default ipv4-unicast
+ timers bgp 3 9
+{% for peer in underlay %}
+ neighbor {{ peer.ip }} remote-as {{ peer.asn }}
+{% endfor %}
+ !
+ address-family ipv4 unicast
+{% for prefix in node.loopbacks %}
+  network {{ prefix }}/32
+{% endfor %}
+{% for peer in underlay %}
+  neighbor {{ peer.ip }} activate
+  neighbor {{ peer.ip }} prefix-list FABRIC-LOOPBACKS in
+  neighbor {{ peer.ip }} prefix-list {{ "LOCAL-LOOPBACKS" if node.role == "leaf" else "FABRIC-LOOPBACKS" }} out
+{% endfor %}
+{% if node.role == "leaf" %}
+  maximum-paths {{ underlay | length }}
+{% endif %}
+ exit-address-family
+exit
+!
