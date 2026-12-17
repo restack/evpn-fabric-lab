@@ -583,3 +583,22 @@ def test_make_recipes_never_expand_lab_inputs():
             cwd=root, env=env, capture_output=True, text=True, check=True,
         ).stdout
         assert out.splitlines() == [out.split()[0] + f" -m scripts.lab {target}"]
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
+@pytest.mark.parametrize("via_environment", [False, True])
+def test_make_exports_literal_selector_values(via_environment):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MAKE")}
+    selectors = {k: f"$(error expanded {k})" for k in ("LAB", "RUN_ID", "SCENARIO")}
+    command = ["make", "--no-print-directory", "-f", "Makefile", "-f", "-", "selectors"]
+    if via_environment:
+        env.update(selectors)
+    else:
+        command += [f"{k}={v}" for k, v in selectors.items()]
+    result = subprocess.run(
+        command, cwd=Path(lab.__file__).resolve().parents[1], env=env,
+        input='selectors:\n\t@printf "%s\\n" "$$LAB" "$$RUN_ID" "$$SCENARIO"\n',
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == list(selectors.values())

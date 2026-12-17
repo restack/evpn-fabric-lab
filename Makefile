@@ -1,11 +1,6 @@
-# Developer entry points (PLAN.md section 5).
-#
-# LAB, RUN_ID and SCENARIO reach scripts.lab only through the environment: make passes
-# command-line variables to recipes as environment variables, and no recipe expands them.
-# scripts.lab validates every value before using it.
-#
-#   make up LAB=01-l3-clos [RUN_ID=demo]
-#   make fault LAB=01-l3-clos SCENARIO=active-uplink-down [RUN_ID=demo]
+override export LAB := $(value LAB)
+override export RUN_ID := $(value RUN_ID)
+override export SCENARIO := $(value SCENARIO)
 
 PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 
