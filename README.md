@@ -1,0 +1,66 @@
+# EVPN Fabric Lab
+
+What happens to a packet when a leaf loses its active uplink? Run a six-node Clos fabric on one Linux host. Compare the paths FRRouting (FRR) learns, the next hops Linux installs and the packets that actually cross the links.
+
+| Start here | What to look for |
+| --- | --- |
+| [Lab 01 · L3 Clos](labs/01-l3-clos/README.md) | Four eBGP sessions give each leaf two equal-cost paths to the other leaf. Find the path a ping uses, cut it and watch the return to two paths. |
+| [Phase 0 · EVPN compatibility](labs/00-compatibility/README.md) | Run EVPN and Zebra over the same underlay. Follow a MAC address from the route reflectors to the Linux forwarding database and a VXLAN packet. |
+
+Each lab starts independently. Phase 0 checks the software stack for later experiments. Lab 01 keeps the hosts idle and runs the underlay alone. Static VXLAN, tenant routing, multihoming and Kubernetes are outside this release.
+
+```mermaid
+flowchart TB
+    s1["spine1 · AS 65000"] --- l1["leaf1 · AS 65101"]
+    s1 --- l2["leaf2 · AS 65102"]
+    s2["spine2 · AS 65000"] --- l1
+    s2 --- l2
+    l1 --- a["hosta"]
+    l2 --- b["hostb"]
+```
+
+## Prepare the host
+
+Use a dedicated x86-64 Linux host or VM with Docker Engine, [Containerlab 0.78.0](https://containerlab.dev/install/), GNU Make, Python 3.11 or newer, `venv` and `pip`. The live labs run privileged containers. Use trusted code and an account with access to the local Docker daemon and permission to deploy with Containerlab. Preflight checks for root or [sudo-less Containerlab](https://containerlab.dev/install/) with the setuid binary and `clab_admins` membership.
+
+The host kernel supplies network namespaces, veth pairs and IPv4 multipath routing. Phase 0 also needs a VLAN-filtering bridge and VXLAN with VNI filtering. See the [compatibility matrix](docs/compatibility.md) for tested versions and limitations.
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install -r requirements.txt
+make test-static
+make preflight LAB=01-l3-clos
+make build-images
+```
+
+Only the Python dependencies are needed for the static tests. The image build pulls the digest-pinned bases in [versions.env](versions.env). Run all commands from the repository root.
+
+## Follow one path
+
+```bash
+export LAB=01-l3-clos
+make render
+make up
+make verify
+make fault SCENARIO=active-uplink-down
+make collect
+make down
+```
+
+`make render` previews the configuration under `build/$LAB/`. Each `make up` generates its own configuration from [the inventory](inventory/fabric.yaml) and prints the run ID. Subsequent commands select the only active run of that lab. When several runs exist, add `RUN_ID=<id>` to each command. Choose a fresh ID of 1 to 12 lowercase letters or digits to start a named run.
+
+Look for two next hops before the cut, one during the outage and two after restoration. The active path can change between runs. A healthy failover can lose zero probes. See [Lab 01](labs/01-l3-clos/README.md) for the negative control with both uplinks down.
+
+## Inspect a run
+
+Each run keeps its configuration, versions, checks and packet evidence under `artifacts/<lab>/<run-id>/`. Start with `results.json`. If a check fails, run `make collect` while the nodes are up and examine the recorded commands. Run `make down` even after an error. Teardown keeps the evidence and can run again safely.
+
+The nodes have no Docker management interface. All control commands use `docker exec`. A missing lab route cannot use a Docker default gateway. Containerlab may log an offload warning about the absent `eth0`. Check the numbered data interfaces if a probe fails.
+
+## Test changes
+
+- `make test-static` runs offline in CI after dependency installation. It checks the inventory, deterministic rendering and parsers.
+- `make test-integration` uses the locally built images on a privileged host. It deploys both labs, exercises the fault scenarios and checks teardown and clean redeployment. It retains the run artifacts.
+
+[The BGP decision](docs/adr/0001-bgp-peering.md) explains the mixed-AS experiment and its FRR version dependency. [The VXLAN decision](docs/adr/0002-vxlan-device.md) explains the Linux device model. The measurements describe this software lab. Physical switches, hardware offload and production convergence times are outside its scope.

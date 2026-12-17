@@ -1,0 +1,68 @@
+# Phase 0 · Does EVPN actually program the fabric?
+
+A route reflector can advertise a MAC without forwarding a single VXLAN packet. This lab follows host A's MAC from leaf1 through both reflectors to the forwarding database (FDB) on leaf2. Run [Lab 01](../01-l3-clos/README.md) independently to study the underlay.
+
+## Start with a clean overlay
+
+Complete [host setup and image builds](../../README.md#prepare-the-host). Keep the same shell for this walkthrough. The run ID below uses the current time to give the deployment its own names.
+
+```bash
+export LAB=00-compatibility RUN_ID=p0$(date +%s)
+make preflight
+make render
+make up
+leaf2=clab-efl-p0-$RUN_ID-leaf2
+```
+
+`make up` waits for the links and daemons. BGP can still be converging. Once both EVPN sessions are established, inspect leaf2 **before** sending any host traffic.
+
+```bash
+docker exec "$leaf2" vtysh -c 'show bgp l2vpn evpn summary'
+docker exec "$leaf2" vtysh -c 'show bgp l2vpn evpn route detail type 3'
+docker exec "$leaf2" vtysh -c 'show evpn vni 10010'
+docker exec "$leaf2" bridge fdb show dev vx0
+```
+
+Leaf1 advertises a Type 3 inclusive multicast Ethernet tag (IMET) route. Leaf2 should receive it from both spines. The all-zero FDB entry points to `10.254.0.11` for head-end replication. This lets the first ARP request cross the fabric before the leaves know both host MACs.
+
+## Trace a frame
+
+```mermaid
+flowchart LR
+    a["A · 192.168.10.11"] -->|"untagged"| l1["leaf1 · VLAN 10"]
+    l1 -->|"VNI 10010 · UDP 4789"| s["one ECMP spine"]
+    s -->|"outer destination 10.254.0.12"| l2["leaf2 · VLAN 10"]
+    l2 -->|"untagged"| b["B · 192.168.10.12"]
+```
+
+```bash
+make verify
+docker exec "$leaf2" vtysh -c 'show bgp l2vpn evpn route detail type 2'
+docker exec "$leaf2" vtysh -c 'show evpn mac vni 10010'
+docker exec "$leaf2" bridge fdb show dev vx0
+```
+
+Verification waits for the underlay, EVPN neighbors, Type 3 routes and flood entries. It then captures both uplinks of leaf1 as the hosts exchange ICMP traffic. Look for the following evidence on leaf2.
+
+| Observation | Expected value for host A |
+| --- | --- |
+| MAC-only Type 2 route | `02:00:00:00:10:11` under RD `10.255.0.11:10010` |
+| Route target and local preference | `65530:10010` and `175` on both paths |
+| Originator and cluster | Originator `10.255.0.11`, cluster `10.255.0.1` or `10.255.0.2` according to the RR |
+| Zebra and Linux | Remote VTEP `10.254.0.11`, externally learned MAC on `vx0` for VLAN 10 and VNI 10010 |
+| Return packet | Outer destination `10.254.0.11`, inner destination `192.168.10.11` |
+
+See the [BGP decision](../../docs/adr/0001-bgp-peering.md) for the FRR `external` path label and the [VXLAN decision](../../docs/adr/0002-vxlan-device.md) for the two MAC entries. For an offline example, decode [four captured packets](../../tests/fixtures/phase0.pcap) with `tcpdump -nn -e -v -r tests/fixtures/phase0.pcap`.
+
+## Separate a lost route from a lost link
+
+```bash
+make fault SCENARIO=overlay-peer-down
+make fault SCENARIO=active-uplink-down
+make collect
+make down
+```
+
+The first fault shuts the EVPN session from leaf1 to spine1. One reflected path to host B remains. Both IPv4 next hops and the remote FDB entry must survive, with no observed probe loss. The second fault uses a capture to find the active uplink, takes its spine end down and checks forwarding over the remaining link before repair. Each fault restores the configuration and repeats baseline verification.
+
+`spine-down` and `both-uplinks-down` also work here. They use the faults described in [Lab 01](../01-l3-clos/README.md#test-each-failure) with host A to host B as the measured flow. Inspect `artifacts/$LAB/$RUN_ID/verify/` for per-pass JSON, both pcaps and `vxlan-decoded.json`. A flow can use one uplink in each direction. An empty capture on the other link is normal if both listeners started.
