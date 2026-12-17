@@ -1,0 +1,611 @@
+"""Lifecycle CLI for isolated Containerlab runs: preflight, render, up, verify, fault, collect, down.
+
+LAB, RUN_ID and SCENARIO come from the environment (or --lab, --run-id, --scenario) and are
+validated before use. Docker and Containerlab run without a shell. A command touches a run's
+containers only after every container carrying the run's name proves it was deployed from the
+run's own topology file.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import fcntl
+import hashlib
+import importlib
+import json
+import os
+import secrets
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+import traceback
+from contextlib import contextmanager
+from pathlib import Path
+
+import yaml
+
+from scripts import preflight
+from scripts.runtime import ARTIFACTS, ROOT, SCENARIOS, Run, check_lab, check_run_id, docker, tail, topology_name
+
+BUILD = ROOT / "build"
+ACTIVE = ("deploying", "up", "failed")
+LIFECYCLE_FILES = {".lock", "run.json", "results.json", "preflight.json", "deploy.log", "destroy.log"}
+CHECK_TYPES = {"id": str, "passed": bool, "node": str, "evidence": str}
+DEPLOY_TIMEOUT = 600
+DESTROY_TIMEOUT = 300
+
+KERNEL_STATE = (
+    ("ip-link.json", ("ip", "-d", "-j", "link", "show")),
+    ("ip-addr.json", ("ip", "-j", "addr", "show")),
+    ("ip-route.json", ("ip", "-j", "route", "show", "table", "all")),
+    ("ip-nexthop.json", ("ip", "-j", "nexthop", "show")),
+    ("ip-neigh.json", ("ip", "-j", "neigh", "show")),
+    ("bridge-fdb.json", ("bridge", "-j", "fdb", "show")),
+    ("bridge-vlan.json", ("bridge", "-j", "vlan", "show")),
+    ("sysctl.txt", ("sysctl", "net.ipv4.ip_forward", "net.ipv4.fib_multipath_hash_policy")),
+)
+FRR_STATE = (
+    ("frr-version.txt", "show version"),
+    ("frr-daemons.txt", "show daemons"),
+    ("frr-running-config.txt", "show running-config"),
+    ("frr-bgp-summary.json", "show bgp vrf all summary json"),
+    ("frr-bgp-ipv4.json", "show bgp ipv4 unicast json"),
+    ("frr-route.json", "show ip route json"),
+)
+EVPN_STATE = (
+    ("frr-evpn-summary.json", "show bgp l2vpn evpn summary json"),
+    ("frr-evpn-routes.json", "show bgp l2vpn evpn route detail json"),
+    ("frr-evpn-vni.json", "show evpn vni detail json"),
+    ("frr-evpn-mac.json", "show evpn mac vni all json"),
+)
+
+
+def now() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def stamp() -> str:
+    """Sortable, unique name for one collection, diagnosis or fault attempt."""
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ-") + secrets.token_hex(2)
+
+
+def new_run_id() -> str:
+    return dt.datetime.now(dt.timezone.utc).strftime("%y%m%d") + secrets.token_hex(3)
+
+
+def read_json(path: Path, default=None):
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return default
+
+
+def write_json(path: Path, data) -> None:
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True, default=repr) + "\n")
+    os.replace(tmp, path)
+
+
+def record(path: Path, state: str, detail: str | None = None, **fields) -> None:
+    """Update run.json with a new lifecycle state and append it to the run's history."""
+    data = read_json(path / "run.json", {})
+    data.update(fields, state=state)
+    data.setdefault("history", []).append({"at": now(), "state": state, "detail": detail})
+    write_json(path / "run.json", data)
+
+
+def sha256(path: Path) -> str | None:
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+
+
+def input_files(path: Path) -> dict[str, str | None]:
+    """sha256 of every rendered file, keyed by its path relative to the run directory."""
+    files = (p for p in sorted(path.rglob("*")) if p.is_file())
+    return {p.relative_to(path).as_posix(): sha256(p) for p in files if p.relative_to(path).as_posix() not in LIFECYCLE_FILES}
+
+
+def digest(files: dict[str, str | None]) -> str:
+    return hashlib.sha256("".join(f"{h}  {name}\n" for name, h in sorted(files.items())).encode()).hexdigest()
+
+
+@contextmanager
+def locked(path: Path):
+    """Serialize lifecycle commands on one run. A concurrent command fails instead of waiting."""
+    with open(path / ".lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError(f"another lifecycle command is running on {path}") from None
+        yield
+
+
+def resolve(lab: str, run_id: str | None, artifacts: Path) -> Path | None:
+    """The run directory a command acts on, or None when the lab has no active run."""
+    if run_id:
+        path = artifacts / lab / check_run_id(run_id)
+        if not (path / "run.json").is_file():
+            raise RuntimeError(f"no run {run_id!r} of {lab} in {artifacts / lab}")
+        return path
+    active = sorted(p.parent for p in (artifacts / lab).glob("*/run.json") if read_json(p, {}).get("state") in ACTIVE)
+    if len(active) > 1:
+        raise RuntimeError(f"{lab} has several active runs ({', '.join(p.name for p in active)}); set RUN_ID")
+    return active[0] if active else None
+
+
+def open_run(path: Path, lab: str) -> Run:
+    run = Run(path)
+    if (run.lab, run.run_id) != (lab, path.name):
+        raise RuntimeError(f"{run.path / 'manifest.json'} describes {run.lab}/{run.run_id}, not {lab}/{path.name}")
+    return run
+
+
+def check_topology(path: Path, name: str) -> dict:
+    """Refuse a topology that could touch anything outside its own containers."""
+    topo = yaml.safe_load(path.read_text()) or {}
+    body = topo.get("topology") or {}
+    nodes, defaults = body.get("nodes") or {}, body.get("defaults") or {}
+    groups, kinds = body.get("groups") or {}, body.get("kinds") or {}
+    mgmt = topo.get("mgmt") or {}
+    problems = []
+    if topo.get("name") != name:
+        problems.append(f"name is {topo.get('name')!r}, expected {name!r}")
+    if mgmt.get("network", f"{name}-mgmt") != f"{name}-mgmt":
+        problems.append(f"mgmt.network {mgmt['network']!r} is not {name}-mgmt")
+    if mgmt.get("skip-when-unused") is not True:
+        problems.append("mgmt.skip-when-unused is not true")
+    for node, spec in nodes.items():
+        spec = spec or {}
+        layers = (spec, groups.get(spec.get("group")), kinds.get(spec.get("kind", defaults.get("kind"))), defaults)
+        mode = next((layer["network-mode"] for layer in layers if layer and "network-mode" in layer), None)
+        if mode != "none":
+            problems.append(f"node {node} uses network-mode {mode!r}, expected 'none'")
+    for link in body.get("links") or []:
+        ends = link.get("endpoints") or []
+        owners = [end.split(":", 1)[0] if isinstance(end, str) else (end or {}).get("node") for end in ends]
+        if link.get("type", "veth") != "veth" or len(owners) != 2 or any(owner not in nodes for owner in owners):
+            problems.append(f"link {ends} is not a veth between two lab nodes")
+    if problems:
+        raise RuntimeError(f"{path} is unsafe to deploy: " + "; ".join(problems))
+    return topo
+
+
+def check_identity(run: Run) -> None:
+    """Refuse destructive work when the topology or manifest differs from what make up deployed."""
+    recorded = read_json(run.path / "run.json", {}).get("inputs", {})
+    changed = [name for name in ("topology.clab.yml", "manifest.json") if not recorded.get(name) or sha256(run.path / name) != recorded[name]]
+    if changed:
+        raise RuntimeError(f"{', '.join(changed)} in {run.path} changed since make up or were never recorded; refusing to modify {run.name}")
+    check_topology(run.topology, run.name)
+
+
+def network_exists(name: str) -> bool:
+    return docker("network", "inspect", name, timeout=30).returncode == 0
+
+
+def carrying(name: str) -> list[dict]:
+    """docker inspect data for every container labelled with or named after topology `name`."""
+    ids: set[str] = set()
+    for selector in (f"label=containerlab={name}", f"name=clab-{name}-"):
+        proc = docker("ps", "-aq", "--no-trunc", "--filter", selector, timeout=60)
+        if proc.returncode:
+            raise RuntimeError(f"docker ps --filter {selector} exited {proc.returncode}: {tail(proc.stderr)}")
+        ids.update(proc.stdout.split())
+    if not ids:
+        return []
+    # A container removed between ps and inspect makes inspect exit 1 while still listing the rest.
+    proc = docker("inspect", *sorted(ids), timeout=60)
+    try:
+        containers = json.loads(proc.stdout or "[]")
+    except json.JSONDecodeError:
+        raise RuntimeError(f"docker inspect exited {proc.returncode}: {tail(proc.stderr)}") from None
+    prefix = f"clab-{name}-"
+    return [
+        c for c in containers
+        if (c.get("Config", {}).get("Labels") or {}).get("containerlab") == name or c.get("Name", "").lstrip("/").startswith(prefix)
+    ]
+
+
+def survey(run: Run) -> tuple[dict[str, dict], list[str]]:
+    """Containers carrying the run's name: the ones it owns by node, and descriptions of the rest."""
+    owned, foreign = {}, []
+    for c in carrying(run.name):
+        name = c.get("Name", "").lstrip("/")
+        labels = c.get("Config", {}).get("Labels") or {}
+        node, topo = labels.get("clab-node-name", ""), labels.get("clab-topo-file")
+        if (
+            labels.get("containerlab") == run.name
+            and node in run.manifest["nodes"]
+            and name == run.container(node)
+            and topo
+            and Path(topo).resolve() == run.topology
+        ):
+            owned[node] = c
+        else:
+            foreign.append(f"{name} (containerlab={labels.get('containerlab')!r}, clab-topo-file={topo!r})")
+    return owned, foreign
+
+
+def owned_by(run: Run) -> dict[str, dict]:
+    owned, foreign = survey(run)
+    if foreign:
+        raise RuntimeError(
+            f"refusing to act on {run.name}: containers carry its name but were not deployed from "
+            f"{run.topology}: {', '.join(foreign)}"
+        )
+    return owned
+
+
+def require_running(run: Run) -> None:
+    owned = owned_by(run)
+    down = [node for node in run.manifest["nodes"] if not owned.get(node, {}).get("State", {}).get("Running")]
+    if down:
+        raise RuntimeError(f"{run.name} is not fully running (missing or stopped: {', '.join(down)}); see make collect or make down")
+
+
+def unready(run: Run) -> list[str]:
+    """Conditions that keep the run from being ready. Empty once every node is wired and FRR runs."""
+    owned = owned_by(run)
+    wanted = {node: set() for node in run.manifest["nodes"]}
+    for link in run.manifest.get("links", []):
+        wanted[link["a"]].add(link["a_if"])
+        wanted[link["b"]].add(link["b_if"])
+    problems = []
+    for node, ifnames in wanted.items():
+        state = owned.get(node, {}).get("State")
+        if not state:
+            problems.append(f"{node}: container {run.container(node)} does not exist")
+            continue
+        if not state.get("Running"):
+            problems.append(f"{node}: container is {state.get('Status')}")
+            continue
+        try:
+            links = {link["ifname"]: link.get("operstate") for link in json.loads(run.exec(node, "ip", "-j", "link", "show"))}
+            problems += [f"{node}: {name} is {links.get(name, 'missing')}" for name in sorted(ifnames) if links.get(name) != "UP"]
+            if run.manifest["nodes"][node].get("role") != "host":
+                daemons = run.exec(node, "vtysh", "-c", "show daemons").split()
+                problems += [f"{node}: FRR {daemon} is not running" for daemon in ("zebra", "bgpd") if daemon not in daemons]
+        except (RuntimeError, ValueError) as exc:
+            problems.append(str(exc))
+    return problems
+
+
+def wait_ready(run: Run, timeout: float) -> list[str]:
+    deadline = time.monotonic() + timeout
+    while True:
+        problems = unready(run)
+        remaining = deadline - time.monotonic()
+        if not problems or remaining <= 0:
+            return problems
+        time.sleep(min(2.0, remaining))
+
+
+def containerlab(log: Path, *argv: str, timeout: float) -> int:
+    """Run containerlab with its output appended to log. Returns its exit code, 124 on timeout."""
+    with log.open("a") as out:
+        out.write(f"\n# {now()}\n$ containerlab {shlex.join(argv)}\n")
+        out.flush()
+        try:
+            return subprocess.run(
+                ["containerlab", *argv], stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=timeout, check=False
+            ).returncode
+        except FileNotFoundError:
+            out.write("containerlab not found on PATH\n")
+            return 127
+        except subprocess.TimeoutExpired:
+            out.write(f"timed out after {timeout}s\n")
+            return 124
+
+
+def snapshot(run: Run, dest: Path, owned: dict[str, dict]) -> list[dict]:
+    """Write each node's container log, kernel state and FRR state under dest/<node>/."""
+    overlay = run.manifest.get("overlay", "none") != "none"
+    index = []
+    for node, spec in run.manifest["nodes"].items():
+        container = owned.get(node)
+        if container is None:
+            index.append({"node": node, "file": None, "argv": None, "returncode": None, "error": "container missing"})
+            continue
+        (dest / node).mkdir(parents=True, exist_ok=True)
+        commands = [("docker-logs.txt", None)]
+        if container["State"].get("Running"):
+            commands += list(KERNEL_STATE)
+            if spec.get("role") != "host":
+                commands += [(file, ("vtysh", "-c", command)) for file, command in FRR_STATE + (EVPN_STATE if overlay else ())]
+        for file, argv in commands:
+            args = ("logs", "--tail", "200", run.container(node)) if argv is None else ("exec", run.container(node), *argv)
+            try:
+                proc = docker(*args, timeout=30)
+                code, text = proc.returncode, proc.stdout + (proc.stderr if proc.returncode or argv is None else "")
+            except RuntimeError as exc:
+                code, text = None, f"{exc}\n"
+            (dest / node / file).write_text(text)
+            index.append({"node": node, "file": f"{node}/{file}", "argv": ["docker", *args], "returncode": code})
+    write_json(dest / "containers.json", {
+        node: {"name": c.get("Name"), "image": c.get("Image"), "state": c.get("State"), "labels": c["Config"].get("Labels")}
+        for node, c in owned.items()
+    })
+    write_json(dest / "index.json", index)
+    return index
+
+
+def diagnose(run: Run, reason: str, problems: list[str]) -> Path:
+    dest = run.path / "diagnostics" / f"{stamp()}-{reason}"
+    dest.mkdir(parents=True)
+    write_json(dest / "problems.json", {"reason": reason, "problems": problems, "at": now()})
+    try:
+        snapshot(run, dest, survey(run)[0])
+    except RuntimeError as exc:
+        (dest / "error.txt").write_text(f"{exc}\n")
+    return dest
+
+
+def up(lab: str, run_id: str | None, artifacts: Path, ready_timeout: float) -> Run:
+    run_id = run_id or new_run_id()
+    name = topology_name(lab, run_id)
+    report = preflight.run(lab, require_images=True)
+    if not report["passed"]:
+        failed = [f"{c['id']} (expected {c['expected']}, observed {c['observed']})" for c in report["checks"] if c["required"] and not c["passed"]]
+        raise RuntimeError("preflight failed: " + "; ".join(failed))
+    taken = [c.get("Name", "").lstrip("/") for c in carrying(name)]
+    if taken:
+        raise RuntimeError(f"Docker already has containers for {name} ({', '.join(taken)}); choose another RUN_ID")
+    path = artifacts / lab / run_id
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.mkdir()
+    except FileExistsError:
+        raise RuntimeError(f"run {run_id} of {lab} already exists at {path}; choose another RUN_ID") from None
+    with locked(path):
+        write_json(path / "preflight.json", report)
+        record(path, "rendering", lab=lab, run_id=run_id, name=name, created_at=now())
+        try:
+            importlib.import_module("scripts.render").render(lab, run_id, path)
+            run = open_run(path, lab)
+            topo = check_topology(run.topology, name)
+            if set(topo["topology"]["nodes"]) != set(run.manifest["nodes"]):
+                raise RuntimeError("topology nodes differ from manifest nodes")
+        except Exception as exc:
+            record(path, "down", detail=f"render rejected: {exc}")
+            raise RuntimeError(f"render of {lab} run {run_id} failed, nothing deployed: {exc}") from exc
+        inputs = input_files(path)
+        record(path, "deploying", topology=str(run.topology), inputs=inputs, input_hash=digest(inputs))
+        print(f"deploying {name} from {run.topology} (log {path / 'deploy.log'})", flush=True)
+        code = containerlab(path / "deploy.log", "deploy", "--skip-labdir-acl", "--topo", str(run.topology), timeout=DEPLOY_TIMEOUT)
+        problems = [f"containerlab deploy exited {code}:\n{tail((path / 'deploy.log').read_text())}"] if code else wait_ready(run, ready_timeout)
+        if problems:
+            where = diagnose(run, "up", problems)
+            record(path, "failed", detail="; ".join(problems))
+            raise RuntimeError(
+                f"{name} is not ready:\n  " + "\n  ".join(problems)
+                + f"\ndiagnostics: {where}\nclean up with: make down LAB={lab} RUN_ID={run_id}"
+            )
+        record(path, "up", ready_at=now())
+    return run
+
+
+def down(lab: str, run_id: str | None, artifacts: Path) -> str:
+    """Destroy only containers proven to come from this run's unchanged topology. Networks are never removed."""
+    path = resolve(lab, run_id, artifacts)
+    if path is None:
+        return f"{lab} has no active run; nothing to remove"
+    with locked(path):
+        if read_json(path / "run.json", {}).get("state") == "down":
+            return f"{lab} run {path.name} is already down; evidence kept in {path}"
+        if not (path / "manifest.json").is_file():
+            record(path, "down", detail="nothing was rendered or deployed")
+            return f"{lab} run {path.name} had nothing deployed"
+        run = open_run(path, lab)
+        owned = owned_by(run)
+        if owned:
+            check_identity(run)
+            code = containerlab(
+                path / "destroy.log", "destroy", "--cleanup", "--keep-mgmt-net", "--topo", str(run.topology), timeout=DESTROY_TIMEOUT
+            )
+            remaining, foreign = survey(run)
+            stale = [run.container(node) for node in remaining] + foreign
+            if code or stale:
+                record(path, "failed", detail=f"destroy exited {code}; remaining: {', '.join(stale) or 'none'}")
+                raise RuntimeError(
+                    f"containerlab destroy exited {code}; still present: {', '.join(stale) or 'nothing'}; see {path / 'destroy.log'}"
+                )
+        record(path, "down", detail=f"removed {len(owned)} containers")
+        network = f"{run.name}-mgmt"
+        note = f"; Docker network {network} exists and was left alone" if network_exists(network) else ""
+    return f"{run.name} is down; evidence kept in {path}{note}"
+
+
+def well_formed(check) -> bool:
+    return (
+        isinstance(check, dict)
+        and {"expected", "observed"} <= check.keys()
+        and all(isinstance(check.get(key), kind) for key, kind in CHECK_TYPES.items())
+    )
+
+
+def run_step(run: Run, step: dict, produce) -> dict:
+    """Run one verify or fault step, append its outcome to results.json and print a summary.
+
+    The step passes only when it returns at least one well-formed check and every check passed.
+    """
+    event = {**step, "started_at": now(), "checks": [], "error": None}
+    interrupted = None
+    try:
+        checks = produce()
+        if isinstance(checks, list):
+            event["checks"] = checks
+        else:
+            event["error"] = f"expected a list of checks, got {type(checks).__name__}"
+    except KeyboardInterrupt as exc:
+        event["error"], interrupted = "interrupted", exc
+    except Exception as exc:
+        event["error"] = f"{type(exc).__name__}: {exc}"
+        event["traceback"] = traceback.format_exc()
+    checks = event["checks"]
+    malformed = [i for i, check in enumerate(checks) if not well_formed(check)]
+    if malformed and not event["error"]:
+        event["error"] = f"malformed checks at positions {malformed}"
+    if not checks and not event["error"]:
+        event["error"] = "no checks were returned"
+    event["finished_at"] = now()
+    event["passed"] = not event["error"] and all(check["passed"] is True for check in checks)
+    results = read_json(run.path / "results.json") or {"lab": run.lab, "run_id": run.run_id, "name": run.name, "events": []}
+    results["events"].append(event)
+    write_json(run.path / "results.json", results)
+
+    label = " ".join(str(event[key]) for key in ("command", "scenario", "phase") if event.get(key))
+    passed = sum(1 for check in checks if isinstance(check, dict) and check.get("passed") is True)
+    print(f"{'PASS' if event['passed'] else 'FAIL'} {label}: {passed}/{len(checks)} checks passed", flush=True)
+    for check in checks:
+        if isinstance(check, dict) and check.get("passed") is not True:
+            print(
+                f"  FAIL {check.get('id')} on {check.get('node')}: expected {check.get('expected')!r}, "
+                f"observed {check.get('observed')!r} ({check.get('evidence')})"
+            )
+    if event["error"]:
+        print(f"  error: {event['error']}")
+    if interrupted:
+        raise interrupted
+    return event
+
+
+def verify_step(run: Run, timeout: float):
+    return lambda: importlib.import_module("scripts.verify").verify(run, timeout=timeout)
+
+
+def not_injected():
+    raise RuntimeError("baseline verification failed, so the fault was not injected")
+
+
+def fault(run: Run, scenario: str, timeout: float) -> bool:
+    """Verify, inject one fault, then verify again even if the fault failed or was interrupted."""
+    step = {"command": "fault", "scenario": scenario, "attempt": stamp()}
+    events = [run_step(run, {**step, "phase": "pre"}, verify_step(run, timeout))]
+    try:
+        inject = (lambda: importlib.import_module("scripts.fault").fault(run, scenario)) if events[0]["passed"] else not_injected
+        events.append(run_step(run, {**step, "phase": "inject"}, inject))
+    finally:
+        events.append(run_step(run, {**step, "phase": "post"}, verify_step(run, timeout)))
+    return all(event["passed"] for event in events)
+
+
+def collect(run: Run) -> tuple[Path, list[str]]:
+    """Save metadata and node state under collect/<stamp>/. Returns the problems that make evidence incomplete."""
+    owned = owned_by(run)
+    dest = run.path / "collect" / stamp()
+    dest.mkdir(parents=True)
+    state = read_json(run.path / "run.json", {})
+    recorded = state.get("inputs", {})
+    current = {name: sha256(run.path / name) for name in recorded}
+    image_ids = sorted({c["Image"] for c in owned.values()})
+    proc = docker("image", "inspect", *image_ids, timeout=60) if image_ids else None
+    digests = {image["Id"]: image.get("RepoDigests") for image in json.loads(proc.stdout or "[]")} if proc else {}
+    missing = [node for node in run.manifest["nodes"] if not owned.get(node, {}).get("State", {}).get("Running")]
+    write_json(dest / "metadata.json", {
+        "lab": run.lab,
+        "run_id": run.run_id,
+        "name": run.name,
+        "topology": str(run.topology),
+        "collected_at": now(),
+        "state": state.get("state"),
+        "input_hash": state.get("input_hash"),
+        "input_hash_now": digest(current),
+        "inputs_changed": sorted(name for name in recorded if current[name] != recorded[name]),
+        "versions": preflight.read_versions(),
+        "host": preflight.host_versions(),
+        "nodes": {
+            node: {
+                "container": run.container(node),
+                "status": c["State"].get("Status"),
+                "image": c["Config"].get("Image"),
+                "image_id": c["Image"],
+                "repo_digests": digests.get(c["Image"]),
+            }
+            for node, c in owned.items()
+        },
+        "not_running": missing,
+    })
+    index = snapshot(run, dest, owned)
+    failed = [f"{entry['file']}: `{shlex.join(entry['argv'])}` exited {entry['returncode']}" for entry in index if entry["file"] and entry["returncode"] != 0]
+    return dest, [f"{node} is not running" for node in missing] + failed
+
+
+def render_preview(lab: str, run_id: str, build: Path) -> Path:
+    """Static preview in build/<lab>, replacing the previous preview."""
+    dest = build / lab
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    importlib.import_module("scripts.render").render(lab, run_id, dest)
+    check_topology(dest / "topology.clab.yml", topology_name(lab, run_id))
+    Run(dest)
+    return dest
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python3 -m scripts.lab", description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    for command in ("preflight", "render", "up", "verify", "fault", "collect", "down"):
+        cmd = sub.add_parser(command)
+        cmd.add_argument("--lab", default=os.environ.get("LAB") or None, help="lab name (env LAB)")
+        cmd.add_argument("--run-id", default=os.environ.get("RUN_ID") or None, help="run ID (env RUN_ID)")
+        if command == "fault":
+            cmd.add_argument("--scenario", default=os.environ.get("SCENARIO") or None, help="fault scenario (env SCENARIO)")
+        if command == "up":
+            cmd.add_argument("--timeout", type=float, default=120, help="readiness deadline in seconds")
+        if command in ("verify", "fault"):
+            cmd.add_argument("--timeout", type=float, default=45, help="verification deadline in seconds")
+    args = parser.parse_args(argv)
+    try:
+        return dispatch(args)
+    except (RuntimeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+def dispatch(args: argparse.Namespace) -> int:
+    lab = check_lab(args.lab or "")
+    run_id = check_run_id(args.run_id) if args.run_id else None
+    if args.command == "preflight":
+        report = preflight.run(lab)
+        for check in report["checks"]:
+            verdict = "ok" if check["passed"] else ("FAIL" if check["required"] else "warn")
+            print(f"{verdict:4} {check['id']}: {check['observed']} (expected {check['expected']})")
+        (ARTIFACTS / lab).mkdir(parents=True, exist_ok=True)
+        write_json(ARTIFACTS / lab / "preflight.json", report)
+        return 0 if report["passed"] else 1
+    if args.command == "render":
+        dest = render_preview(lab, run_id or "preview", BUILD)
+        print(f"rendered {lab} into {dest} (input hash {digest(input_files(dest))})")
+        return 0
+    if args.command == "up":
+        run = up(lab, run_id, ARTIFACTS, args.timeout)
+        print(f"{run.name} is up. RUN_ID={run.run_id} artifacts={run.path}")
+        return 0
+    if args.command == "down":
+        print(down(lab, run_id, ARTIFACTS))
+        return 0
+    if args.command == "fault" and args.scenario not in SCENARIOS[lab]:
+        raise ValueError(f"SCENARIO {args.scenario!r} is not one of {lab}'s scenarios: {', '.join(SCENARIOS[lab])}")
+    path = resolve(lab, run_id, ARTIFACTS)
+    if path is None:
+        raise RuntimeError(f"{lab} has no active run; start one with make up LAB={lab}")
+    with locked(path):
+        run = open_run(path, lab)
+        if args.command == "collect":
+            dest, problems = collect(run)
+            print(f"collected {run.name} into {dest}")
+            for problem in problems:
+                print(f"error: {problem}", file=sys.stderr)
+            return 1 if problems else 0
+        require_running(run)
+        if args.command == "verify":
+            return 0 if run_step(run, {"command": "verify", "phase": "baseline"}, verify_step(run, args.timeout))["passed"] else 1
+        check_identity(run)
+        return 0 if fault(run, args.scenario, args.timeout) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
