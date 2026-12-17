@@ -12,7 +12,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, get_args
 
 if TYPE_CHECKING:
     from scripts.runtime import Run
@@ -22,8 +22,8 @@ REPLY_DEADLINE = 1.0  # a reply later than this after its send counts as lost
 PAYLOAD = 120         # ICMP payload bytes; ICMP length 128 tags probe packets in captures
 STREAK = 3            # consecutive replies that confirm recovery
 SUSTAIN = 20          # consecutive replies that define a stable or sustained stream
-RECOVERY_BOUND = 3.0  # injection start -> first reply of recovery while the fault persists
-RESTORE_BOUND = 60.0  # repair start -> first reply of recovery, and control-plane return
+RECOVERY_BOUND = 3.0  # injection or repair start -> first reply of recovery, unless the fault is a deliberate outage
+RESTORE_BOUND = 60.0  # repair start -> first reply of recovery after a deliberate outage, and control-plane return
 SETTLE = 1.0          # seconds after injection before an outage must be total
 CLOCK_DRIFT = 0.05    # allowed change of the wall/monotonic offset across one stream
 MAX_STREAM = 300.0    # the ping exits on its own after this many seconds of probes
@@ -34,6 +34,8 @@ _PENDING = re.compile(_STAMP + r"no answer yet for icmp_seq=(?P<seq>\d+)")
 _ERROR = re.compile(_STAMP + r"From [\d.]+ icmp_seq=(?P<seq>\d+) (?P<msg>.+)")
 _TRANSMITTED = re.compile(r"^(?P<n>\d+) packets transmitted")
 _PID = re.compile(r"^pid (?P<pid>\d+)$", re.M)
+
+Outcome = Literal["uninterrupted", "recover", "outage"]
 
 
 @dataclass
@@ -160,18 +162,25 @@ def _ranges(seqs: list[int]) -> list[list[int]]:
     return out
 
 
-def _recovery_s(win: dict, ref: float) -> float | None:
-    if win["gap_seqs"] is None:
-        return 0.0
-    return round(win["recovered"]["reply_s"] - ref, 3) if win["recovered"] else None
+def _judge(win: dict, ref: float, bound: float, lossless: bool) -> tuple[bool, float | None]:
+    """(passed, recovery_s): the window ends in SUSTAIN replies, loses nothing if lossless, and a gap, if any,
+    ends in a recovery streak whose first reply comes within `bound` seconds of `ref`. No gap, no recovery_s."""
+    rec = round(win["recovered"]["reply_s"] - ref, 3) if win["recovered"] else None
+    within = win["gap_seqs"] is None or rec is not None and rec <= bound
+    return win["tail_streak"] >= SUSTAIN and within and not (lossless and win["lost"]), rec
 
 
-def assess(probes: list[Probe], marks: dict[str, float], expect: str) -> dict[str, tuple[bool, dict, dict]]:
-    """Judge a finished stream. expect: uninterrupted, recover (while the fault holds) or outage (until repair).
+def assess(probes: list[Probe], marks: dict[str, float], expect: Outcome) -> dict[str, tuple[bool, dict, dict]]:
+    """Judge a finished stream against its expected outcome.
 
+    uninterrupted: no probe lost after injection or after repair. recover: loss caused by the injection and
+    loss caused by the repair each end within RECOVERY_BOUND. outage: no reply from SETTLE after injection
+    until repair, then recovery within RESTORE_BOUND of repair.
     marks: start, stop, drift and, once a fault ran, inject, injected, repair. Probes still within the
     reply deadline at stop are incomplete and left out.
     """
+    if expect not in get_args(Outcome):
+        raise ValueError(f"unknown outcome {expect!r}; expected one of: {', '.join(get_args(Outcome))}")
     start, stop = marks["start"], marks["stop"]
     done = [p for p in probes if p.sent is not None and (p.ok or p.sent <= stop - REPLY_DEADLINE)]
     params = {"interval_s": INTERVAL, "reply_deadline_s": REPLY_DEADLINE, "streak": STREAK, "sustain": SUSTAIN,
@@ -188,6 +197,8 @@ def assess(probes: list[Probe], marks: dict[str, float], expect: str) -> dict[st
         return out
 
     inject, repair = marks["inject"] - start, marks["repair"] - start
+    lossless = expect == "uninterrupted"
+    rule = {**params, "outcome": expect, "tail_streak_min": SUSTAIN, "lossless": lossless}
     fault = window(done, marks["inject"], marks["repair"], start)
     if expect == "outage":
         dark = window(done, marks.get("injected", marks["repair"]) + SETTLE, marks["repair"], start)
@@ -195,19 +206,13 @@ def assess(probes: list[Probe], marks: dict[str, float], expect: str) -> dict[st
         out["fault"] = (ok, {**params, "outcome": "no reply while the fault holds", "settle_s": SETTLE},
                         {**fault, "dark": dark, "marks_s": rel})
     else:
-        rec = _recovery_s(fault, inject)
-        ok = fault["tail_streak"] >= SUSTAIN and (
-            fault["lost"] == 0 if expect == "uninterrupted" else rec is not None and rec <= RECOVERY_BOUND)
-        out["fault"] = (ok, {**params, "outcome": expect, "recovery_bound_s": RECOVERY_BOUND,
-                             "tail_streak_min": SUSTAIN}, {**fault, "recovery_s": rec, "marks_s": rel})
+        ok, rec = _judge(fault, inject, RECOVERY_BOUND, lossless)
+        out["fault"] = (ok, {**rule, "recovery_bound_s": RECOVERY_BOUND}, {**fault, "recovery_s": rec, "marks_s": rel})
 
+    bound = RESTORE_BOUND if expect == "outage" else RECOVERY_BOUND
     after = window(done, marks["repair"], stop, start)
-    rec = _recovery_s(after, repair)
-    ok = after["tail_streak"] >= SUSTAIN and rec is not None and rec <= RESTORE_BOUND
-    if expect == "uninterrupted":
-        ok = ok and after["lost"] == 0
-    out["repair"] = (ok, {**params, "recovery_bound_s": RESTORE_BOUND, "tail_streak_min": SUSTAIN,
-                          "lossless": expect == "uninterrupted"}, {**after, "recovery_s": rec})
+    ok, rec = _judge(after, repair, bound, lossless)
+    out["repair"] = (ok, {**rule, "recovery_bound_s": bound}, {**after, "recovery_s": rec})
     return out
 
 

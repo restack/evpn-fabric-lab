@@ -1,4 +1,4 @@
-from pytest import approx
+from pytest import approx, raises
 
 from scripts.fault_probe import REPLY_DEADLINE, assess, parse_ping, tail_streak
 
@@ -64,7 +64,7 @@ def test_recover_reports_gap_recovery_and_sustained_traffic():
     assert fault["lost"] == 5 and fault["lost_seqs"] == [[31, 35]] and fault["duplicates"] == 1
     assert fault["last_ok_before_gap"]["seq"] == 30 and fault["recovered"]["seq"] == 36
     assert fault["recovery_s"] == approx(0.551, abs=0.002)
-    assert result["repair"][2]["lost"] == 0 and result["repair"][2]["recovery_s"] == 0.0
+    assert result["repair"][2]["gap_seqs"] is None and result["repair"][2]["recovery_s"] is None
 
 
 def test_recover_fails_when_loss_outlasts_the_bound_or_traffic_is_not_sustained():
@@ -75,6 +75,30 @@ def test_recover_fails_when_loss_outlasts_the_bound_or_traffic_is_not_sustained(
     flapping = parse_ping(ping_log(150, lost=(35, 95)), DST, 0.0)
     ok, _, observed = assess(flapping, at, "recover")["fault"]
     assert not ok and observed["tail_streak"] == 5
+
+
+def test_recover_bounds_loss_after_repair_like_loss_after_injection():
+    # Restoring the link must not hide a 40 s blackhole that a 3 s bound would fail at injection.
+    at = marks(start=0.0, inject=2.95, injected=3.02, repair=7.95, stop=50.05)
+    result = assess(parse_ping(ping_log(500, lost=range(81, 481)), DST, 0.0), at, "recover")
+    ok, expected, observed = result["repair"]
+    assert result["fault"][0] and not ok
+    assert expected["recovery_bound_s"] == 3.0 and not expected["lossless"]
+    assert observed["lost"] == 400 and observed["recovery_s"] == approx(40.051, abs=0.002)
+
+
+def test_recover_repair_bound_admits_2_95_s_and_rejects_3_05_s():
+    at = marks(start=0.0, inject=2.95, injected=3.02, repair=7.95, stop=15.05)
+    ok, _, observed = assess(parse_ping(ping_log(150, lost=range(81, 110)), DST, 0.0), at, "recover")["repair"]
+    assert ok and observed["recovery_s"] == approx(2.951, abs=0.002)
+    ok, _, observed = assess(parse_ping(ping_log(150, lost=range(81, 111)), DST, 0.0), at, "recover")["repair"]
+    assert not ok and observed["recovery_s"] == approx(3.051, abs=0.002)
+
+
+def test_uninterrupted_fails_on_any_loss_after_repair():
+    at = marks(start=0.0, inject=2.95, injected=3.02, repair=7.95, stop=12.05)
+    ok, expected, observed = assess(parse_ping(ping_log(120, lost=(85,)), DST, 0.0), at, "uninterrupted")["repair"]
+    assert not ok and expected["lossless"] and observed["lost_seqs"] == [[85, 85]]
 
 
 def test_late_reply_counts_as_lost():
@@ -97,6 +121,15 @@ def test_outage_needs_silence_until_repair_then_recovery_measured_from_repair():
     assert not ok and observed["dark"]["replied"] == 1
 
 
+def test_outage_keeps_the_restore_bound_after_repair():
+    at = marks(start=0.0, inject=2.95, injected=3.02, repair=7.95, stop=25.05)
+    ok, expected, observed = assess(parse_ping(ping_log(250, lost=range(31, 181)), DST, 0.0), at, "outage")["repair"]
+    assert ok and expected["recovery_bound_s"] == 60.0 and observed["recovery_s"] == approx(10.051, abs=0.002)
+    at = marks(start=0.0, inject=2.95, injected=3.02, repair=7.95, stop=72.05)
+    ok, _, observed = assess(parse_ping(ping_log(720, lost=range(31, 691)), DST, 0.0), at, "outage")["repair"]
+    assert not ok and observed["recovery_s"] == approx(61.051, abs=0.002)
+
+
 def test_gap_on_window_boundaries_keeps_last_reply_and_recovery_streak():
     # Loss starts with the first probe after injection and ends with the last probe before repair.
     at = marks(start=0.0, inject=3.45, injected=3.5, repair=6.15, stop=10.05)
@@ -115,3 +148,35 @@ def test_unstable_baseline_and_clock_drift_fail():
     result = assess(probes, {"start": 100.0, "inject": 102.65, "stop": 103.95, "drift": 0.2}, "recover")
     assert not result["baseline"][0] and result["baseline"][2]["tail_streak"] == 2
     assert not result["clock"][0] and "fault" not in result
+
+
+def test_streams_ending_before_injection_or_repair_fail_the_windows_they_miss():
+    at = marks(start=0.0, inject=2.95, injected=3.02, repair=7.95, stop=12.05)
+    result = assess(parse_ping(ping_log(29), DST, 0.0), at, "recover")
+    assert result["baseline"][0] and not result["fault"][0] and not result["repair"][0]
+    assert result["fault"][2]["probes"] == 0 and result["fault"][2]["recovery_s"] is None
+    result = assess(parse_ping(ping_log(75), DST, 0.0), at, "recover")
+    assert result["fault"][0] and not result["repair"][0] and result["repair"][2]["probes"] == 0
+    result = assess(parse_ping(ping_log(75, lost=range(31, 76)), DST, 0.0), at, "outage")
+    assert result["fault"][0] and not result["repair"][0] and result["repair"][2]["gap_seqs"] == [31, 75]
+
+
+def test_unreported_probes_count_as_lost_after_repair():
+    # The log skips seqs 81-120 although ping transmitted them, so their send times are interpolated.
+    text = "".join(line for line in ping_log(150).splitlines(keepends=True)
+                   if not any(f"icmp_seq={seq} " in line for seq in range(81, 121)))
+    at = marks(start=0.0, inject=2.95, injected=3.02, repair=7.95, stop=15.05)
+    ok, _, observed = assess(parse_ping(text, DST, 0.0), at, "recover")["repair"]
+    assert not ok and observed["lost_seqs"] == [[81, 120]] and observed["estimated_sends"] == 40
+
+
+def test_drifted_or_unmeasured_clock_fails_even_when_every_window_passes():
+    at = marks(start=0.0, inject=2.95, injected=3.02, repair=7.95, stop=12.05)
+    probes = parse_ping(ping_log(120), DST, 0.0)
+    for clock in (at | {"drift": 0.2}, {k: v for k, v in at.items() if k != "drift"}):
+        assert [name for name, (ok, _, _) in assess(probes, clock, "recover").items() if not ok] == ["clock"]
+
+
+def test_unknown_outcome_is_rejected():
+    with raises(ValueError, match="recovr"):
+        assess(parse_ping(ping_log(40), DST, 0.0), marks(start=0.0, stop=4.05), "recovr")
