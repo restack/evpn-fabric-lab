@@ -146,7 +146,8 @@ def test_underlay_advertises_and_accepts_only_fabric_loopbacks(lab, node):
 def test_router_bootstrap_addresses_loopbacks_and_uplinks_without_overlay(lab):
     out, _ = lab
     leaf = text(out, "leaf1/bootstrap.sh")
-    assert leaf[2:] == [
+    assert leaf == [
+        "#!/bin/sh",
         "set -eux",
         "sysctl -w net.ipv4.ip_forward=1",
         "ip link set lo up",
@@ -170,7 +171,8 @@ def test_router_bootstrap_addresses_loopbacks_and_uplinks_without_overlay(lab):
 @pytest.mark.parametrize("host", ["hosta", "hostb"])
 def test_lab01_hosts_stay_idle_and_unaddressed(lab, host):
     out, _ = lab
-    assert text(out, f"{host}/bootstrap.sh")[2:] == [
+    assert text(out, f"{host}/bootstrap.sh") == [
+        "#!/bin/sh",
         "set -eux",
         "ip link set eth1 down",
         "sysctl -w net.ipv6.conf.eth1.disable_ipv6=1",

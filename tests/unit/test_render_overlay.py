@@ -141,7 +141,8 @@ def test_spine_bootstrap_has_no_overlay_devices(labs):
 
 @pytest.mark.parametrize(("host", "ip", "mac"), [("hosta", "192.168.10.11", "02:00:00:00:10:11"), ("hostb", "192.168.10.12", "02:00:00:00:10:12")])
 def test_hosts_stay_silent_until_addressed_with_pinned_macs(labs, host, ip, mac):
-    assert conf(labs, "p0", f"{host}/bootstrap.sh")[2:] == [
+    assert conf(labs, "p0", f"{host}/bootstrap.sh") == [
+        "#!/bin/sh",
         "set -eux",
         "ip link set eth1 down",
         "sysctl -w net.ipv6.conf.eth1.disable_ipv6=1",
