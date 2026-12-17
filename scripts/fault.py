@@ -217,10 +217,12 @@ class Lab:
                   ok=lambda seen: isinstance(seen, dict) and parse.no_route(seen.get("error", "")))
         out, err = probe.capture(self.run, LEAF, ["any"], f"dst host {self.remote}", OUTAGE_HOLD, self.dir,
                                  "fault.path.no-leak")["any"]
-        leaked, ran = parse.packets(out), parse.capture_ran(err, "any")
-        self.add("fault.path.no-leak", ran and not leaked, LEAF,
-                 {"packets_to": self.remote, "on": "any leaf1 interface", "count": 0, "capture_ran": True},
-                 {"count": len(leaked), "first": [r["text"] for r in leaked[:5]], "capture_ran": ran},
+        leaked, ran, counts = parse.packets(out), parse.capture_ran(err, "any"), parse.capture_counts(err)
+        silent = {"captured": 0, "received by filter": 0, "dropped by kernel": 0}
+        self.add("fault.path.no-leak", ran and counts == silent and not leaked, LEAF,
+                 {"packets_to": self.remote, "on": "any leaf1 interface", "count": 0, "capture_ran": True,
+                  "tcpdump": silent},
+                 {"count": len(leaked), "first": [r["text"] for r in leaked[:5]], "capture_ran": ran, "tcpdump": counts},
                  self.rel(f"fault.path.no-leak-{LEAF}-any.txt"))
         spine = self.uplinks[0].spine
         try:

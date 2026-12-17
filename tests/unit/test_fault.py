@@ -40,6 +40,7 @@ class Fabric:
         self.path, self.manifest = path, manifest()
         self.down, self.shut, self.calls = set(), set(), []
         self.stale_frr, self.raise_on, self.signal_on, self.deaf, self.stuck = False, None, None, set(), set()
+        self.summary = {}
         self.stopped = threading.Event()
 
     def container(self, node):
@@ -118,8 +119,10 @@ class FakePopen:
         lines = [f"{time.time():.6f} IP 10.254.0.{a} > 10.254.0.{b}: ICMP echo {kind}, id 7, seq {seq}, length 128"
                  for seq in range(1, 6) for a, b, kind in ((11, 12, "request"), (12, 11, "reply"))] if iface == carrier else []
         Path(stdout.name).write_text("".join(line + "\n" for line in lines))
-        Path(stderr.name).write_text("" if iface in fabric.deaf else
-                                     f"listening on {iface}, link-type EN10MB (Ethernet)\n{len(lines)} packets captured\n")
+        counts = {"captured": len(lines), "received by filter": len(lines), "dropped by kernel": 0,
+                  **fabric.summary.get(iface, {})}
+        Path(stderr.name).write_text("" if iface in fabric.deaf else f"listening on {iface}, link-type EN10MB (Ethernet)\n"
+                                     + "".join(f"{n} packets {what}\n" for what, n in counts.items()))
         self.returncode = 0
 
     def ping(self):
@@ -232,6 +235,17 @@ def test_overlay_peer_down_shuts_one_reflector_session_and_keeps_traffic(fabric)
     assert checks["fault.fdb.unchanged"]["observed"]["value"] == [["vx0", "10.254.0.12", 10010]]
     assert checks["fault.probe.fault"]["observed"]["lost"] == 0
     assert_recorded(fabric, list(checks.values()), "overlay-peer-down")
+
+
+@pytest.mark.parametrize("summary", [{"captured": 4, "received by filter": 4}, {"received by filter": 1},
+                                     {"dropped by kernel": 2}])
+def test_no_leak_needs_a_zero_tcpdump_summary_even_when_its_output_is_empty(fabric, summary):
+    fabric.summary = {"any": summary}
+    checks = by_id(run_fault(fabric, "both-uplinks-down"))
+    leak = checks["fault.path.no-leak"]
+    assert not leak["passed"] and leak["observed"]["count"] == 0
+    assert leak["observed"]["tcpdump"] == {"captured": 0, "received by filter": 0, "dropped by kernel": 0, **summary}
+    assert checks["fault.restore"]["passed"] and not fabric.down
 
 
 def test_unconverged_survivor_fails_the_check_but_still_restores(fabric):
