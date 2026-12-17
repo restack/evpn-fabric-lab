@@ -49,6 +49,10 @@ class Fabric:
     def up(self):
         return [lif for lif, (s, sif, _) in UPLINKS.items() if (s, sif) not in self.down]
 
+    def echoes(self, iface):
+        up = self.up()
+        return [(kind, 7, seq) for seq in range(1, 6) for kind in ("request", "reply")] if up and iface == up[0] else []
+
     def exec(self, node, *argv, timeout=10):
         self.calls.append((node, *argv))
         if self.signal_on and self.signal_on[:2] == (node, " ".join(argv)):
@@ -115,9 +119,9 @@ class FakePopen:
             self.thread.start()
             return
         iface = argv[argv.index("-i") + 1]
-        carrier = fabric.up()[0] if fabric.up() else None
-        lines = [f"{time.time():.6f} IP 10.254.0.{a} > 10.254.0.{b}: ICMP echo {kind}, id 7, seq {seq}, length 128"
-                 for seq in range(1, 6) for a, b, kind in ((11, 12, "request"), (12, 11, "reply"))] if iface == carrier else []
+        lines = [f"{time.time():.6f} IP 10.254.0.{a} > 10.254.0.{b}: ICMP echo {kind}, id {icmp_id}, seq {seq}, length 128"
+                 for kind, icmp_id, seq in fabric.echoes(iface)
+                 for a, b in [(11, 12) if kind == "request" else (12, 11)]]
         Path(stdout.name).write_text("".join(line + "\n" for line in lines))
         counts = {"captured": len(lines), "received by filter": len(lines), "dropped by kernel": 0,
                   **fabric.summary.get(iface, {})}
@@ -161,7 +165,7 @@ def fabric(tmp_path, monkeypatch):
     for name, value in dict(INTERVAL=0.01, REPLY_DEADLINE=0.1, SUSTAIN=5, RECOVERY_BOUND=0.5,
                             RESTORE_BOUND=1.0, SETTLE=0.05).items():
         monkeypatch.setattr(fault_probe, name, value)
-    for name, value in dict(CAPTURE=0.01, OUTAGE_HOLD=0.2, POLL=0.01, BASELINE_DEADLINE=2.0).items():
+    for name, value in dict(CAPTURE=0.01, REROUTE_CAPTURE=0.01, OUTAGE_HOLD=0.2, POLL=0.01, BASELINE_DEADLINE=2.0).items():
         monkeypatch.setattr(fault, name, value)
     lab = Fabric(tmp_path)
     monkeypatch.setattr(fault_probe.subprocess, "Popen", lambda argv, **kw: FakePopen(lab, argv, **kw))
@@ -245,6 +249,60 @@ def test_no_leak_needs_a_zero_tcpdump_summary_even_when_its_output_is_empty(fabr
     leak = checks["fault.path.no-leak"]
     assert not leak["passed"] and leak["observed"]["count"] == 0
     assert leak["observed"]["tcpdump"] == {"captured": 0, "received by filter": 0, "dropped by kernel": 0, **summary}
+    assert checks["fault.restore"]["passed"] and not fabric.down
+
+
+def requests(seqs, icmp_id=7):
+    return [("request", icmp_id, seq) for seq in seqs]
+
+
+def replies(seqs, icmp_id=7):
+    return [("reply", icmp_id, seq) for seq in seqs]
+
+
+def link_changes(fabric):
+    return [call for call in fabric.calls if call[1:4] == ("ip", "link", "set")]
+
+
+@pytest.mark.parametrize("answers", [[], replies(range(1, 6), icmp_id=8), replies(range(6, 11)), replies([1, 2])])
+def test_in_use_trace_needs_three_replies_that_match_its_requests(fabric, answers):
+    fabric.echoes = lambda iface: requests(range(1, 6)) + answers if iface == "eth1" else []
+    trace = by_id(run_fault(fabric, "active-uplink-down"))["fault.uplink.in-use"]
+    assert not trace["passed"] and trace["observed"]["carrier"] is None
+    assert trace["observed"]["unanswered_seqs"] == sorted(set(range(1, 6)) - {seq for _, i, seq in answers if i == 7})
+    assert not link_changes(fabric)
+
+
+def test_in_use_trace_needs_requests_on_exactly_one_uplink(fabric):
+    fabric.echoes = lambda iface: requests(range(1, 6)) + replies(range(1, 6))
+    assert not by_id(run_fault(fabric, "active-uplink-down"))["fault.uplink.in-use"]["passed"]
+    assert not link_changes(fabric)
+
+
+def test_replies_return_on_any_uplink_and_requests_move_between_uplinks_only_after_repair(fabric):
+    def echoes(iface):
+        up = fabric.up()
+        repaired = ("spine1", "ip", "link", "set", "dev", "eth1", "up") in fabric.calls
+        sent = {"eth1": range(1, 4), "eth2": range(4, 8)} if repaired else {up[0]: range(1, 6)}
+        return requests(sent.get(iface, ())) + (replies(seq for r in sent.values() for seq in r) if iface == up[-1] else [])
+
+    fabric.echoes = echoes
+    checks = by_id(run_fault(fabric, "active-uplink-down"))
+    assert all(c["passed"] for c in checks.values()), [c for c in checks.values() if not c["passed"]]
+    in_use, survivor, after = (checks[f"fault.uplink.{name}"]["observed"] for name in ("in-use", "survivor", "after-repair"))
+    assert (in_use["carrier"], in_use["uplinks"]["eth1"]["replies"], in_use["uplinks"]["eth2"]["replies"]) == ("eth1", 0, 5)
+    assert (survivor["carrier"], survivor["answered"]) == ("eth2", 5)
+    assert (after["carrier"], after["answered"], after["unanswered_seqs"]) == (None, 7, [])
+    assert [after["uplinks"][i]["requests"] for i in ("eth1", "eth2")] == [3, 4]
+
+
+def test_after_repair_trace_fails_without_matching_replies(fabric):
+    repaired = ("spine1", "ip", "link", "set", "dev", "eth1", "up")
+    fabric.echoes = lambda iface: (requests(range(1, 6)) if iface == "eth1" else []) if repaired in fabric.calls else (
+        Fabric.echoes(fabric, iface))
+    checks = by_id(run_fault(fabric, "active-uplink-down"))
+    after = checks["fault.uplink.after-repair"]
+    assert not after["passed"] and after["observed"]["unanswered_seqs"] == [1, 2, 3, 4, 5]
     assert checks["fault.restore"]["passed"] and not fabric.down
 
 

@@ -15,8 +15,8 @@ IP 192.168.10.12 > 192.168.10.11: ICMP echo reply, id 54372, seq 2, length 128
 
 def test_echoes_from_plain_and_vxlan_captures():
     plain = parse.echoes(PLAIN)
-    assert [(e["kind"], e["src"], e["seq"], e["length"], e["ifname"]) for e in plain] == [
-        ("request", "10.254.0.11", 21, 128, None), ("reply", "10.254.0.12", 21, 128, None)]
+    assert [(e["kind"], e["src"], e["id"], e["seq"], e["length"], e["ifname"]) for e in plain] == [
+        ("request", "10.254.0.11", 58015, 21, 128, None), ("reply", "10.254.0.12", 58015, 21, 128, None)]
     inner = parse.echoes(VXLAN)
     assert [(e["kind"], e["src"], e["dst"], e["ifname"], e["dir"]) for e in inner] == [
         ("request", "192.168.10.11", "192.168.10.12", "eth1", "Out"),

@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 LEAF, REMOTE = "leaf1", "leaf2"
 BASELINE_DEADLINE = 10.0  # seconds for the stream to reach a stable baseline before any fault
 CAPTURE = 2.0             # seconds of uplink capture that locate the probe
+REROUTE_CAPTURE = 4.0
 OUTAGE_HOLD = 3.0         # seconds an outage is held while captures and the control flow run
 POLL = 0.2
 
@@ -164,31 +165,33 @@ class Lab:
     def fdb(self) -> list:
         return parse.remote_fdb(self.json(LEAF, "bridge", "-j", "fdb", "show"), self.remote_mac)
 
-    def trace(self, check_id: str, uplinks, both_ways: bool = False) -> Uplink | None:
-        """Capture the uplinks at once; pass when exactly one carries the probe's numbered requests."""
+    def trace(self, check_id: str, uplinks, rerouting: bool = False) -> Uplink | None:
         _, src, dst = self.probe
         size = 8 + probe.PAYLOAD
         caps = probe.capture(self.run, LEAF, [u.leaf_if for u in uplinks], "icmp or udp port 4789",
-                             CAPTURE, self.dir, check_id)
-        seen = {}
+                             REROUTE_CAPTURE if rerouting else CAPTURE, self.dir, check_id)
+        seen, sent, answered = {}, set(), set()
         for iface, (out, err) in caps.items():
             found = [e for e in parse.echoes(out) if e["length"] == size]
-            req = [e["seq"] for e in found if e["kind"] == "request" and (e["src"], e["dst"]) == (src, dst)]
-            rep = [e["seq"] for e in found if e["kind"] == "reply" and (e["src"], e["dst"]) == (dst, src)]
-            seqs = req + rep
+            req = {(e["id"], e["seq"]) for e in found if e["kind"] == "request" and (e["src"], e["dst"]) == (src, dst)}
+            rep = {(e["id"], e["seq"]) for e in found if e["kind"] == "reply" and (e["src"], e["dst"]) == (dst, src)}
+            sent, answered = sent | req, answered | rep
+            seqs = [seq for _, seq in req | rep]
             seen[iface] = {"requests": len(req), "replies": len(rep), "capture_ran": parse.capture_ran(err, iface),
                            "seqs": [min(seqs), max(seqs)] if seqs else None,
                            "capture": self.rel(f"{check_id}-{LEAF}-{iface}.txt")}
         used = [u for u in uplinks if seen[u.leaf_if]["requests"]]
         hit = used[0] if len(used) == 1 and seen[used[0].leaf_if]["requests"] >= probe.STREAK else None
-        if hit and (both_ways and seen[hit.leaf_if]["replies"] < probe.STREAK
-                    or not all(s["capture_ran"] for s in seen.values())):
-            hit = None
-        expected = {"uplinks_carrying_requests": 1, "min_packets": probe.STREAK, "replies_too": both_ways,
-                    "every_capture_ran": True,
-                    "probe": {"src": src, "dst": dst, "icmp_length": size}}
-        self.add(check_id, hit, LEAF, expected, {"uplinks": seen, "carrier": hit and hit.leaf_if})
-        return hit
+        passed = ((hit or rerouting) and len(sent & answered) >= probe.STREAK
+                  and all(s["capture_ran"] for s in seen.values()))
+        expected = {"uplinks_carrying_requests": "at least 1" if rerouting else 1, "min_packets": probe.STREAK,
+                    "min_answered_requests": probe.STREAK, "replies_on": "any traced uplink",
+                    "every_capture_ran": True, "probe": {"src": src, "dst": dst, "icmp_length": size}}
+        self.add(check_id, passed, LEAF, expected,
+                 {"uplinks": seen, "answered": len(sent & answered),
+                  "unanswered_seqs": sorted(seq for _, seq in sent - answered),
+                  "carrier": hit.leaf_if if passed and hit else None})
+        return hit if passed else None
 
     def underlay_plan(self, expect: str, actions: list[Action], failed: list[Uplink], extra=()) -> Plan:
         survivors = [u for u in self.uplinks if u not in failed]
@@ -199,14 +202,14 @@ class Lab:
             if survivors:
                 self.poll("fault.ecmp.survivor", LEAF, {"frr": legs(survivors), "kernel": legs(survivors)},
                           self.nexthops)
-                self.trace("fault.uplink.survivor", survivors, both_ways=True)
+                self.trace("fault.uplink.survivor", survivors)
             for check in extra:
                 check()
 
         def after() -> None:
             self.poll("fault.ecmp.restored", LEAF, {"frr": legs(self.uplinks), "kernel": legs(self.uplinks)},
                       self.nexthops, deadline=probe.RESTORE_BOUND)
-            self.trace("fault.uplink.after-repair", self.uplinks)
+            self.trace("fault.uplink.after-repair", self.uplinks, rerouting=True)
 
         return Plan(expect, actions, during, after)
 

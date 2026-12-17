@@ -7,7 +7,7 @@ _NO_ROUTE = re.compile(r"RTNETLINK answers: (?:Network (?:is )?unreachable|Host 
 _SUMMARY = re.compile(r"^(?P<n>\d+) packets? (?P<what>captured|received by filter|dropped by \w+)$", re.M)
 _RECORD = re.compile(r"^(?P<t>\d+\.\d+) (?:(?P<ifname>\S+)\s+(?P<dir>In|Out|B|M|P)\s+)?")
 _ECHO = re.compile(r"IP (?P<src>[\d.]+) > (?P<dst>[\d.]+): ICMP echo (?P<kind>request|reply), "
-                   r"id \d+, seq (?P<seq>\d+), length (?P<length>\d+)")
+                   r"id (?P<id>\d+), seq (?P<seq>\d+), length (?P<length>\d+)")
 
 
 def packets(text: str) -> list[dict]:
@@ -38,7 +38,7 @@ def capture_counts(stderr: str) -> dict[str, int]:
 def echoes(text: str) -> list[dict]:
     """ICMP echoes in a capture, inner VXLAN frames included."""
     return [{"t": r["t"], "ifname": r["ifname"], "dir": r["dir"], "src": m["src"], "dst": m["dst"],
-             "kind": m["kind"], "seq": int(m["seq"]), "length": int(m["length"])}
+             "kind": m["kind"], "id": int(m["id"]), "seq": int(m["seq"]), "length": int(m["length"])}
             for r in packets(text) for m in _ECHO.finditer(r["text"])]
 
 
