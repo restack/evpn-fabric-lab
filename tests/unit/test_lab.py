@@ -1,0 +1,493 @@
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import pytest
+import yaml
+
+from scripts import lab, preflight
+from scripts.runtime import topology_name
+
+ROLES = {"spine1": "spine", "spine2": "spine", "leaf1": "leaf", "leaf2": "leaf", "hosta": "host", "hostb": "host"}
+LINKS = [
+    ("spine1", "eth1", "leaf1", "eth1"),
+    ("spine1", "eth2", "leaf2", "eth1"),
+    ("spine2", "eth1", "leaf1", "eth2"),
+    ("spine2", "eth2", "leaf2", "eth2"),
+    ("leaf1", "eth3", "hosta", "eth1"),
+    ("leaf2", "eth3", "hostb", "eth1"),
+]
+
+
+def topology(name, **node_overrides):
+    return {
+        "name": name,
+        "mgmt": {"network": f"{name}-mgmt", "skip-when-unused": True},
+        "topology": {
+            "defaults": {"kind": "linux", "network-mode": "none", "cmd": "sleep infinity"},
+            "nodes": {node: node_overrides.get(node, {"image": "img"}) for node in ROLES},
+            "links": [{"endpoints": [f"{a}:{ai}", f"{b}:{bi}"], "mtu": 1600} for a, ai, b, bi in LINKS],
+        },
+    }
+
+
+def fake_render(lab_name, run_id, out, topo=None):
+    name = topology_name(lab_name, run_id)
+    out.mkdir(parents=True, exist_ok=True)
+    manifest = {
+        "lab": lab_name,
+        "run_id": run_id,
+        "name": name,
+        "overlay": "ibgp" if lab_name == "00-compatibility" else "none",
+        "vni": 10010,
+        "nodes": {node: {"role": role} for node, role in ROLES.items()},
+        "links": [{"a": a, "a_if": ai, "b": b, "b_if": bi} for a, ai, b, bi in LINKS],
+    }
+    (out / "manifest.json").write_text(json.dumps(manifest))
+    (out / "topology.clab.yml").write_text(yaml.safe_dump(topo or topology(name)))
+    (out / "configs" / "leaf1").mkdir(parents=True, exist_ok=True)
+    (out / "configs" / "leaf1" / "frr.conf").write_text("frr defaults datacenter\n")
+    return manifest
+
+
+class FakeHost:
+    """Stands in for the docker and containerlab CLIs at the subprocess boundary."""
+
+    def __init__(self):
+        self.containers = {}
+        self.networks = set()
+        self.calls = []
+        self.deploy_code = 0
+        self.deploy_creates = True
+        self.daemons = "mgmtd zebra bgpd staticd"
+        self.failing_command = None
+
+    def add(self, name, labels, running=True, image="sha256:frr"):
+        state = {"Status": "running" if running else "exited", "Running": running}
+        self.containers[name] = {"Name": f"/{name}", "Image": image, "State": state, "Config": {"Labels": labels, "Image": "evpn/frr"}}
+
+    def clab_calls(self, verb=None):
+        return [argv for argv in self.calls if argv[0] == "containerlab" and verb in (None, argv[1])]
+
+    def __call__(self, argv, **kwargs):
+        assert not kwargs.get("shell")
+        self.calls.append(list(argv))
+        tool, verb, *rest = argv
+        if tool == "containerlab":
+            return self.containerlab(argv, verb, rest)
+        handler = getattr(self, f"docker_{verb}", None)
+        return handler(argv, rest) if handler else self.done(argv, 1, err="unsupported")
+
+    @staticmethod
+    def done(argv, code=0, out="", err=""):
+        return subprocess.CompletedProcess(argv, code, out, err)
+
+    def containerlab(self, argv, verb, rest):
+        if verb == "version":
+            return self.done(argv, out="0.78.0\n")
+        topo_path = Path(rest[rest.index("--topo") + 1])
+        assert topo_path.is_absolute()
+        topo = yaml.safe_load(topo_path.read_text())
+        name = topo["name"]
+        if verb == "deploy":
+            for node in topo["topology"]["nodes"] if self.deploy_creates else ():
+                labels = {"containerlab": name, "clab-node-name": node, "clab-topo-file": str(topo_path)}
+                self.add(f"clab-{name}-{node}", labels)
+            return self.done(argv, self.deploy_code)
+        if verb == "destroy":
+            for cname, c in list(self.containers.items()):
+                if c["Config"]["Labels"].get("containerlab") == name:
+                    del self.containers[cname]
+            return self.done(argv)
+        return self.done(argv, 1)
+
+    def docker_ps(self, argv, rest):
+        selector = rest[rest.index("--filter") + 1]
+        key, _, value = selector.partition("=")
+        if key == "label":
+            label, _, wanted = value.partition("=")
+            hits = [n for n, c in self.containers.items() if c["Config"]["Labels"].get(label) == wanted]
+        else:
+            hits = [n for n in self.containers if value in n]
+        return self.done(argv, out="".join(f"{n}\n" for n in hits))
+
+    def docker_inspect(self, argv, rest):
+        found = [self.containers[n] for n in rest if n in self.containers]
+        return self.done(argv, 0 if len(found) == len(rest) else 1, json.dumps(found))
+
+    def docker_exec(self, argv, rest):
+        container, *command = rest
+        c = self.containers.get(container)
+        if not c or not c["State"]["Running"]:
+            return self.done(argv, 1, err=f"container {container} is not running")
+        if command[:3] == ["ip", "-j", "link"]:
+            links = [{"ifname": "lo", "operstate": "UNKNOWN"}] + [
+                {"ifname": f"eth{i}", "operstate": "UP"} for i in (1, 2, 3)
+            ]
+            return self.done(argv, out=json.dumps(links))
+        if command[0] == self.failing_command:
+            return self.done(argv, 1, err=f"{command[0]}: failed")
+        if command == ["vtysh", "-c", "show daemons"]:
+            return self.done(argv, out=f" {self.daemons}\n")
+        return self.done(argv, out="{}\n")
+
+    def docker_logs(self, argv, rest):
+        return self.done(argv, out="", err="bootstrap ok\n")
+
+    def docker_image(self, argv, rest):
+        return self.done(argv, out=json.dumps([{"Id": "sha256:frr", "RepoDigests": ["evpn/frr@sha256:1"]}]))
+
+    def docker_network(self, argv, rest):
+        return self.done(argv, 0 if rest[-1] in self.networks else 1, err="" if rest[-1] in self.networks else "not found")
+
+
+@pytest.fixture
+def host(monkeypatch, tmp_path):
+    fake = FakeHost()
+    monkeypatch.setattr(subprocess, "run", fake)
+    monkeypatch.setattr(lab, "ARTIFACTS", tmp_path / "artifacts")
+    monkeypatch.setattr(lab, "BUILD", tmp_path / "build")
+    monkeypatch.setattr(preflight, "run", lambda lab_name, root=None, require_images=False: {"lab": lab_name, "passed": True, "checks": []})
+    monkeypatch.setitem(sys.modules, "scripts.render", types.SimpleNamespace(render=fake_render))
+    for var in ("RUN_ID", "SCENARIO"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("LAB", "01-l3-clos")
+    return fake
+
+
+def run_dir(run_id, lab_name="01-l3-clos"):
+    return lab.ARTIFACTS / lab_name / run_id
+
+
+def run_state(run_id):
+    return json.loads((run_dir(run_id) / "run.json").read_text())
+
+
+def events(run_id):
+    return json.loads((run_dir(run_id) / "results.json").read_text())["events"]
+
+
+def use_modules(monkeypatch, checks=None, fault=None):
+    passing = [{"id": "underlay.sessions", "passed": True, "node": "leaf1", "expected": 2, "observed": 2, "evidence": "verify/x.json"}]
+    verify_calls = []
+
+    def verify(run, timeout):
+        verify_calls.append(run.name)
+        return passing if checks is None else checks(len(verify_calls))
+
+    monkeypatch.setitem(sys.modules, "scripts.verify", types.SimpleNamespace(verify=verify))
+    if fault:
+        monkeypatch.setitem(sys.modules, "scripts.fault", types.SimpleNamespace(fault=fault))
+    return verify_calls
+
+
+def test_up_deploys_the_rendered_topology_and_records_a_ready_run(host, monkeypatch):
+    monkeypatch.setenv("RUN_ID", "demo")
+    assert lab.main(["up"]) == 0
+    path = run_dir("demo")
+    deploy = host.clab_calls("deploy")
+    assert deploy == [["containerlab", "deploy", "--skip-labdir-acl", "--topo", str(path / "topology.clab.yml")]]
+    state = run_state("demo")
+    assert state["state"] == "up" and state["name"] == "efl-l1-demo"
+    assert set(state["inputs"]) == {"manifest.json", "topology.clab.yml", "configs/leaf1/frr.conf"}
+    assert state["input_hash"] == lab.digest(state["inputs"])
+    assert (path / "preflight.json").is_file()
+
+
+def test_up_generates_a_fresh_run_id(host):
+    assert lab.main(["up"]) == 0
+    [path] = (lab.ARTIFACTS / "01-l3-clos").iterdir()
+    assert re.fullmatch(r"[a-z0-9]{1,12}", path.name)
+
+
+@pytest.mark.parametrize(
+    ("env", "message"),
+    [
+        ({"LAB": "../01-l3-clos"}, "unknown LAB"),
+        ({"LAB": ""}, "unknown LAB"),
+        ({"RUN_ID": "a;touch pwned"}, "invalid RUN_ID"),
+        ({"RUN_ID": "../../etc"}, "invalid RUN_ID"),
+        ({"SCENARIO": "overlay-peer-down"}, "not one of 01-l3-clos's scenarios"),
+        ({"SCENARIO": "rm -rf /"}, "not one of"),
+    ],
+)
+def test_unsafe_inputs_fail_before_any_command_runs(host, monkeypatch, capsys, env, message):
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    assert lab.main(["fault" if "SCENARIO" in env else "up"]) == 1
+    assert message in capsys.readouterr().err
+    assert host.calls == []
+    assert not lab.ARTIFACTS.exists()
+
+
+def test_up_rejects_an_existing_run_or_containers_already_using_the_name(host, monkeypatch, capsys):
+    monkeypatch.setenv("RUN_ID", "demo")
+    assert lab.main(["up"]) == 0
+    assert lab.main(["up"]) == 1
+    assert "choose another RUN_ID" in capsys.readouterr().err
+    host.add("clab-efl-l1-other-leaf1", {"containerlab": "efl-l1-other", "clab-topo-file": "/elsewhere/topology.clab.yml"})
+    assert lab.main(["up", "--run-id", "other"]) == 1
+    assert "clab-efl-l1-other-leaf1" in capsys.readouterr().err
+    assert len(host.clab_calls("deploy")) == 1
+    assert not run_dir("other").exists()
+
+
+@pytest.mark.parametrize(
+    "unsafe",
+    [
+        lambda name: topology(name, leaf1={"network-mode": "host"}),
+        lambda name: {**topology(name), "mgmt": {"network": "fabric-mgmt", "skip-when-unused": True}},
+        lambda name: {**topology(name), "topology": {**topology(name)["topology"], "links": [{"endpoints": ["leaf1:eth9", "host:leaf1-eth9"]}]}},
+    ],
+)
+def test_up_refuses_a_topology_that_reaches_outside_the_lab(host, monkeypatch, capsys, unsafe):
+    render = lambda lab_name, run_id, out: fake_render(lab_name, run_id, out, unsafe(topology_name(lab_name, run_id)))
+    monkeypatch.setitem(sys.modules, "scripts.render", types.SimpleNamespace(render=render))
+    assert lab.main(["up", "--run-id", "bad"]) == 1
+    assert "unsafe to deploy" in capsys.readouterr().err
+    assert host.clab_calls() == []
+    assert run_state("bad")["state"] == "down"
+
+
+def test_up_bounds_readiness_and_saves_diagnostics(host, capsys):
+    host.daemons = "mgmtd zebra staticd"
+    assert lab.main(["up", "--run-id", "slow", "--timeout", "0"]) == 1
+    err = capsys.readouterr().err
+    assert "leaf1: FRR bgpd is not running" in err and "make down LAB=01-l3-clos RUN_ID=slow" in err
+    assert run_state("slow")["state"] == "failed"
+    [diag] = (run_dir("slow") / "diagnostics").iterdir()
+    assert "spine1: FRR bgpd is not running" in json.loads((diag / "problems.json").read_text())["problems"]
+    assert (diag / "leaf1" / "frr-running-config.txt").is_file()
+    assert (diag / "hosta" / "docker-logs.txt").read_text() == "bootstrap ok\n"
+
+
+def test_failed_deploy_leaves_a_run_that_down_cleans_up(host, monkeypatch, capsys):
+    host.deploy_code = 1
+    monkeypatch.setenv("RUN_ID", "partial")
+    assert lab.main(["up"]) == 1
+    assert "containerlab deploy exited 1" in capsys.readouterr().err
+    assert run_state("partial")["state"] == "failed"
+    assert lab.main(["down"]) == 0
+    destroy = host.clab_calls("destroy")
+    topo = str(run_dir("partial") / "topology.clab.yml")
+    assert destroy == [["containerlab", "destroy", "--cleanup", "--keep-mgmt-net", "--topo", topo]]
+    assert run_state("partial")["state"] == "down"
+    assert not host.containers
+
+
+def test_down_without_deployed_containers_never_calls_destroy(host, monkeypatch):
+    host.deploy_code, host.deploy_creates = 1, False
+    assert lab.main(["up", "--run-id", "empty"]) == 1
+    assert lab.main(["down"]) == 0
+    assert host.clab_calls("destroy") == []
+    assert run_state("empty")["state"] == "down"
+
+
+def test_down_is_repeatable_and_leaves_other_labs_networks_and_evidence_alone(host, monkeypatch, capsys):
+    host.add("clab-fabric-spine1", {"containerlab": "fabric", "clab-topo-file": "/other/fabric.clab.yml"})
+    host.networks.add("efl-l1-demo-mgmt")
+    monkeypatch.setenv("RUN_ID", "demo")
+    assert lab.main(["up"]) == 0
+    use_modules(monkeypatch)
+    assert lab.main(["verify"]) == 0
+    assert lab.main(["down"]) == 0
+    assert "network efl-l1-demo-mgmt exists and was left alone" in capsys.readouterr().out
+    assert lab.main(["down"]) == 0
+    assert "already down" in capsys.readouterr().out
+    monkeypatch.delenv("RUN_ID")
+    assert lab.main(["down"]) == 0
+    assert len(host.clab_calls("destroy")) == 1
+    assert list(host.containers) == ["clab-fabric-spine1"] and host.networks == {"efl-l1-demo-mgmt"}
+    assert not [argv for argv in host.calls if argv[:3] == ["docker", "network", "rm"]]
+    assert (run_dir("demo") / "results.json").is_file()
+
+
+@pytest.mark.parametrize("edit", ["topology.clab.yml", "manifest.json"])
+def test_destructive_commands_refuse_a_topology_or_manifest_changed_since_up(host, monkeypatch, capsys, edit):
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    path = run_dir("demo") / edit
+    if edit == "topology.clab.yml":
+        path.write_text(yaml.safe_dump({**topology("efl-l1-demo"), "name": "fabric"}))
+    else:
+        path.write_text(path.read_text().replace('"overlay": "none"', '"overlay": "ibgp"'))
+    injected = []
+    use_modules(monkeypatch, fault=lambda run, scenario: injected.append(scenario))
+    assert lab.main(["fault", "--scenario", "spine-down"]) == 1
+    assert lab.main(["down"]) == 1
+    assert capsys.readouterr().err.count(f"{edit} in {run_dir('demo')} changed since make up") == 2
+    assert host.clab_calls("destroy") == [] and injected == []
+    assert run_state("demo")["state"] == "up"
+
+
+def test_down_refuses_when_a_container_with_the_run_name_was_deployed_elsewhere(host, monkeypatch, capsys):
+    monkeypatch.setenv("RUN_ID", "demo")
+    assert lab.main(["up"]) == 0
+    host.containers["clab-efl-l1-demo-leaf1"]["Config"]["Labels"]["clab-topo-file"] = "/copy/topology.clab.yml"
+    assert lab.main(["down"]) == 1
+    assert "were not deployed from" in capsys.readouterr().err
+    assert host.clab_calls("destroy") == []
+    assert run_state("demo")["state"] == "up"
+
+
+def test_commands_need_run_id_when_several_runs_are_active(host, monkeypatch, capsys):
+    assert lab.main(["up", "--run-id", "one"]) == 0
+    assert lab.main(["up", "--run-id", "two"]) == 0
+    use_modules(monkeypatch)
+    assert lab.main(["verify"]) == 1
+    assert "several active runs (one, two); set RUN_ID" in capsys.readouterr().err
+    assert lab.main(["verify", "--run-id", "two"]) == 0
+    assert lab.main(["collect", "--lab", "00-compatibility"]) == 1
+    assert "00-compatibility has no active run" in capsys.readouterr().err
+
+
+def malformed(n):
+    return [{"id": "x", "passed": True, "node": "leaf1", "expected": 1, "observed": 1}]
+
+
+def failing(n):
+    return [{"id": "underlay.ecmp", "passed": False, "node": "leaf1", "expected": 2, "observed": 1, "evidence": "verify/r.json"}]
+
+
+def raising(n):
+    raise RuntimeError("vtysh unreachable")
+
+
+@pytest.mark.parametrize(
+    ("checks", "error"),
+    [(failing, None), (lambda n: [], "no checks were returned"), (malformed, "malformed checks at positions [0]"), (raising, "RuntimeError: vtysh unreachable")],
+)
+def test_verify_fails_on_failed_missing_malformed_or_crashed_checks(host, monkeypatch, capsys, checks, error):
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    use_modules(monkeypatch, checks)
+    assert lab.main(["verify"]) == 1
+    [event] = events("demo")
+    assert event["passed"] is False and event["error"] == error
+    assert "FAIL verify baseline" in capsys.readouterr().out
+
+
+def test_verify_records_passing_checks(host, monkeypatch):
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    use_modules(monkeypatch)
+    assert lab.main(["verify"]) == 0
+    [event] = events("demo")
+    assert event["passed"] and event["checks"][0]["id"] == "underlay.sessions"
+
+
+def test_verify_refuses_a_run_whose_containers_are_gone(host, monkeypatch, capsys):
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    calls = use_modules(monkeypatch)
+    del host.containers["clab-efl-l1-demo-spine2"]
+    assert lab.main(["verify"]) == 1
+    assert "missing or stopped: spine2" in capsys.readouterr().err
+    assert calls == []
+
+
+def test_fault_verifies_before_and_after_a_failed_injection(host, monkeypatch):
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+
+    def fault(run, scenario):
+        assert scenario == "active-uplink-down"
+        raise RuntimeError("tcpdump saw no probe")
+
+    verify_calls = use_modules(monkeypatch, fault=fault)
+    monkeypatch.setenv("SCENARIO", "active-uplink-down")
+    assert lab.main(["fault"]) == 1
+    phases = [(e["phase"], e["passed"]) for e in events("demo")]
+    assert phases == [("pre", True), ("inject", False), ("post", True)]
+    assert len({e["attempt"] for e in events("demo")}) == 1 and len(verify_calls) == 2
+
+
+def test_fault_is_not_injected_on_a_broken_baseline(host, monkeypatch):
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    injected = []
+    use_modules(monkeypatch, checks=failing, fault=lambda run, scenario: injected.append(scenario))
+    assert lab.main(["fault", "--scenario", "spine-down"]) == 1
+    assert [e["phase"] for e in events("demo")] == ["pre", "inject", "post"]
+    assert "not injected" in events("demo")[1]["error"] and injected == []
+
+
+def test_interrupted_fault_still_runs_post_verification(host, monkeypatch):
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+
+    def fault(run, scenario):
+        raise KeyboardInterrupt
+
+    use_modules(monkeypatch, fault=fault)
+    with pytest.raises(KeyboardInterrupt):
+        lab.main(["fault", "--scenario", "both-uplinks-down"])
+    assert [(e["phase"], e["error"]) for e in events("demo")] == [("pre", None), ("inject", "interrupted"), ("post", None)]
+
+
+def test_collect_saves_metadata_with_input_hash_and_node_state(host, monkeypatch):
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    assert lab.main(["collect"]) == 0
+    [dest] = (run_dir("demo") / "collect").iterdir()
+    meta = json.loads((dest / "metadata.json").read_text())
+    assert meta["input_hash"] == meta["input_hash_now"] == run_state("demo")["input_hash"]
+    assert meta["inputs_changed"] == [] and meta["not_running"] == []
+    assert meta["nodes"]["leaf1"]["repo_digests"] == ["evpn/frr@sha256:1"]
+    assert (dest / "leaf1" / "frr-bgp-ipv4.json").is_file() and (dest / "leaf1" / "ip-nexthop.json").is_file()
+    assert not (dest / "hosta" / "frr-running-config.txt").exists()
+    assert not (dest / "leaf1" / "frr-evpn-routes.json").exists()
+
+    (run_dir("demo") / "configs" / "leaf1" / "frr.conf").write_text("edited\n")
+    host.containers["clab-efl-l1-demo-hostb"]["State"] = {"Status": "exited", "Running": False}
+    assert lab.main(["collect"]) == 1
+    latest = max((run_dir("demo") / "collect").iterdir())
+    meta = json.loads((latest / "metadata.json").read_text())
+    assert meta["inputs_changed"] == ["configs/leaf1/frr.conf"] and meta["not_running"] == ["hostb"]
+
+
+def test_collect_includes_evpn_path_detail_for_the_overlay_lab(host, monkeypatch):
+    monkeypatch.setenv("LAB", "00-compatibility")
+    assert lab.main(["up", "--run-id", "m0"]) == 0
+    assert lab.main(["collect"]) == 0
+    [dest] = (run_dir("m0", "00-compatibility") / "collect").iterdir()
+    index = json.loads((dest / "index.json").read_text())
+    [entry] = [e for e in index if e["file"] == "leaf2/frr-evpn-routes.json"]
+    assert entry["argv"][-3:] == ["vtysh", "-c", "show bgp l2vpn evpn route detail json"]
+
+
+def test_collect_surfaces_failed_commands(host, capsys):
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    host.failing_command = "sysctl"
+    assert lab.main(["collect"]) == 1
+    err = capsys.readouterr().err
+    assert "leaf1/sysctl.txt: `docker exec clab-efl-l1-demo-leaf1 sysctl" in err and "exited 1" in err
+
+
+def test_a_second_command_on_a_busy_run_fails_fast(host, monkeypatch, capsys):
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    use_modules(monkeypatch)
+    with open(run_dir("demo") / ".lock", "a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        assert lab.main(["verify"]) == 1
+    assert "another lifecycle command is running" in capsys.readouterr().err
+
+
+def test_render_replaces_the_static_preview(host):
+    stale = lab.BUILD / "01-l3-clos" / "stale.txt"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("old")
+    assert lab.main(["render"]) == 0
+    assert not stale.exists()
+    assert yaml.safe_load((lab.BUILD / "01-l3-clos" / "topology.clab.yml").read_text())["name"] == "efl-l1-preview"
+    assert host.calls == []
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
+def test_make_recipes_never_expand_lab_inputs():
+    root = Path(lab.__file__).resolve().parents[1]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MAKE")}
+    for target in ("up", "fault", "down"):
+        out = subprocess.run(
+            ["make", "-n", "--no-print-directory", target, "LAB=x;touch pwned", "RUN_ID=$$(id)", "SCENARIO=`id`"],
+            cwd=root, env=env, capture_output=True, text=True, check=True,
+        ).stdout
+        assert out.splitlines() == [out.split()[0] + f" -m scripts.lab {target}"]
