@@ -40,7 +40,7 @@ class Fabric:
         self.path, self.manifest = path, manifest()
         self.down, self.shut, self.calls = set(), set(), []
         self.stale_frr, self.raise_on, self.signal_on, self.deaf, self.stuck = False, None, None, set(), set()
-        self.summary = {}
+        self.summary, self.cut_at, self.withdraw_s = {}, {}, 0.0
         self.stopped = threading.Event()
 
     def container(self, node):
@@ -48,6 +48,10 @@ class Fabric:
 
     def up(self):
         return [lif for lif, (s, sif, _) in UPLINKS.items() if (s, sif) not in self.down]
+
+    def reflects(self, rr, spine):
+        isolated = all((spine, link["a_if"]) in self.down for link in self.manifest["links"] if link["a"] == spine)
+        return rr not in self.shut and not (isolated and time.monotonic() - self.cut_at[spine] >= self.withdraw_s)
 
     def echoes(self, iface):
         up = self.up()
@@ -64,6 +68,7 @@ class Fabric:
         match argv:
             case ("ip", "link", "set", "dev", iface, state) if (node, iface) not in self.stuck:
                 (self.down.add if state == "down" else self.down.discard)((node, iface))
+                self.cut_at[node] = time.monotonic()
                 return ""
             case ("ip", "link", "set", "dev", _, _):
                 return ""
@@ -95,7 +100,7 @@ class Fabric:
             case ("vtysh", "-c", "show bgp l2vpn evpn route type 2 json"):
                 prefix = f"[2]:[0]:[48]:[{HOSTB_MAC}]"
                 paths = [[{"valid": True, "peerId": rr, "nexthops": [{"ip": "10.254.0.12"}]}]
-                         for rr in RRS if rr not in self.shut]
+                         for rr, spine in zip(RRS, ("spine1", "spine2")) if self.reflects(rr, spine)]
                 return json.dumps({"10.255.0.12:10010": {prefix: {"prefix": prefix, "paths": paths}}})
             case ("bridge", "-j", "fdb", "show"):
                 return json.dumps([{"mac": HOSTB_MAC, "ifname": "vx0", "vlan": 10, "master": "br0"},
@@ -119,7 +124,10 @@ class FakePopen:
             self.thread.start()
             return
         iface = argv[argv.index("-i") + 1]
-        lines = [f"{time.time():.6f} IP 10.254.0.{a} > 10.254.0.{b}: ICMP echo {kind}, id {icmp_id}, seq {seq}, length 128"
+        net = "10.254.0" if fabric.manifest["overlay"] == "none" else "192.168.10"
+        lines = [f"{time.time():.6f} " + ("" if net == "10.254.0" else
+                                          f"IP 10.254.0.{a}.59996 > 10.254.0.{b}.4789: VXLAN, flags [I] (0x08), vni 10010\n")
+                 + f"IP {net}.{a} > {net}.{b}: ICMP echo {kind}, id {icmp_id}, seq {seq}, length 128"
                  for kind, icmp_id, seq in fabric.echoes(iface)
                  for a, b in [(11, 12) if kind == "request" else (12, 11)]]
         Path(stdout.name).write_text("".join(line + "\n" for line in lines))
@@ -165,7 +173,8 @@ def fabric(tmp_path, monkeypatch):
     for name, value in dict(INTERVAL=0.01, REPLY_DEADLINE=0.1, SUSTAIN=5, RECOVERY_BOUND=0.5,
                             RESTORE_BOUND=1.0, SETTLE=0.05).items():
         monkeypatch.setattr(fault_probe, name, value)
-    for name, value in dict(CAPTURE=0.01, REROUTE_CAPTURE=0.01, OUTAGE_HOLD=0.2, POLL=0.01, BASELINE_DEADLINE=2.0).items():
+    for name, value in dict(CAPTURE=0.01, REROUTE_CAPTURE=0.01, OUTAGE_HOLD=0.2, POLL=0.01, BASELINE_DEADLINE=2.0,
+                            EVPN_WITHDRAW_DEADLINE=1.5).items():
         monkeypatch.setattr(fault, name, value)
     lab = Fabric(tmp_path)
     monkeypatch.setattr(fault_probe.subprocess, "Popen", lambda argv, **kw: FakePopen(lab, argv, **kw))
@@ -227,6 +236,21 @@ def test_spine_down_fails_when_the_spine_keeps_a_session(fabric):
     checks = by_id(run_fault(fabric, "spine-down"))
     assert not checks["fault.spine.isolated"]["passed"]
     assert checks["fault.spine.isolated"]["observed"]["value"] == {"leaf1": "Active", "leaf2": "Established"}
+
+
+@pytest.mark.parametrize("withdraw_s", [0.0, 0.8, float("inf")])
+def test_phase0_spine_down_needs_only_the_other_reflector_path_before_repair(fabric, withdraw_s):
+    fabric.manifest, fabric.withdraw_s = manifest("ibgp"), withdraw_s
+    checks = by_id(run_fault(fabric, "spine-down"))
+    path, recovery = checks["fault.evpn.surviving-path"], checks["fault.probe.fault"]
+    assert path["expected"] == [["10.255.0.2", "10.254.0.12"]]
+    assert path["passed"] == (withdraw_s < fault.EVPN_WITHDRAW_DEADLINE)
+    assert path["observed"]["value"] == (path["expected"] if path["passed"] else
+                                         [["10.255.0.1", "10.254.0.12"], ["10.255.0.2", "10.254.0.12"]])
+    assert path["observed"]["after_s"] >= min(withdraw_s, fault.EVPN_WITHDRAW_DEADLINE)
+    assert recovery["passed"] and recovery["expected"]["recovery_bound_s"] == fault_probe.RECOVERY_BOUND
+    others = [c for c in checks.values() if c["id"] != "fault.evpn.surviving-path" and not c["passed"]]
+    assert not others and not fabric.down
 
 
 def test_overlay_peer_down_shuts_one_reflector_session_and_keeps_traffic(fabric):

@@ -36,6 +36,7 @@ LEAF, REMOTE = "leaf1", "leaf2"
 BASELINE_DEADLINE = 10.0  # seconds for the stream to reach a stable baseline before any fault
 CAPTURE = 2.0             # seconds of uplink capture that locate the probe
 REROUTE_CAPTURE = 4.0
+EVPN_WITHDRAW_DEADLINE = 15.0
 OUTAGE_HOLD = 3.0         # seconds an outage is held while captures and the control flow run
 POLL = 0.2
 
@@ -259,8 +260,8 @@ def plan_spine(lab: Lab) -> Plan | None:
                               ok=lambda seen: bool(seen) and "error" not in seen and "Established" not in seen.values())]
     if lab.overlay != "none":
         other = next(rid for spine, rid in lab.rr.items() if spine != u.spine)
-        extra.append(lambda: lab.poll("fault.evpn.surviving-path", LEAF, {"includes": [other, lab.remote]},
-                                      lab.evpn_paths, ok=lambda seen: [other, lab.remote] in seen))
+        extra.append(lambda: lab.poll("fault.evpn.surviving-path", LEAF, [[other, lab.remote]], lab.evpn_paths,
+                                      deadline=EVPN_WITHDRAW_DEADLINE))
     return lab.underlay_plan("recover", actions, [u], extra)
 
 
