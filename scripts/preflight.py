@@ -15,6 +15,7 @@ from typing import Literal
 
 from scripts.runtime import LABS, check_lab, read_versions
 
+ModuleAvailability = Literal["loaded", "builtin", "module", "missing"]
 KernelOption = Literal["enabled", "disabled", "unknown"]
 MODULE_OPTIONS = {"bridge": ("CONFIG_BRIDGE_VLAN_FILTERING",)}
 
@@ -45,7 +46,7 @@ def host_versions() -> dict[str, str | None]:
     }
 
 
-def kernel_module(name: str, release: str, root: Path = Path("/")) -> str:
+def kernel_module(name: str, release: str, root: Path = Path("/")) -> ModuleAvailability:
     if (root / "sys/module" / name).is_dir():
         return "loaded"
     pattern = re.compile(rf"/{re.escape(name)}\.ko(\.\w+)?$")
@@ -87,7 +88,7 @@ def multipath_hash_policy(root: Path = Path("/")) -> str | None:
         return None
 
 
-def privilege(euid: int, clab: os.stat_result | None, groups: list[int], admins_gid: int | None) -> str | None:
+def deploy_privilege(euid: int, clab: os.stat_result | None, groups: list[int], admins_gid: int | None) -> str | None:
     if euid == 0:
         return "running as root"
     setuid_root = clab is not None and clab.st_uid == 0 and bool(clab.st_mode & stat.S_ISUID)
@@ -108,7 +109,7 @@ def check(name: str, passed: bool, expected, observed, evidence: str, required: 
     }
 
 
-def run(lab: str, root: Path = Path("/"), require_images: bool = False) -> dict:
+def run(lab: str, root: Path = Path("/"), *, require_images: bool) -> dict:
     check_lab(lab)
     pins = read_versions()
     host = host_versions()
@@ -117,7 +118,7 @@ def run(lab: str, root: Path = Path("/"), require_images: bool = False) -> dict:
         admins_gid = grp.getgrnam("clab_admins").gr_gid
     except KeyError:
         admins_gid = None
-    reason = privilege(os.geteuid(), os.stat(clab) if clab else None, os.getgroups(), admins_gid)
+    reason = deploy_privilege(os.geteuid(), os.stat(clab) if clab else None, os.getgroups(), admins_gid)
     netns = has_network_namespaces(root)
     hash_policy = multipath_hash_policy(root)
     checks = [

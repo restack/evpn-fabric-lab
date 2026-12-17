@@ -590,7 +590,7 @@ def dispatch(args: argparse.Namespace) -> int:
     lab = check_lab(args.lab or "")
     run_id = check_run_id(args.run_id) if args.run_id else None
     if args.command == "preflight":
-        report = preflight.run(lab)
+        report = preflight.run(lab, require_images=False)
         for check in report["checks"]:
             verdict = "ok" if check["passed"] else ("FAIL" if check["required"] else "warn")
             print(f"{verdict:4} {check['id']}: {check['observed']} (expected {check['expected']})")

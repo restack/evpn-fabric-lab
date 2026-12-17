@@ -64,7 +64,7 @@ def test_kernel_option_reads_the_running_kernel_config(tmp_path, files, state):
     ],
 )
 def test_privilege_needs_root_or_setuid_containerlab_with_clab_admins(euid, clab, groups, allowed):
-    assert (preflight.privilege(euid, clab, groups, 983) is not None) is allowed
+    assert (preflight.deploy_privilege(euid, clab, groups, 983) is not None) is allowed
 
 
 @pytest.fixture
@@ -105,7 +105,7 @@ def failed(report):
 @pytest.mark.parametrize("lab", ["00-compatibility", "01-l3-clos"])
 def test_report_passes_on_a_capable_host_and_lists_running_labs(host, lab):
     _, root = host
-    report = preflight.run(lab, root)
+    report = preflight.run(lab, root, require_images=False)
     assert report["passed"], failed(report)
     assert failed(report) == []
     assert report["host"]["containerlab"] == "0.78.0"
@@ -118,7 +118,7 @@ def test_report_fails_on_unpinned_containerlab_and_missing_kernel_feature(host):
     answers[("containerlab", "version")] = "0.77.0"
     for module in ("bridge", "vxlan"):
         (root / "sys/module" / module).rmdir()
-    report = preflight.run("00-compatibility", root)
+    report = preflight.run("00-compatibility", root, require_images=False)
     assert not report["passed"]
     assert set(failed(report)) == {"preflight.containerlab", "preflight.kernel.bridge", "preflight.kernel.vxlan"}
 
@@ -127,7 +127,7 @@ def test_missing_images_are_advisory_before_build_and_required_for_up(host):
     answers, root = host
     del answers[("docker", "image")]
     images = {"preflight.image.FRR_IMAGE", "preflight.image.HOST_IMAGE"}
-    standalone = preflight.run("01-l3-clos", root)
+    standalone = preflight.run("01-l3-clos", root, require_images=False)
     assert standalone["passed"] and set(failed(standalone)) == images
     assert not preflight.run("01-l3-clos", root, require_images=True)["passed"]
 
@@ -135,7 +135,7 @@ def test_missing_images_are_advisory_before_build_and_required_for_up(host):
 def test_optional_host_iproute2_does_not_fail_the_report(host):
     answers, root = host
     del answers[("ip", "-V")]
-    report = preflight.run("01-l3-clos", root)
+    report = preflight.run("01-l3-clos", root, require_images=False)
     assert report["passed"]
     assert failed(report) == ["preflight.iproute2"]
 
@@ -151,7 +151,7 @@ def test_optional_host_iproute2_does_not_fail_the_report(host):
 def test_report_fails_without_network_namespaces_or_ipv4_multipath(host, lab, probe, check_id):
     _, root = host
     (root / probe).unlink()
-    report = preflight.run(lab, root)
+    report = preflight.run(lab, root, require_images=False)
     assert not report["passed"]
     assert failed(report) == [check_id]
 
@@ -159,16 +159,16 @@ def test_report_fails_without_network_namespaces_or_ipv4_multipath(host, lab, pr
 def test_disabled_bridge_vlan_filtering_fails_phase0_only(host):
     _, root = host
     (root / "boot/config-7.0.0").write_text(f"# {VLAN_FILTERING} is not set\n")
-    phase0 = preflight.run("00-compatibility", root)
+    phase0 = preflight.run("00-compatibility", root, require_images=False)
     assert not phase0["passed"]
     assert failed(phase0) == [f"preflight.kernel.{VLAN_FILTERING}"]
-    assert preflight.run("01-l3-clos", root)["passed"]
+    assert preflight.run("01-l3-clos", root, require_images=False)["passed"]
 
 
 def test_unknown_kernel_config_warns_without_failing_phase0(host):
     _, root = host
     (root / "boot/config-7.0.0").unlink()
-    report = preflight.run("00-compatibility", root)
+    report = preflight.run("00-compatibility", root, require_images=False)
     assert report["passed"]
     [warning] = [c for c in report["checks"] if not c["passed"]]
     assert warning["id"] == f"preflight.kernel.{VLAN_FILTERING}"

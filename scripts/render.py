@@ -72,7 +72,8 @@ class Link:
     def ip(self, node: str) -> IPv4Address | None:
         if self.subnet is None:
             return None
-        return self.subnet[0] if node == self.a else self.subnet[1]
+        spine_ip, leaf_ip = self.subnet[0], self.subnet[1]
+        return spine_ip if node == self.a else leaf_ip
 
 
 @dataclass(frozen=True)
