@@ -1,4 +1,5 @@
 import json
+import signal
 import subprocess
 import threading
 import time
@@ -38,7 +39,7 @@ class Fabric:
     def __init__(self, path):
         self.path, self.manifest = path, manifest()
         self.down, self.shut, self.calls = set(), set(), []
-        self.stale_frr, self.raise_on, self.deaf, self.stuck = False, None, set(), set()
+        self.stale_frr, self.raise_on, self.signal_on, self.deaf, self.stuck = False, None, None, set(), set()
         self.stopped = threading.Event()
 
     def container(self, node):
@@ -49,8 +50,10 @@ class Fabric:
 
     def exec(self, node, *argv, timeout=10):
         self.calls.append((node, *argv))
-        if self.raise_on and self.raise_on[0] in " ".join(argv):
-            raise self.raise_on[1]
+        if self.signal_on and self.signal_on[:2] == (node, " ".join(argv)):
+            signal.raise_signal(self.signal_on[2])
+        if self.raise_on and self.raise_on[0] == node and self.raise_on[1] in " ".join(argv):
+            raise self.raise_on[2]
         up = self.up()
         hops = [{"gateway": UPLINKS[i][2], "dev": i, "flags": []} for i in up]
         match argv:
@@ -166,6 +169,10 @@ def by_id(checks):
     return {c["id"]: c for c in checks}
 
 
+def saved(fabric, scenario, name):
+    return json.loads(next((fabric.path / "faults" / scenario).glob(f"*/{name}")).read_text())
+
+
 def assert_recorded(fabric, checks, scenario):
     for c in checks:
         assert set(c) >= {"id", "passed", "node", "expected", "observed", "evidence"}
@@ -235,9 +242,9 @@ def test_unconverged_survivor_fails_the_check_but_still_restores(fabric):
 
 
 def test_failed_restore_command_fails_the_restore_check(fabric):
-    fabric.raise_on = ("eth1 up", RuntimeError("spine1: `ip link set dev eth1 up` exited 1: Cannot find device"))
+    fabric.raise_on = ("spine1", "eth1 up", RuntimeError("spine1: `ip link set dev eth1 up` exited 1: Cannot find device"))
     checks = by_id(run_fault(fabric, "active-uplink-down"))
-    assert not checks["fault.restore"]["passed"] and checks["fault.restore"]["observed"]["succeeded"] == 0
+    assert not checks["fault.restore"]["passed"] and checks["fault.restore"]["observed"]["restored"] == []
     assert not checks["fault.ecmp.restored"]["passed"]
 
 
@@ -250,12 +257,43 @@ def test_a_capture_that_never_listened_blocks_the_fault(fabric):
 
 
 def test_interrupt_during_the_fault_restores_and_keeps_evidence(fabric):
-    fabric.raise_on = ("show ip route", KeyboardInterrupt())
+    fabric.raise_on = ("leaf1", "show ip route", KeyboardInterrupt())
     with pytest.raises(KeyboardInterrupt):
         run_fault(fabric, "active-uplink-down")
     assert not fabric.down and fabric.stopped.is_set()
     saved = json.loads(next((fabric.path / "faults" / "active-uplink-down").glob("*/checks.json")).read_text())
     assert by_id(saved)["fault.restore"]["passed"]
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_a_signal_during_the_first_restore_cannot_skip_the_second(fabric, signum):
+    handlers = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
+    fabric.signal_on = ("spine2", "ip link set dev eth1 up", signum)
+    with pytest.raises(KeyboardInterrupt):
+        run_fault(fabric, "both-uplinks-down")
+    links = [call for call in fabric.calls if call[1:4] == ("ip", "link", "set")]
+    assert [(n, args[-2], args[-1]) for n, *args in links] == [
+        ("spine1", "eth1", "down"), ("spine2", "eth1", "down"), ("spine2", "eth1", "up"), ("spine1", "eth1", "up")]
+    assert not fabric.down and fabric.stopped.is_set()
+    assert (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)) == handlers
+    restore = by_id(saved(fabric, "both-uplinks-down", "checks.json"))["fault.restore"]
+    up = ["ip", "link", "set", "dev", "eth1", "up"]
+    assert restore["passed"] and restore["observed"]["restored"] == restore["expected"]["restored"] == [
+        ["spine2", *up], ["spine1", *up]]
+
+
+def test_a_failed_and_interrupted_restore_still_restores_the_rest_and_records_both(fabric):
+    fabric.signal_on = ("spine2", "ip link set dev eth1 up", signal.SIGTERM)
+    fabric.raise_on = ("spine2", "eth1 up", RuntimeError("spine2: `ip link set dev eth1 up` exited 1: Cannot find device"))
+    with pytest.raises(KeyboardInterrupt):
+        run_fault(fabric, "both-uplinks-down")
+    assert fabric.down == {("spine2", "eth1")}
+    events = saved(fabric, "both-uplinks-down", "events.json")
+    assert [(e["node"], e["argv"][-1], e["ok"]) for e in events] == [
+        ("spine1", "down", True), ("spine2", "down", True), ("spine2", "up", False), ("spine1", "up", True)]
+    assert "Cannot find device" in events[2]["error"]
+    restore = by_id(saved(fabric, "both-uplinks-down", "checks.json"))["fault.restore"]
+    assert not restore["passed"] and restore["observed"]["restored"] == [["spine1", "ip", "link", "set", "dev", "eth1", "up"]]
 
 
 def test_rejects_unknown_or_unsupported_scenarios_before_touching_the_lab(fabric):

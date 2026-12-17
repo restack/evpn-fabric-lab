@@ -298,21 +298,21 @@ SCENARIOS: dict[str, Callable[[Lab], Plan | None]] = {
 }
 
 
+def _interrupt(signum, frame):
+    raise KeyboardInterrupt(f"signal {signum}")
+
+
 @contextmanager
-def _sigterm_interrupts() -> Iterator[None]:
-    """Turn SIGTERM into KeyboardInterrupt so `finally` blocks restore the fabric."""
+def _handling(handler: Callable[[int, object], object], *signums: int) -> Iterator[None]:
     if threading.current_thread() is not threading.main_thread():
         yield
         return
-
-    def interrupt(signum, frame):
-        raise KeyboardInterrupt(f"signal {signum}")
-
-    previous = signal.signal(signal.SIGTERM, interrupt)
+    previous = {signum: signal.signal(signum, handler) for signum in signums}
     try:
         yield
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        for signum, old in previous.items():
+            signal.signal(signum, old)
 
 
 def _inject(lab: Lab, stream: probe.Stream, plan: Plan) -> None:
@@ -332,16 +332,20 @@ def _inject(lab: Lab, stream: probe.Stream, plan: Plan) -> None:
             stream.wait_streak(stream.marks["injected"], probe.SUSTAIN, stream.marks["inject"] + probe.RECOVERY_BOUND
                                + (probe.SUSTAIN + 1) * probe.INTERVAL + probe.REPLY_DEADLINE)
     finally:
-        lab.since = stream.mark("repair")
-        first = len(lab.events)
-        for a in reversed(applied):
-            lab.act(a.node, a.restore, strict=False)
-        stream.mark("repaired")
-        done = lab.events[first:]
-        commands = [list(a.restore) for a in reversed(applied)]
-        lab.add("fault.restore", [e["argv"] for e in done] == commands and all(e["ok"] for e in done), nodes,
-                {"commands": [[a.node, *a.restore] for a in reversed(applied)], "succeeded": len(applied)},
-                {"succeeded": sum(bool(e["ok"]) for e in done), "events": done})
+        deferred: list[int] = []
+        with _handling(lambda signum, frame: deferred.append(signum), signal.SIGINT, signal.SIGTERM):
+            lab.since = stream.mark("repair")
+            first = len(lab.events)
+            for a in reversed(applied):
+                lab.act(a.node, a.restore, strict=False)
+            stream.mark("repaired")
+            done = lab.events[first:]
+            expected = [[a.node, *a.restore] for a in reversed(applied)]
+            restored = [[e["node"], *e["argv"]] for e in done if e["ok"]]
+            lab.add("fault.restore", restored == expected, nodes, {"restored": expected},
+                    {"restored": restored, "events": done})
+        if deferred:
+            signal.raise_signal(deferred[0])
     plan.after()
     stream.wait_streak(stream.marks["repair"], probe.SUSTAIN, stream.marks["repair"] + probe.RESTORE_BOUND
                        + (probe.SUSTAIN + 1) * probe.INTERVAL + probe.REPLY_DEADLINE)
@@ -356,7 +360,7 @@ def fault(run: Run, scenario: str) -> list[dict]:
         raise ValueError(f"{scenario} needs the route-reflector overlay 'ibgp', not {run.manifest.get('overlay')!r}")
     lab = Lab(run, scenario)
     stream, plan = None, None
-    with _sigterm_interrupts():
+    with _handling(_interrupt, signal.SIGTERM):
         try:
             node, src, dst = lab.probe
             stream = probe.Stream(run, node, src, dst, lab.dir / "probe.log")
