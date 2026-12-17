@@ -37,7 +37,6 @@ BASELINE_DEADLINE = 10.0  # seconds for the stream to reach a stable baseline be
 CAPTURE = 2.0             # seconds of uplink capture that locate the probe
 OUTAGE_HOLD = 3.0         # seconds an outage is held while captures and the control flow run
 POLL = 0.2
-_DROPPED = re.compile(r"RTNETLINK answers: (?:Network is unreachable|No route to host|Permission denied)")
 
 
 @dataclass(frozen=True)
@@ -177,14 +176,16 @@ class Lab:
             req = [e["seq"] for e in found if e["kind"] == "request" and (e["src"], e["dst"]) == (src, dst)]
             rep = [e["seq"] for e in found if e["kind"] == "reply" and (e["src"], e["dst"]) == (dst, src)]
             seqs = req + rep
-            seen[iface] = {"requests": len(req), "replies": len(rep), "listening": "listening on" in err,
+            seen[iface] = {"requests": len(req), "replies": len(rep), "capture_ran": parse.capture_ran(err, iface),
                            "seqs": [min(seqs), max(seqs)] if seqs else None,
                            "capture": self.rel(f"{check_id}-{LEAF}-{iface}.txt")}
         used = [u for u in uplinks if seen[u.leaf_if]["requests"]]
         hit = used[0] if len(used) == 1 and seen[used[0].leaf_if]["requests"] >= probe.STREAK else None
-        if hit and both_ways and seen[hit.leaf_if]["replies"] < probe.STREAK:
+        if hit and (both_ways and seen[hit.leaf_if]["replies"] < probe.STREAK
+                    or not all(s["capture_ran"] for s in seen.values())):
             hit = None
         expected = {"uplinks_carrying_requests": 1, "min_packets": probe.STREAK, "replies_too": both_ways,
+                    "every_capture_ran": True,
                     "probe": {"src": src, "dst": dst, "icmp_length": size}}
         self.add(check_id, hit, LEAF, expected, {"uplinks": seen, "carrier": hit and hit.leaf_if})
         return hit
@@ -213,13 +214,13 @@ class Lab:
         """Both uplinks are down: no route, no packet toward the remote VTEP, while a spine still reaches it."""
         self.poll("fault.path.unreachable", LEAF, f"route get {self.remote} from {self.local} fails",
                   lambda: self.json(LEAF, "ip", "-j", "route", "get", self.remote, "from", self.local),
-                  ok=lambda seen: isinstance(seen, dict) and bool(_DROPPED.search(seen.get("error", ""))))
+                  ok=lambda seen: isinstance(seen, dict) and parse.no_route(seen.get("error", "")))
         out, err = probe.capture(self.run, LEAF, ["any"], f"dst host {self.remote}", OUTAGE_HOLD, self.dir,
                                  "fault.path.no-leak")["any"]
-        leaked = parse.packets(out)
-        self.add("fault.path.no-leak", not leaked and "listening on any" in err, LEAF,
-                 {"packets_to": self.remote, "on": "any leaf1 interface", "count": 0},
-                 {"count": len(leaked), "first": [r["text"] for r in leaked[:5]], "listening": "listening on any" in err},
+        leaked, ran = parse.packets(out), parse.capture_ran(err, "any")
+        self.add("fault.path.no-leak", ran and not leaked, LEAF,
+                 {"packets_to": self.remote, "on": "any leaf1 interface", "count": 0, "capture_ran": True},
+                 {"count": len(leaked), "first": [r["text"] for r in leaked[:5]], "capture_ran": ran},
                  self.rel(f"fault.path.no-leak-{LEAF}-any.txt"))
         spine = self.uplinks[0].spine
         try:
@@ -332,10 +333,15 @@ def _inject(lab: Lab, stream: probe.Stream, plan: Plan) -> None:
                                + (probe.SUSTAIN + 1) * probe.INTERVAL + probe.REPLY_DEADLINE)
     finally:
         lab.since = stream.mark("repair")
-        restored = [lab.act(a.node, a.restore, strict=False) for a in reversed(applied)]
+        first = len(lab.events)
+        for a in reversed(applied):
+            lab.act(a.node, a.restore, strict=False)
         stream.mark("repaired")
-        lab.add("fault.restore", all(restored), nodes, [[a.node, *a.restore] for a in reversed(applied)],
-                lab.events[-len(applied):] if applied else [])
+        done = lab.events[first:]
+        commands = [list(a.restore) for a in reversed(applied)]
+        lab.add("fault.restore", [e["argv"] for e in done] == commands and all(e["ok"] for e in done), nodes,
+                {"commands": [[a.node, *a.restore] for a in reversed(applied)], "succeeded": len(applied)},
+                {"succeeded": sum(bool(e["ok"]) for e in done), "events": done})
     plan.after()
     stream.wait_streak(stream.marks["repair"], probe.SUSTAIN, stream.marks["repair"] + probe.RESTORE_BOUND
                        + (probe.SUSTAIN + 1) * probe.INTERVAL + probe.REPLY_DEADLINE)

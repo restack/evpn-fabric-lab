@@ -74,3 +74,22 @@ def test_remote_fdb_and_peer_states():
     summary = {"peers": {"10.255.0.1": {"state": "Idle (Admin)"}, "10.255.0.2": {"state": "Established"}}}
     assert parse.peer_states(summary) == {"10.255.0.1": "Idle (Admin)", "10.255.0.2": "Established"}
     assert parse.peer_states(None) == {}
+
+
+def test_no_route_accepts_both_iproute2_wordings_only():
+    prefix = "leaf1: `ip -j route get 10.254.0.12 from 10.254.0.11` in clab-efl-p0-unreachable-leaf1 exited 2: "
+    for message in ("RTNETLINK answers: Network unreachable", "RTNETLINK answers: Network is unreachable",
+                    "RTNETLINK answers: No route to host"):
+        assert parse.no_route(prefix + message)
+    for message in ("RTNETLINK answers: Permission denied", "Error: No such container", ""):
+        assert not parse.no_route(prefix + message)
+
+
+def test_capture_ran_needs_listening_and_a_clean_exit():
+    ok = ("tcpdump: verbose output suppressed, use -v[v]... for full protocol decode\n"
+          "listening on any, link-type LINUX_SLL2 (Linux cooked v2), snapshot length 262144 bytes\n"
+          "0 packets captured\n0 packets received by filter\n0 packets dropped by kernel\n")
+    assert parse.capture_ran(ok, "any")
+    assert not parse.capture_ran(ok, "eth1")
+    assert not parse.capture_ran(ok.split("0 packets captured")[0], "any")
+    assert not parse.capture_ran("tcpdump: eth9: No such device exists\n", "eth9")

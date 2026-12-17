@@ -30,10 +30,10 @@ def manifest(overlay="none"):
 class Fabric:
     """A Lab 01 run whose leaf1 forwards over whichever uplinks still have their spine end up."""
 
-    def __init__(self, path, stale_frr=False, interrupt_on=None):
+    def __init__(self, path):
         self.path, self.manifest = path, manifest()
         self.down, self.calls = set(), []
-        self.stale_frr, self.interrupt_on = stale_frr, interrupt_on
+        self.stale_frr, self.raise_on, self.deaf = False, None, set()
         self.stopped = threading.Event()
 
     def container(self, node):
@@ -44,8 +44,8 @@ class Fabric:
 
     def exec(self, node, *argv, timeout=10):
         self.calls.append((node, *argv))
-        if self.interrupt_on and self.interrupt_on in " ".join(argv):
-            raise KeyboardInterrupt
+        if self.raise_on and self.raise_on[0] in " ".join(argv):
+            raise self.raise_on[1]
         up = self.up()
         hops = [{"gateway": UPLINKS[i][2], "dev": i, "flags": []} for i in up]
         match argv:
@@ -64,7 +64,7 @@ class Fabric:
                 return "[]"
             case ("ip", "-j", "route", "get", "10.254.0.12", "from", "10.254.0.11"):
                 if not up:
-                    raise RuntimeError(f"{node}: `ip ...` exited 2: RTNETLINK answers: Network is unreachable")
+                    raise RuntimeError(f"{node}: `ip ...` exited 2: RTNETLINK answers: Network unreachable")
                 return json.dumps([{"dst": "10.254.0.12", "gateway": hops[0]["gateway"]}])
             case ("ping", *_):
                 return "5 packets transmitted, 5 received, 0% packet loss\n"
@@ -89,7 +89,8 @@ class FakePopen:
         lines = [f"{time.time():.6f} IP 10.254.0.{a} > 10.254.0.{b}: ICMP echo {kind}, id 7, seq {seq}, length 128"
                  for seq in range(1, 6) for a, b, kind in ((11, 12, "request"), (12, 11, "reply"))] if iface == carrier else []
         Path(stdout.name).write_text("".join(line + "\n" for line in lines))
-        Path(stderr.name).write_text(f"listening on {iface}, link-type EN10MB (Ethernet)\n")
+        Path(stderr.name).write_text("" if iface in fabric.deaf else
+                                     f"listening on {iface}, link-type EN10MB (Ethernet)\n{len(lines)} packets captured\n")
         self.returncode = 0
 
     def ping(self):
@@ -171,15 +172,30 @@ def test_both_uplinks_down_proves_isolation_then_recovery_after_repair(fabric):
     assert not fabric.down
 
 
-def test_unconverged_survivor_fails_the_check_but_still_restores(tmp_path, fabric):
+def test_unconverged_survivor_fails_the_check_but_still_restores(fabric):
     fabric.stale_frr = True
     checks = by_id(run_fault(fabric, "active-uplink-down"))
     assert not checks["fault.ecmp.survivor"]["passed"]
     assert checks["fault.restore"]["passed"] and not fabric.down
 
 
+def test_failed_restore_command_fails_the_restore_check(fabric):
+    fabric.raise_on = ("eth1 up", RuntimeError("spine1: `ip link set dev eth1 up` exited 1: Cannot find device"))
+    checks = by_id(run_fault(fabric, "active-uplink-down"))
+    assert not checks["fault.restore"]["passed"] and checks["fault.restore"]["observed"]["succeeded"] == 0
+    assert not checks["fault.ecmp.restored"]["passed"]
+
+
+def test_a_capture_that_never_listened_blocks_the_fault(fabric):
+    fabric.deaf = {"eth2"}
+    checks = by_id(run_fault(fabric, "active-uplink-down"))
+    assert not checks["fault.uplink.in-use"]["passed"]
+    assert not [call for call in fabric.calls if call[1:4] == ("ip", "link", "set")]
+    assert "fault.restore" not in checks
+
+
 def test_interrupt_during_the_fault_restores_and_keeps_evidence(fabric):
-    fabric.interrupt_on = "show ip route"
+    fabric.raise_on = ("show ip route", KeyboardInterrupt())
     with pytest.raises(KeyboardInterrupt):
         run_fault(fabric, "active-uplink-down")
     assert not fabric.down and fabric.stopped.is_set()

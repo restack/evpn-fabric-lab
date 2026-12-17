@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 
+_NO_ROUTE = re.compile(r"RTNETLINK answers: (?:Network (?:is )?unreachable|No route to host)")
 _RECORD = re.compile(r"^(?P<t>\d+\.\d+) (?:(?P<ifname>\S+)\s+(?P<dir>In|Out|B|M|P)\s+)?")
 _ECHO = re.compile(r"IP (?P<src>[\d.]+) > (?P<dst>[\d.]+): ICMP echo (?P<kind>request|reply), "
                    r"id \d+, seq (?P<seq>\d+), length (?P<length>\d+)")
@@ -17,6 +18,16 @@ def packets(text: str) -> list[dict]:
         elif records and line.strip():
             records[-1]["text"] += "\n" + line
     return records
+
+
+def no_route(message: str) -> bool:
+    """True when `ip route get` failed because no route (or an unreachable route) covers the destination."""
+    return bool(_NO_ROUTE.search(message))
+
+
+def capture_ran(stderr: str, iface: str) -> bool:
+    """tcpdump listened on `iface` and exited cleanly enough to print its packet count."""
+    return f"listening on {iface}," in stderr and re.search(r"^\d+ packets? captured$", stderr, re.M) is not None
 
 
 def echoes(text: str) -> list[dict]:
