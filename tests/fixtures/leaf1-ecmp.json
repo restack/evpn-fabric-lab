@@ -1,0 +1,216 @@
+{
+  "vtysh -c 'show bgp ipv4 unicast 10.254.0.12/32 json'": {
+    "prefix": "10.254.0.12/32",
+    "version": 7,
+    "pathCount": 2,
+    "paths": [
+      {
+        "aspath": {
+          "string": "65000 65102",
+          "segments": [
+            {
+              "type": "as-sequence",
+              "list": [
+                65000,
+                65102
+              ]
+            }
+          ],
+          "length": 2
+        },
+        "origin": "IGP",
+        "valid": true,
+        "version": 7,
+        "multipath": true,
+        "bestpath": {
+          "overall": true,
+          "selectionReason": "Older Path"
+        },
+        "lastUpdate": {
+          "epoch": 1797527991,
+          "string": "Thu Dec 17 17:19:51 2026"
+        },
+        "lastUpdateStr": "0:00:00:09",
+        "nexthops": [
+          {
+            "ip": "10.0.0.0",
+            "hostname": "spine1",
+            "afi": "ipv4",
+            "metric": 0,
+            "accessible": true,
+            "used": true
+          }
+        ],
+        "peer": {
+          "peerId": "10.0.0.0",
+          "routerId": "10.255.0.1",
+          "hostname": "spine1",
+          "type": "external"
+        }
+      },
+      {
+        "aspath": {
+          "string": "65000 65102",
+          "segments": [
+            {
+              "type": "as-sequence",
+              "list": [
+                65000,
+                65102
+              ]
+            }
+          ],
+          "length": 2
+        },
+        "origin": "IGP",
+        "valid": true,
+        "version": 7,
+        "multipath": true,
+        "lastUpdate": {
+          "epoch": 1797527991,
+          "string": "Thu Dec 17 17:19:51 2026"
+        },
+        "lastUpdateStr": "0:00:00:09",
+        "nexthops": [
+          {
+            "ip": "10.0.0.2",
+            "hostname": "spine2",
+            "afi": "ipv4",
+            "metric": 0,
+            "accessible": true,
+            "used": true
+          }
+        ],
+        "peer": {
+          "peerId": "10.0.0.2",
+          "routerId": "10.255.0.2",
+          "hostname": "spine2",
+          "type": "external"
+        }
+      }
+    ],
+    "multiPathCount": 3,
+    "flags": {
+      "bestPathExists": true,
+      "fibInstalled": false,
+      "fibWaitForInstall": false,
+      "fibSuppress": false,
+      "fibInstallFailed": false
+    }
+  },
+  "vtysh -c 'show ip route 10.254.0.12/32 json'": {
+    "10.254.0.12/32": [
+      {
+        "protocol": "bgp",
+        "selected": true,
+        "destSelected": true,
+        "distance": 20,
+        "metric": 0,
+        "installed": true,
+        "nexthopGroupId": 20,
+        "vrfId": 0,
+        "vrfName": "default",
+        "uptime": "00:00:09",
+        "prefix": "10.254.0.12/32",
+        "prefixLen": 32,
+        "table": 254,
+        "internalStatus": 16,
+        "internalFlags": 8,
+        "internalNextHopNum": 2,
+        "internalNextHopActiveNum": 2,
+        "internalNextHopFibInstalledNum": 2,
+        "installedNexthopGroupId": 20,
+        "receivedNexthopGroupId": 20,
+        "nexthops": [
+          {
+            "flags": 3,
+            "fib": true,
+            "ip": "10.0.0.0",
+            "afi": "ipv4",
+            "interfaceIndex": 6387,
+            "interfaceName": "eth1",
+            "active": true,
+            "weight": 1
+          },
+          {
+            "flags": 3,
+            "fib": true,
+            "ip": "10.0.0.2",
+            "afi": "ipv4",
+            "interfaceIndex": 6377,
+            "interfaceName": "eth2",
+            "active": true,
+            "weight": 1
+          }
+        ],
+        "flags": 8,
+        "status": 16
+      }
+    ]
+  },
+  "ip -j route show 10.254.0.12/32": [
+    {
+      "dst": "10.254.0.12",
+      "nhid": 20,
+      "protocol": "bgp",
+      "metric": 20,
+      "flags": [],
+      "nexthops": [
+        {
+          "gateway": "10.0.0.0",
+          "dev": "eth1",
+          "weight": 1,
+          "flags": []
+        },
+        {
+          "gateway": "10.0.0.2",
+          "dev": "eth2",
+          "weight": 1,
+          "flags": []
+        }
+      ]
+    }
+  ],
+  "ip -j nexthop show": [
+    {
+      "id": 15,
+      "gateway": "10.0.0.0",
+      "dev": "eth1",
+      "scope": "link",
+      "protocol": "zebra",
+      "flags": []
+    },
+    {
+      "id": 16,
+      "gateway": "10.0.0.2",
+      "dev": "eth2",
+      "scope": "link",
+      "protocol": "zebra",
+      "flags": []
+    },
+    {
+      "id": 20,
+      "group": [
+        {
+          "id": 15
+        },
+        {
+          "id": 16
+        }
+      ],
+      "protocol": "zebra",
+      "flags": []
+    }
+  ],
+  "ip -j route get 10.254.0.12 from 10.254.0.11": [
+    {
+      "dst": "10.254.0.12",
+      "from": "10.254.0.11",
+      "gateway": "10.0.0.0",
+      "dev": "eth1",
+      "flags": [],
+      "uid": 0,
+      "cache": []
+    }
+  ]
+}
