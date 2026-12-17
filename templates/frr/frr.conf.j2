@@ -11,12 +11,23 @@ ip prefix-list LOCAL-LOOPBACKS seq {{ loop.index * 10 }} permit {{ prefix }}/32
 {% endfor %}
 {% endif %}
 !
+{% if overlay and node.role == "leaf" %}
+route-map EVPN-OUT permit 10
+ set local-preference {{ evpn.local_preference }}
+exit
+!
+{% endif %}
 router bgp {{ node.asn }}
  bgp router-id {{ node.router_id }}
  no bgp default ipv4-unicast
  timers bgp 3 9
 {% for peer in underlay %}
  neighbor {{ peer.ip }} remote-as {{ peer.asn }}
+{% endfor %}
+{% for peer in overlay %}
+ neighbor {{ peer }} remote-as {{ evpn.asn }}
+ neighbor {{ peer }} local-as {{ evpn.asn }} no-prepend replace-as
+ neighbor {{ peer }} update-source {{ node.router_id }}
 {% endfor %}
  !
  address-family ipv4 unicast
@@ -32,5 +43,26 @@ router bgp {{ node.asn }}
   maximum-paths {{ underlay | length }}
 {% endif %}
  exit-address-family
+{% if overlay %}
+ !
+ address-family l2vpn evpn
+{% for peer in overlay %}
+  neighbor {{ peer }} activate
+{% if node.role == "leaf" %}
+  neighbor {{ peer }} route-map EVPN-OUT out
+{% else %}
+  neighbor {{ peer }} route-reflector-client
+{% endif %}
+{% endfor %}
+{% if node.role == "leaf" %}
+  advertise-all-vni
+  vni {{ evpn.vni }}
+   rd {{ rd }}
+   route-target import {{ evpn.rt }}
+   route-target export {{ evpn.rt }}
+  exit-vni
+{% endif %}
+ exit-address-family
+{% endif %}
 exit
 !

@@ -41,7 +41,8 @@ class Lab:
     overlay: str
 
 
-LABS = {"01-l3-clos": Lab("efl-l1", "none")}
+LABS = {"00-compatibility": Lab("efl-p0", "ibgp"), "01-l3-clos": Lab("efl-l1", "none")}
+BRIDGE, VXLAN = "br0", "vx0"
 
 
 @dataclass(frozen=True)
@@ -91,6 +92,8 @@ class Port:
 
 @dataclass(frozen=True)
 class Fabric:
+    overlay_asn: int
+    local_preference: int
     vlan: int
     vni: int
     subnet: IPv4Network
@@ -203,7 +206,10 @@ def _links(specs: Any, nodes: dict[str, Router | Host], fabric_mtu: int, access_
 
 def parse_inventory(data: Any) -> Fabric:
     """Parse the inventory into typed values, rejecting anything the templates cannot render safely."""
-    top = _fields(data, "inventory", ("segment", "mtu", "nodes", "links", "reserved"))
+    top = _fields(data, "inventory", ("overlay", "segment", "mtu", "nodes", "links", "reserved"))
+    overlay = _fields(top["overlay"], "overlay", ("asn", "local_preference"))
+    overlay_asn = _int(overlay["asn"], "overlay.asn", 1, 65535)
+    local_preference = _int(overlay["local_preference"], "overlay.local_preference", 0, 4294967295)
     segment = _fields(top["segment"], "segment", ("vlan", "vni", "subnet"))
     vlan = _int(segment["vlan"], "segment.vlan", 1, 4094)
     vni = _int(segment["vni"], "segment.vni", 1, 65535)
@@ -224,6 +230,8 @@ def parse_inventory(data: Any) -> Fabric:
     leaf_asns = [leaf.asn for leaf in leaves]
     if len(set(leaf_asns)) != len(leaf_asns) or spines[0].asn in leaf_asns:
         raise ValueError("nodes: each leaf needs its own ASN, distinct from the spine ASN")
+    if overlay_asn in leaf_asns or overlay_asn == spines[0].asn:
+        raise ValueError(f"overlay.asn: {overlay_asn} must differ from every router ASN to serve as local-as")
     mesh = Counter((link.a, link.b) for link in links if link.subnet)
     if mesh != Counter((spine.name, leaf.name) for spine in spines for leaf in leaves):
         raise ValueError("links: fabric links must connect every spine to every leaf exactly once")
@@ -260,7 +268,7 @@ def parse_inventory(data: Any) -> Fabric:
         if a.overlaps(b):
             raise ValueError(f"{second}: {b} overlaps {first} {a}")
 
-    return Fabric(vlan, vni, subnet, nodes, links)
+    return Fabric(overlay_asn, local_preference, vlan, vni, subnet, nodes, links)
 
 
 def load_images(path: Path = VERSIONS) -> dict[str, str]:
@@ -278,30 +286,59 @@ def _address(value: IPv4Address | None) -> str | None:
     return None if value is None else str(value)
 
 
-def _manifest_node(node: Router | Host, addressed: bool) -> dict:
+def _manifest_node(node: Router | Host, evpn: dict | None, rds: dict[str, str]) -> dict:
     if isinstance(node, Host):
-        return {"role": "host", "ip": _address(node.ip) if addressed else None, "mac": node.mac if addressed else None}
-    return {"role": node.role, "asn": node.asn, "router_id": str(node.router_id), "vtep": _address(node.vtep)}
+        return {"role": "host", "ip": _address(node.ip) if evpn else None, "mac": node.mac if evpn else None}
+    entry = {"role": node.role, "asn": node.asn, "router_id": str(node.router_id), "vtep": _address(node.vtep)}
+    if node.name in rds:
+        entry["rd"] = rds[node.name]
+    return entry
 
 
 def _build(lab: str, run_id: str, fabric: Fabric, images: dict[str, str]) -> tuple[dict, dict[str, str]]:
     spec = LABS[lab]
     name = f"{spec.prefix}-{run_id}"
-    evpn = spec.overlay != "none"
-    loopbacks = [ip for node in fabric.nodes.values() if isinstance(node, Router) for ip in node.loopbacks]
+    routers = [node for node in fabric.nodes.values() if isinstance(node, Router)]
+    loopbacks = [ip for router in routers for ip in router.loopbacks]
+    evpn = None
+    if spec.overlay == "ibgp":
+        evpn = {
+            "asn": fabric.overlay_asn,
+            "rt": f"{fabric.overlay_asn}:{fabric.vni}",
+            "local_preference": fabric.local_preference,
+            "vlan": fabric.vlan,
+            "vni": fabric.vni,
+            "bridge": BRIDGE,
+            "vxlan": VXLAN,
+        }
+    rds = {router.name: f"{router.router_id}:{fabric.vni}" for router in routers if evpn and router.role == "leaf"}
     files: dict[str, str] = {}
     topology_nodes = {}
     for node in fabric.nodes.values():
         ports = fabric.ports(node.name)
         if isinstance(node, Router):
             fabric_ports = [port for port in ports if port.ip is not None]
-            underlay = [{"ip": port.peer_ip, "asn": fabric.nodes[port.peer].asn} for port in fabric_ports]
+            context = {"node": node, "evpn": evpn, "rd": rds.get(node.name)}
             files[f"{node.name}/frr.conf"] = _render(
-                "frr/frr.conf.j2", node=node, underlay=underlay, fabric_loopbacks=loopbacks
+                "frr/frr.conf.j2",
+                **context,
+                underlay=[{"ip": port.peer_ip, "asn": fabric.nodes[port.peer].asn} for port in fabric_ports],
+                overlay=[router.router_id for router in routers if evpn and router.role != node.role],
+                fabric_loopbacks=loopbacks,
             )
-            files[f"{node.name}/bootstrap.sh"] = _render("linux/router.sh.j2", node=node, fabric_ports=fabric_ports)
+            files[f"{node.name}/bootstrap.sh"] = _render(
+                "linux/router.sh.j2",
+                **context,
+                fabric_ports=fabric_ports,
+                access_ports=[port.name for port in ports if port.ip is None],
+            )
         else:
-            files[f"{node.name}/bootstrap.sh"] = _render("linux/host.sh.j2", port=ports[0].name)
+            files[f"{node.name}/bootstrap.sh"] = _render(
+                "linux/host.sh.j2",
+                port=ports[0].name,
+                mac=node.mac,
+                address=f"{node.ip}/{fabric.subnet.prefixlen}" if evpn else None,
+            )
         topology_nodes[node.name] = {
             "image": images["host" if isinstance(node, Host) else "router"],
             "binds": [f"./{node.name}:/efl:ro"],
@@ -323,7 +360,7 @@ def _build(lab: str, run_id: str, fabric: Fabric, images: dict[str, str]) -> tup
         "name": name,
         "overlay": spec.overlay,
         "vni": fabric.vni,
-        "nodes": {node.name: _manifest_node(node, evpn) for node in fabric.nodes.values()},
+        "nodes": {node.name: _manifest_node(node, evpn, rds) for node in fabric.nodes.values()},
         "links": [
             {
                 "a": l.a,
@@ -337,6 +374,8 @@ def _build(lab: str, run_id: str, fabric: Fabric, images: dict[str, str]) -> tup
             for l in fabric.links
         ],
     }
+    if evpn:
+        manifest["evpn"] = evpn
     files["topology.clab.yml"] = yaml.safe_dump(topology, sort_keys=False)
     files["manifest.json"] = json.dumps(manifest, indent=2) + "\n"
     return manifest, files

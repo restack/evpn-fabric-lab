@@ -8,6 +8,14 @@ segment:
   vni: 10010
   subnet: 192.168.10.0/24
 
+# Phase 0 overlay. Every router presents this AS on dedicated loopback EVPN
+# sessions (local-as), and the spines reflect leaf routes. The AS is also the
+# RT administrator, so it must fit in 16 bits. Leaves set the local preference
+# on the EVPN routes they send, so receivers can prove reflection kept it.
+overlay:
+  asn: 65530
+  local_preference: 175
+
 # VXLAN over IPv4 adds 50 bytes, so fabric links need at least access + 50.
 mtu:
   fabric: 1600

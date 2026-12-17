@@ -3,4 +3,8 @@
 set -eux
 ip link set {{ port }} down
 sysctl -w net.ipv6.conf.{{ port }}.disable_ipv6=1
+{% if address %}
+ip link set {{ port }} address {{ mac }}
+ip address add {{ address }} dev {{ port }}
+{% endif %}
 ip link set {{ port }} up
