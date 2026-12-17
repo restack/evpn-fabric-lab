@@ -1,0 +1,488 @@
+"""Phase 0 overlay checks against a fake run and capture, and the VXLAN decoder against hand-built frames.
+
+EVPN, Zebra and FDB responses are trimmed copies of FRR 10.7.1 and iproute2 JSON from the mixed-AS spike.
+"""
+
+import copy
+import ipaddress
+import json
+import stat
+import struct
+
+import pytest
+
+from scripts import verify_overlay
+from scripts.verify import Session, verify
+from scripts.verify_capture import Capture, decode, frames
+
+PHASE0 = {
+    "lab": "00-compatibility",
+    "run_id": "t0",
+    "name": "efl-p0-t0",
+    "overlay": "ibgp",
+    "vni": 10010,
+    "nodes": {
+        "spine1": {"role": "spine", "asn": 65000, "router_id": "10.255.0.1"},
+        "spine2": {"role": "spine", "asn": 65000, "router_id": "10.255.0.2"},
+        "leaf1": {"role": "leaf", "asn": 65101, "router_id": "10.255.0.11", "vtep": "10.254.0.11", "rd": "10.255.0.11:10010"},
+        "leaf2": {"role": "leaf", "asn": 65102, "router_id": "10.255.0.12", "vtep": "10.254.0.12", "rd": "10.255.0.12:10010"},
+        "hosta": {"role": "host", "ip": "192.168.10.11", "mac": "02:00:00:00:10:11"},
+        "hostb": {"role": "host", "ip": "192.168.10.12", "mac": "02:00:00:00:10:12"},
+    },
+    "evpn": {
+        "asn": 65530,
+        "rt": "65530:10010",
+        "local_preference": 175,
+        "vlan": 10,
+        "vni": 10010,
+        "bridge": "br0",
+        "vxlan": "vx0",
+    },
+    "links": [
+        {"a": "spine1", "a_if": "eth1", "a_ip": "10.0.0.0", "b": "leaf1", "b_if": "eth1", "b_ip": "10.0.0.1", "mtu": 1600},
+        {"a": "spine2", "a_if": "eth1", "a_ip": "10.0.0.2", "b": "leaf1", "b_if": "eth2", "b_ip": "10.0.0.3", "mtu": 1600},
+        {"a": "spine1", "a_if": "eth2", "a_ip": "10.0.0.4", "b": "leaf2", "b_if": "eth1", "b_ip": "10.0.0.5", "mtu": 1600},
+        {"a": "spine2", "a_if": "eth2", "a_ip": "10.0.0.6", "b": "leaf2", "b_if": "eth2", "b_ip": "10.0.0.7", "mtu": 1600},
+        {"a": "leaf1", "a_if": "eth3", "b": "hosta", "b_if": "eth1", "mtu": 1500},
+        {"a": "leaf2", "a_if": "eth3", "b": "hostb", "b_if": "eth1", "mtu": 1500},
+    ],
+}
+LEAF = {"leaf1": ("10.255.0.11", "10.254.0.11", "hosta"), "leaf2": ("10.255.0.12", "10.254.0.12", "hostb")}
+REMOTE = {"leaf1": "leaf2", "leaf2": "leaf1"}
+HOST = {"hosta": ("192.168.10.11", "02:00:00:00:10:11", "leaf1"), "hostb": ("192.168.10.12", "02:00:00:00:10:12", "leaf2")}
+PING_ARGS = ("ping", "-n", "-c", "3", "-i", "0.2", "-w", "3", "-I")
+
+
+def mac(text):
+    return bytes.fromhex(text.replace(":", ""))
+
+
+def ip(text):
+    return ipaddress.IPv4Address(text).packed
+
+
+def ether(dst, src, ethertype, payload):
+    return mac(dst) + mac(src) + ethertype.to_bytes(2, "big") + payload
+
+
+def ipv4(src, dst, proto, payload, fragment=0):
+    return struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(payload), 1, fragment, 64, proto, 0, ip(src), ip(dst)) + payload
+
+
+def vxlan(outer_src, outer_dst, vni, inner, dport=4789):
+    payload = bytes([0x08, 0, 0, 0]) + vni.to_bytes(3, "big") + b"\0" + inner
+    udp = struct.pack("!HHHH", 49152, dport, 8 + len(payload), 0) + payload
+    return ether("aa:c1:ab:00:00:01", "aa:c1:ab:00:00:02", 0x0800, ipv4(outer_src, outer_dst, 17, udp))
+
+
+def echo(src, dst, icmp_type):
+    (src_ip, src_mac, src_leaf), (dst_ip, dst_mac, dst_leaf) = HOST[src], HOST[dst]
+    icmp = bytes([icmp_type, 0, 0, 0, 0, 1, 0, 1]) + bytes(56)
+    inner = ether(dst_mac, src_mac, 0x0800, ipv4(src_ip, dst_ip, 1, icmp))
+    return vxlan(LEAF[src_leaf][1], LEAF[dst_leaf][1], 10010, inner)
+
+
+def arp_request(src, dst):
+    (src_ip, src_mac, src_leaf), (dst_ip, _, dst_leaf) = HOST[src], HOST[dst]
+    arp = struct.pack("!HHBBH6s4s6s4s", 1, 0x0800, 6, 4, 1, mac(src_mac), ip(src_ip), bytes(6), ip(dst_ip))
+    return vxlan(LEAF[src_leaf][1], LEAF[dst_leaf][1], 10010, ether("ff:ff:ff:ff:ff:ff", src_mac, 0x0806, arp))
+
+
+def pcap(packets, order="<", linktype=1):
+    out = struct.pack(order + "IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 256, linktype)
+    for packet in packets:
+        out += struct.pack(order + "IIII", 0, 0, len(packet), len(packet)) + packet
+    return out
+
+
+def flow(src, dst, kind):
+    (src_ip, src_mac, src_leaf), (dst_ip, dst_mac, dst_leaf) = HOST[src], HOST[dst]
+    return {
+        "outer_src": LEAF[src_leaf][1],
+        "outer_dst": LEAF[dst_leaf][1],
+        "dport": 4789,
+        "vni": 10010,
+        "inner_src_mac": src_mac,
+        "inner_dst_mac": dst_mac,
+        "kind": kind,
+        "inner_src": src_ip,
+        "inner_dst": dst_ip,
+    }
+
+
+def test_decodes_icmp_inside_vxlan():
+    assert decode(echo("hosta", "hostb", 8)) == flow("hosta", "hostb", "icmp-echo-request")
+    assert decode(echo("hostb", "hosta", 0)) == flow("hostb", "hosta", "icmp-echo-reply")
+
+
+def test_decodes_flooded_arp_behind_a_vlan_tag():
+    frame = arp_request("hosta", "hostb")
+    tagged = frame[:12] + b"\x81\x00\x00\x0a" + frame[12:]
+
+    assert decode(tagged) == {
+        **flow("hosta", "hostb", "arp-request"),
+        "inner_dst_mac": "ff:ff:ff:ff:ff:ff",
+    }
+
+
+def test_ignores_frames_that_are_not_whole_vxlan_packets():
+    dns = ether("aa:c1:ab:00:00:01", "aa:c1:ab:00:00:02", 0x0800, ipv4("10.0.0.1", "10.0.0.0", 17, bytes(16)))
+    fragment = echo("hosta", "hostb", 8)
+    fragment = fragment[:20] + (185).to_bytes(2, "big") + fragment[22:]
+
+    assert decode(echo("hosta", "hostb", 8)[:40]) is None
+    assert decode(vxlan("10.254.0.11", "10.254.0.12", 10010, bytes(20), dport=4790)) is None
+    assert decode(dns) is None
+    assert decode(fragment) is None
+
+
+def test_reads_pcap_in_either_byte_order():
+    packets = [echo("hosta", "hostb", 8), arp_request("hostb", "hosta")]
+
+    assert frames(pcap(packets, "<")) == packets
+    assert frames(pcap(packets, ">")) == packets
+
+
+@pytest.mark.parametrize(
+    ("data", "message"),
+    [
+        (b"", "shorter than its 24-byte header"),
+        (b"\x0a\x0d\x0d\x0a" + bytes(28), "not a pcap file"),
+        (pcap([], linktype=276), "not Ethernet"),
+    ],
+)
+def test_rejects_unreadable_pcap(data, message):
+    with pytest.raises(ValueError, match=message):
+        frames(data)
+
+
+@pytest.fixture
+def fake_docker(tmp_path, monkeypatch):
+    """A `docker` on PATH that records argv, prints a tcpdump banner and replays a pcap."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    script = bin_dir / "docker"
+    script.write_text(
+        "#!/bin/sh\n"
+        'printf "%s\\n" "$@" > "$FAKE_ARGS"\n'
+        'printf "%s\\n" "$FAKE_BANNER" >&2\n'
+        'cat "$FAKE_PCAP"\n'
+        'printf "1 packet captured\\n" >&2\n'
+    )
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{bin_dir}:" + __import__("os").environ["PATH"])
+    monkeypatch.setenv("FAKE_ARGS", str(tmp_path / "args"))
+    monkeypatch.setenv("FAKE_PCAP", str(tmp_path / "in.pcap"))
+    return tmp_path
+
+
+def test_capture_runs_a_bounded_tcpdump_and_returns_its_pcap(fake_docker, monkeypatch):
+    data = pcap([echo("hosta", "hostb", 8)])
+    (fake_docker / "in.pcap").write_bytes(data)
+    monkeypatch.setenv("FAKE_BANNER", "tcpdump: listening on eth2, link-type EN10MB (Ethernet), snapshot length 256 bytes")
+
+    capture = Capture("clab-efl-p0-t0-leaf1", "eth2", 4)
+    out, log = capture.finish()
+
+    assert capture.listening
+    assert out == data
+    assert log.endswith("1 packet captured\n")
+    assert (fake_docker / "args").read_text().split("\n")[:-1] == [
+        "exec", "clab-efl-p0-t0-leaf1", "timeout", "-s", "INT", "4",
+        "tcpdump", "-i", "eth2", "-nn", "-U", "-s", "256", "-w", "-", "udp", "port", "4789",
+    ]
+
+
+def test_capture_reports_a_tcpdump_that_never_listened(fake_docker, monkeypatch):
+    (fake_docker / "in.pcap").write_bytes(b"")
+    monkeypatch.setenv("FAKE_BANNER", "tcpdump: eth9: No such device exists")
+
+    capture = Capture("clab-efl-p0-t0-leaf1", "eth9", 4)
+
+    assert not capture.listening
+    assert capture.finish()[0] == b""
+
+
+def evpn_route(prefix, origin, loc_prf=175, spines=("10.255.0.1", "10.255.0.2"), **fields):
+    router_id, vtep, _ = LEAF[origin]
+    paths = [
+        [
+            {
+                "aspath": {"string": "Local", "segments": [], "length": 0},
+                "locPrf": loc_prf,
+                "valid": True,
+                "multipath": True,
+                **({"bestpath": {"overall": True}} if index == 0 else {}),
+                "extendedCommunity": {"string": "RT:65530:10010 ET:8"},
+                "originatorId": router_id,
+                "clusterList": {"list": [spine]},
+                "nexthops": [{"ip": vtep, "afi": "ipv4", "used": True}],
+                "peer": {"peerId": spine, "routerId": spine, "type": "external"},
+            }
+        ]
+        for index, spine in enumerate(spines)
+    ]
+    rd = f"{router_id}:10010"
+    return {rd: {"rd": rd, prefix: {"prefix": prefix, "rd": rd, **fields, "paths": paths}, "numRoutes": 1}}
+
+
+def healthy_overlay():
+    responses = {}
+    for node, peers in {
+        "spine1": ("10.255.0.11", "10.255.0.12"),
+        "spine2": ("10.255.0.11", "10.255.0.12"),
+        "leaf1": ("10.255.0.1", "10.255.0.2"),
+        "leaf2": ("10.255.0.1", "10.255.0.2"),
+    }.items():
+        responses[node, ("vtysh", "-c", "show bgp l2vpn evpn summary json")] = {
+            "peers": {peer: {"remoteAs": 65530, "localAs": 65530, "state": "Established"} for peer in peers}
+        }
+    for leaf, remote in REMOTE.items():
+        _, remote_vtep, remote_host = LEAF[remote]
+        local_host = LEAF[leaf][2]
+        remote_mac, local_mac = HOST[remote_host][1], HOST[local_host][1]
+        type3 = f"[3]:[0]:[32]:[{remote_vtep}]"
+        type2 = f"[2]:[0]:[48]:[{remote_mac}]"
+        responses[leaf, ("vtysh", "-c", "show bgp l2vpn evpn route detail type 3 json")] = {
+            **evpn_route(type3, remote, routeType=3, ip=remote_vtep),
+            "numPrefix": 2,
+            "numPaths": 3,
+        }
+        responses[leaf, ("vtysh", "-c", "show bgp l2vpn evpn route detail type 2 json")] = {
+            **evpn_route(type2, remote, routeType=2, mac=remote_mac),
+            "numPrefix": 2,
+            "numPaths": 3,
+        }
+        responses[leaf, ("vtysh", "-c", "show evpn vni 10010 json")] = {
+            "vni": 10010,
+            "vxlanInterface": "vx0",
+            "numRemoteVteps": 1,
+            "remoteVteps": [{"ip": remote_vtep, "flood": "HER"}],
+        }
+        responses[leaf, ("vtysh", "-c", "show evpn mac vni 10010 json")] = {
+            "numMacs": 2,
+            "macs": {
+                remote_mac: {"type": "remote", "remoteVtep": remote_vtep, "localSequence": 0},
+                local_mac: {"type": "local", "intf": "eth3", "vlan": 10},
+            },
+        }
+        responses[leaf, ("bridge", "-j", "fdb", "show")] = [
+            {"mac": "33:33:00:00:00:01", "ifname": "br0", "flags": ["self"], "state": "permanent"},
+            {"mac": remote_mac, "ifname": "vx0", "vlan": 10, "flags": ["extern_learn"], "master": "br0", "state": ""},
+            {"mac": remote_mac, "ifname": "vx0", "dst": remote_vtep, "src_vni": 10010, "flags": ["self", "extern_learn"]},
+            {"mac": "00:00:00:00:00:00", "ifname": "vx0", "dst": remote_vtep, "src_vni": 10010, "flags": ["self"]},
+            {"mac": local_mac, "ifname": "eth3", "vlan": 10, "flags": [], "master": "br0", "state": ""},
+        ]
+    for src, dst in (("hosta", "hostb"), ("hostb", "hosta")):
+        source, target = HOST[src][0], HOST[dst][0]
+        responses[src, (*PING_ARGS, source, target)] = (
+            f"PING {target} ({target}) from {source} : 56(84) bytes of data.\n\n"
+            f"--- {target} ping statistics ---\n4 packets transmitted, 3 received, 25% packet loss, time 610ms\n"
+        )
+    return responses
+
+
+HEALTHY_TRAFFIC = {
+    "eth1": [arp_request("hosta", "hostb"), echo("hosta", "hostb", 8), echo("hosta", "hostb", 0)],
+    "eth2": [echo("hostb", "hosta", 0), echo("hostb", "hosta", 8)],
+}
+
+
+class FakeRun:
+    def __init__(self, path, responses, manifest=PHASE0):
+        self.path, self.responses, self.manifest = path, responses, manifest
+
+    def container(self, node):
+        return f"clab-{self.manifest['name']}-{node}"
+
+    def exec(self, node, *argv, timeout=10):
+        if (node, argv) not in self.responses:
+            raise RuntimeError(f"{node}: unexpected command {argv}")
+        reply = self.responses[node, argv]
+        return reply if isinstance(reply, str) else json.dumps(reply)
+
+
+@pytest.fixture
+def wire(monkeypatch):
+    """Per-interface frames that a fake Capture replays, plus interfaces whose tcpdump never listens."""
+    traffic = copy.deepcopy(HEALTHY_TRAFFIC)
+    deaf = set()
+
+    class FakeCapture:
+        def __init__(self, container, iface, seconds):
+            assert container == "clab-efl-p0-t0-leaf1" and seconds == verify_overlay.CAPTURE_SECONDS
+            self.iface, self.listening = iface, iface not in deaf
+
+        def finish(self):
+            if not self.listening:
+                return b"", f"tcpdump: {self.iface}: No such device exists\n"
+            return pcap(traffic.get(self.iface, [])), f"tcpdump: listening on {self.iface}\n"
+
+    monkeypatch.setattr(verify_overlay, "Capture", FakeCapture)
+    return traffic, deaf
+
+
+def overlay_checks(tmp_path, responses):
+    return verify_overlay.checks(Session(FakeRun(tmp_path, responses), 0))
+
+
+def failed(checks):
+    return sorted((check["id"], check["node"]) for check in checks if not check["passed"])
+
+
+def test_healthy_overlay_passes_in_route_then_traffic_order(tmp_path, wire):
+    checks = overlay_checks(tmp_path, healthy_overlay())
+
+    assert failed(checks) == []
+    assert [(check["id"], check["node"]) for check in checks] == [
+        ("overlay.evpn-sessions", "leaf1"),
+        ("overlay.evpn-sessions", "leaf2"),
+        ("overlay.evpn-sessions", "spine1"),
+        ("overlay.evpn-sessions", "spine2"),
+        ("overlay.type3-paths", "leaf1"),
+        ("overlay.type3-paths", "leaf2"),
+        ("overlay.flood-list", "leaf1"),
+        ("overlay.flood-list", "leaf2"),
+        ("overlay.vxlan-capture", "leaf1"),
+        ("overlay.host-ping", "hosta"),
+        ("overlay.host-ping", "hostb"),
+        ("overlay.type2-paths", "leaf1"),
+        ("overlay.remote-mac", "leaf1"),
+        ("overlay.type2-paths", "leaf2"),
+        ("overlay.remote-mac", "leaf2"),
+    ]
+
+
+def test_reflected_paths_carry_origin_rt_rd_and_reflector_evidence(tmp_path, wire):
+    check = {(c["id"], c["node"]): c for c in overlay_checks(tmp_path, healthy_overlay())}["overlay.type3-paths", "leaf2"]
+
+    assert check["expected"]["rd"] == "10.255.0.11:10010"
+    assert check["expected"]["prefix"] == "[3]:[0]:[32]:[10.254.0.11]"
+    assert [
+        (path["peer"], path["nexthop"], path["rts"], path["originator"], path["clusters"], path["locPrf"])
+        for path in check["observed"]["paths"]
+    ] == [
+        ("10.255.0.1", "10.254.0.11", ["65530:10010"], "10.255.0.11", ["10.255.0.1"], 175),
+        ("10.255.0.2", "10.254.0.11", ["65530:10010"], "10.255.0.11", ["10.255.0.2"], 175),
+    ]
+
+
+def test_reflection_needs_both_spines_local_preference_and_the_origin_rd(tmp_path, wire):
+    responses = healthy_overlay()
+    type3 = f"[3]:[0]:[32]:[10.254.0.11]"
+    responses["leaf2", ("vtysh", "-c", "show bgp l2vpn evpn route detail type 3 json")] = evpn_route(
+        type3, "leaf1", spines=("10.255.0.1",)
+    )
+    type2 = "[2]:[0]:[48]:[02:00:00:00:10:12]"
+    responses["leaf1", ("vtysh", "-c", "show bgp l2vpn evpn route detail type 2 json")] = evpn_route(
+        type2, "leaf2", loc_prf=100
+    )
+    auto_rd = evpn_route(type2.replace("10:12", "10:11"), "leaf1")
+    responses["leaf2", ("vtysh", "-c", "show bgp l2vpn evpn route detail type 2 json")] = {
+        "10.255.0.11:2": auto_rd["10.255.0.11:10010"]
+    }
+
+    checks = {(c["id"], c["node"]): c for c in overlay_checks(tmp_path, responses)}
+
+    assert failed(checks.values()) == [
+        ("overlay.type2-paths", "leaf1"),
+        ("overlay.type2-paths", "leaf2"),
+        ("overlay.type3-paths", "leaf2"),
+    ]
+    assert [path["peer"] for path in checks["overlay.type3-paths", "leaf2"]["observed"]["paths"]] == ["10.255.0.1"]
+    assert {path["locPrf"] for path in checks["overlay.type2-paths", "leaf1"]["observed"]["paths"]} == {100}
+    assert checks["overlay.type2-paths", "leaf2"]["observed"] == {"rds": ["10.255.0.11:2"], "prefixes": [], "paths": []}
+
+
+def fdb_entry(responses, leaf, mac, with_dst):
+    return next(
+        entry
+        for entry in responses[leaf, ("bridge", "-j", "fdb", "show")]
+        if entry["mac"] == mac and ("dst" in entry) == with_dst
+    )
+
+
+def test_flood_and_remote_mac_entries_match_the_rendered_svd_exactly(tmp_path, wire):
+    checks = {(c["id"], c["node"]): c for c in overlay_checks(tmp_path, healthy_overlay())}
+
+    assert checks["overlay.flood-list", "leaf1"]["observed"]["fdb"] == [
+        {"ifname": "vx0", "dst": "10.254.0.12", "src_vni": 10010, "vlan": None, "master": None, "extern_learn": False}
+    ]
+    assert checks["overlay.remote-mac", "leaf2"]["observed"]["fdb"] == [
+        {"ifname": "vx0", "dst": "10.254.0.11", "src_vni": 10010, "vlan": None, "master": None, "extern_learn": True},
+        {"ifname": "vx0", "dst": None, "src_vni": None, "vlan": 10, "master": "br0", "extern_learn": True},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("leaf", "mac", "with_dst", "change", "check_id"),
+    [
+        ("leaf1", "00:00:00:00:00:00", True, lambda e: e.pop("src_vni"), "overlay.flood-list"),
+        ("leaf1", "00:00:00:00:00:00", True, lambda e: e.update(ifname="vxlan10010"), "overlay.flood-list"),
+        ("leaf2", "02:00:00:00:10:11", True, lambda e: e.update(flags=["self"]), "overlay.remote-mac"),
+        ("leaf2", "02:00:00:00:10:11", True, lambda e: e.pop("src_vni"), "overlay.remote-mac"),
+        ("leaf2", "02:00:00:00:10:11", False, lambda e: e.update(master="br1"), "overlay.remote-mac"),
+    ],
+    ids=["flood-no-src-vni", "flood-wrong-device", "mac-not-extern-learn", "mac-no-src-vni", "mac-wrong-bridge"],
+)
+def test_fdb_evidence_without_fallbacks(tmp_path, wire, leaf, mac, with_dst, change, check_id):
+    responses = healthy_overlay()
+    change(fdb_entry(responses, leaf, mac, with_dst))
+
+    assert failed(overlay_checks(tmp_path, responses)) == [(check_id, leaf)]
+
+
+def test_zebra_must_agree_with_the_kernel(tmp_path, wire):
+    responses = healthy_overlay()
+    responses["leaf1", ("vtysh", "-c", "show evpn vni 10010 json")]["remoteVteps"] = []
+    responses["leaf2", ("vtysh", "-c", "show evpn mac vni 10010 json")]["macs"]["02:00:00:00:10:11"] = {
+        "type": "local",
+        "intf": "vx0",
+    }
+
+    checks = {(c["id"], c["node"]): c for c in overlay_checks(tmp_path, responses)}
+
+    assert failed(checks.values()) == [("overlay.flood-list", "leaf1"), ("overlay.remote-mac", "leaf2")]
+    assert checks["overlay.remote-mac", "leaf2"]["observed"]["zebra"] == {"type": "local", "remoteVtep": None}
+
+
+def test_capture_decodes_both_uplinks_and_keeps_the_pcaps(tmp_path, wire):
+    check = {(c["id"], c["node"]): c for c in overlay_checks(tmp_path, healthy_overlay())}["overlay.vxlan-capture", "leaf1"]
+
+    assert check["passed"]
+    assert check["observed"]["listening"] == {"eth1": True, "eth2": True}
+    assert check["observed"]["vxlan_packets"] == {"eth1": 3, "eth2": 2}
+    assert flow("hosta", "hostb", "icmp-echo-request") in check["observed"]["flows"]
+    assert [ping["received"] for ping in check["observed"]["pings"]] == [3, 3]
+    pcaps = {path.rsplit("/", 1)[1]: path for path in check["evidence"].split() if path.endswith(".pcap")}
+    assert sorted(pcaps) == ["vxlan-eth1.pcap", "vxlan-eth2.pcap"]
+    assert frames((tmp_path / pcaps["vxlan-eth1.pcap"]).read_bytes()) == HEALTHY_TRAFFIC["eth1"]
+
+
+@pytest.mark.parametrize("fault", ["no-replies", "deaf-uplink", "wrong-vni"])
+def test_capture_fails_without_both_directions_on_listening_uplinks(tmp_path, wire, fault):
+    traffic, deaf = wire
+    if fault == "no-replies":
+        traffic["eth2"] = []
+    elif fault == "deaf-uplink":
+        deaf.add("eth2")
+    else:
+        traffic["eth1"] = [frame[:46] + (10011).to_bytes(3, "big") + frame[49:] for frame in traffic["eth1"]]
+
+    checks = overlay_checks(tmp_path, healthy_overlay())
+
+    assert failed(checks) == [("overlay.vxlan-capture", "leaf1")]
+
+
+def test_verify_runs_overlay_checks_for_phase0(tmp_path, wire):
+    checks = verify(FakeRun(tmp_path, healthy_overlay()), timeout=0)
+    ids = {check["id"] for check in checks}
+
+    assert {"underlay.bgp-sessions", "overlay.type3-paths", "overlay.vxlan-capture"} <= ids
+    assert "underlay.no-overlay" not in ids
+
+
+@pytest.mark.parametrize("overlay", ["ebgp", "mpls"])
+def test_only_the_rendered_ibgp_overlay_is_verified(tmp_path, wire, overlay):
+    with pytest.raises(ValueError, match=f"overlay model '{overlay}' is not verified"):
+        verify_overlay.checks(Session(FakeRun(tmp_path, {}, {**PHASE0, "overlay": overlay}), 0))

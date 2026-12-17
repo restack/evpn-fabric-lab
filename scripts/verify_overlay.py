@@ -1,0 +1,227 @@
+"""Phase 0 overlay checks: EVPN sessions, reflected Type 3 and Type 2 routes, flood and MAC state, VXLAN on the wire."""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING, Any
+
+from scripts.verify_capture import VXLAN_PORT, Capture, decode, frames
+from scripts.verify_underlay import fabric_links, node_links, nodes, ping
+
+if TYPE_CHECKING:
+    from scripts.verify import Session
+
+ZERO_MAC = "00:00:00:00:00:00"
+CAPTURE_SECONDS = 4
+FDB_FIELDS = ("ifname", "dst", "src_vni", "vlan", "master")
+
+
+def checks(session: Session) -> list[dict]:
+    """iBGP route-reflected EVPN with one VNI, as rendered in the manifest's evpn section."""
+    manifest = session.manifest
+    if manifest["overlay"] != "ibgp":
+        raise ValueError(f"overlay model {manifest['overlay']!r} is not verified; only 'ibgp' is rendered")
+    leaves, hosts = nodes(manifest, "leaf"), nodes(manifest, "host")
+    leaf_of = {host: node_links(manifest, host)[0][1] for host in hosts}
+    pairs = [(leaf, remote) for leaf in leaves for remote in leaves if remote != leaf]
+    results = [_sessions(session, node) for node in nodes(manifest, "spine", "leaf")]
+    for leaf, remote in pairs:
+        prefix = f"[3]:[0]:[32]:[{manifest['nodes'][remote]['vtep']}]"
+        results.append(_reflected(session, "overlay.type3-paths", leaf, remote, 3, prefix))
+    results += [_flood(session, leaf) for leaf in leaves]
+    results.append(_capture(session, hosts, leaf_of))
+    for src in hosts:
+        for dst in hosts:
+            if dst != src:
+                results.append(_host_ping(session, src, dst))
+    for leaf, remote in pairs:
+        for host in (host for host in hosts if leaf_of[host] == remote):
+            prefix = f"[2]:[0]:[48]:[{manifest['nodes'][host]['mac']}]"
+            results.append(_reflected(session, "overlay.type2-paths", leaf, remote, 2, prefix))
+            results.append(_remote_mac(session, leaf, remote, host))
+    return results
+
+
+def _sessions(session: Session, node: str) -> dict:
+    """Leaves peer with every spine loopback and spines with every leaf loopback, all in the shared EVPN AS."""
+    manifest = session.manifest
+    asn = manifest["evpn"]["asn"]
+    role = "leaf" if manifest["nodes"][node]["role"] == "spine" else "spine"
+    peers = sorted(manifest["nodes"][peer]["router_id"] for peer in nodes(manifest, role))
+    expected = {ip: {"remoteAs": asn, "localAs": asn, "state": "Established"} for ip in peers}
+
+    def probe() -> tuple[bool, Any]:
+        found = session.vtysh(node, "show bgp l2vpn evpn summary json")["peers"]
+        observed = {
+            ip: {"remoteAs": peer.get("remoteAs"), "localAs": peer.get("localAs"), "state": peer.get("state")}
+            for ip, peer in found.items()
+        }
+        return observed == expected, observed
+
+    return session.check("overlay.evpn-sessions", node, expected, probe)
+
+
+def _path(path: dict) -> dict:
+    communities = path.get("extendedCommunity", {}).get("string", "").split()
+    return {
+        "peer": path["peer"]["peerId"],
+        "nexthop": path["nexthops"][0]["ip"],
+        "rts": sorted(c.removeprefix("RT:") for c in communities if c.startswith("RT:")),
+        "originator": path.get("originatorId"),
+        "clusters": path.get("clusterList", {}).get("list"),
+        "locPrf": path.get("locPrf"),
+        "valid": path.get("valid"),
+    }
+
+
+def _reflected(session: Session, check_id: str, leaf: str, remote: str, route_type: int, prefix: str) -> dict:
+    """The remote leaf's route under its own RD on leaf, received once through each spine reflector."""
+    manifest = session.manifest
+    evpn, origin = manifest["evpn"], manifest["nodes"][remote]
+    reflectors = sorted(manifest["nodes"][spine]["router_id"] for spine in nodes(manifest, "spine"))
+    paths = [
+        {
+            "peer": rr,
+            "nexthop": origin["vtep"],
+            "rts": [evpn["rt"]],
+            "originator": origin["router_id"],
+            "clusters": [rr],
+            "locPrf": evpn["local_preference"],
+            "valid": True,
+        }
+        for rr in reflectors
+    ]
+
+    def probe() -> tuple[bool, Any]:
+        table = session.vtysh(leaf, f"show bgp l2vpn evpn route detail type {route_type} json")
+        routes = table.get(origin["rd"], {})
+        found = sorted(
+            (
+                _path(path)
+                for group in routes.get(prefix, {}).get("paths", [])
+                for path in (group if isinstance(group, list) else [group])
+            ),
+            key=lambda path: path["peer"],
+        )
+        observed = {
+            "rds": sorted(key for key, value in table.items() if isinstance(value, dict)),
+            "prefixes": sorted(key for key in routes if key.startswith("[")),
+            "paths": found,
+        }
+        return found == paths, observed
+
+    return session.check(check_id, leaf, {"rd": origin["rd"], "prefix": prefix, "paths": paths}, probe)
+
+
+def _fdb(entries: list[dict], mac: str) -> list[dict]:
+    """Kernel FDB entries for mac, reduced to the fields that place it on the tunnel."""
+    found = [
+        {**{field: entry.get(field) for field in FDB_FIELDS}, "extern_learn": "extern_learn" in entry["flags"]}
+        for entry in entries
+        if entry["mac"] == mac
+    ]
+    return sorted(found, key=lambda entry: json.dumps(entry, sort_keys=True))
+
+
+def _flood(session: Session, leaf: str) -> dict:
+    """Head-end replication toward every remote VTEP, in Zebra and on the rendered VXLAN device."""
+    manifest = session.manifest
+    evpn = manifest["evpn"]
+    vteps = sorted(manifest["nodes"][other]["vtep"] for other in nodes(manifest, "leaf") if other != leaf)
+    entries = [
+        {"mac": ZERO_MAC, "ifname": evpn["vxlan"], "dst": vtep, "src_vni": evpn["vni"], "flags": ["self"]}
+        for vtep in vteps
+    ]
+    expected = {"zebra": [{"ip": vtep, "flood": "HER"} for vtep in vteps], "fdb": _fdb(entries, ZERO_MAC)}
+
+    def probe() -> tuple[bool, Any]:
+        remote_vteps = session.vtysh(leaf, f"show evpn vni {evpn['vni']} json")["remoteVteps"]
+        observed = {
+            "zebra": sorted(({"ip": v.get("ip"), "flood": v.get("flood")} for v in remote_vteps), key=json.dumps),
+            "fdb": _fdb(session.ip_json(leaf, "bridge", "fdb", "show"), ZERO_MAC),
+        }
+        return observed == expected, observed
+
+    return session.check("overlay.flood-list", leaf, expected, probe)
+
+
+def _remote_mac(session: Session, leaf: str, remote: str, host: str) -> dict:
+    """The remote host's MAC is learned from EVPN: bridge entry on the tunnel port and a tunnel entry to the VTEP."""
+    manifest = session.manifest
+    evpn = manifest["evpn"]
+    mac, vtep = manifest["nodes"][host]["mac"], manifest["nodes"][remote]["vtep"]
+    tunnel = {"mac": mac, "ifname": evpn["vxlan"]}
+    entries = [
+        {**tunnel, "vlan": evpn["vlan"], "master": evpn["bridge"], "flags": ["extern_learn"]},
+        {**tunnel, "dst": vtep, "src_vni": evpn["vni"], "flags": ["self", "extern_learn"]},
+    ]
+    expected = {"zebra": {"type": "remote", "remoteVtep": vtep}, "fdb": _fdb(entries, mac)}
+
+    def probe() -> tuple[bool, Any]:
+        entry = session.vtysh(leaf, f"show evpn mac vni {evpn['vni']} json")["macs"].get(mac, {})
+        observed = {
+            "zebra": {"type": entry.get("type"), "remoteVtep": entry.get("remoteVtep")},
+            "fdb": _fdb(session.ip_json(leaf, "bridge", "fdb", "show"), mac),
+        }
+        return observed == expected, observed
+
+    return session.check("overlay.remote-mac", leaf, {"mac": mac, **expected}, probe)
+
+
+def _host_ping(session: Session, src: str, dst: str) -> dict:
+    hosts = session.manifest["nodes"]
+    source, target = hosts[src]["ip"], hosts[dst]["ip"]
+    expected = {"src": source, "dst": target, "received": 3}
+    return session.check("overlay.host-ping", src, expected, lambda: ping(session, src, source, target))
+
+
+def _capture(session: Session, hosts: list[str], leaf_of: dict[str, str]) -> dict:
+    """Capture UDP/4789 on both uplinks of the first host's leaf while the hosts ping each other."""
+    manifest = session.manifest
+    first, second = hosts
+    leaf = leaf_of[first]
+    uplinks = [ifname for ifname, _, _ in fabric_links(manifest, leaf)]
+    directions = ((first, second), (second, first))
+
+    def flow(src: str, dst: str, kind: str) -> dict:
+        return {
+            "outer_src": manifest["nodes"][leaf_of[src]]["vtep"],
+            "outer_dst": manifest["nodes"][leaf_of[dst]]["vtep"],
+            "dport": VXLAN_PORT,
+            "vni": manifest["evpn"]["vni"],
+            "inner_src_mac": manifest["nodes"][src]["mac"],
+            "inner_dst_mac": manifest["nodes"][dst]["mac"],
+            "kind": kind,
+            "inner_src": manifest["nodes"][src]["ip"],
+            "inner_dst": manifest["nodes"][dst]["ip"],
+        }
+
+    flows = [flow(src, dst, "icmp-echo-request") for src, dst in directions]
+    flows += [flow(dst, src, "icmp-echo-reply") for src, dst in directions]
+
+    def probe() -> tuple[bool, Any]:
+        captures = [Capture(session.run.container(leaf), ifname, CAPTURE_SECONDS) for ifname in uplinks]
+        pings = [_traffic(session, src, dst) for src, dst in directions]
+        finished = [(capture, *capture.finish()) for capture in captures]
+        listening, packets, seen = {}, {}, []
+        for capture, pcap, log in finished:
+            session.save(leaf, f"vxlan-{capture.iface}.pcap", pcap)
+            session.save(leaf, f"vxlan-{capture.iface}.log", log)
+            listening[capture.iface] = capture.listening
+            decoded = [d for d in map(decode, frames(pcap)) if d] if capture.listening else []
+            packets[capture.iface] = len(decoded)
+            seen += decoded
+        unique = [json.loads(text) for text in sorted({json.dumps(d, sort_keys=True) for d in seen})]
+        session.save(leaf, "vxlan-decoded.json", json.dumps(unique, indent=2) + "\n")
+        observed = {"listening": listening, "vxlan_packets": packets, "flows": unique, "pings": pings}
+        return all(listening.values()) and all(f in unique for f in flows), observed
+
+    return session.check("overlay.vxlan-capture", leaf, {"uplinks": uplinks, "flows": flows}, probe)
+
+
+def _traffic(session: Session, src: str, dst: str) -> dict:
+    hosts = session.manifest["nodes"]
+    try:
+        return ping(session, src, hosts[src]["ip"], hosts[dst]["ip"])[1]
+    except (RuntimeError, ValueError) as exc:
+        return {"src": hosts[src]["ip"], "dst": hosts[dst]["ip"], "error": str(exc)}
