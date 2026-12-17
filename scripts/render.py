@@ -42,6 +42,9 @@ class Lab:
 
 
 LABS = {"00-compatibility": Lab("efl-p0", "ibgp"), "01-l3-clos": Lab("efl-l1", "none")}
+# Both labs deploy these nodes, and the fault and verify code relies on their names and host attachments.
+SHAPE = {"spine1": "spine", "spine2": "spine", "leaf1": "leaf", "leaf2": "leaf", "hosta": "host", "hostb": "host"}
+ACCESS = [("leaf1", "hosta"), ("leaf2", "hostb")]
 BRIDGE, VXLAN = "br0", "vx0"
 
 
@@ -218,13 +221,14 @@ def parse_inventory(data: Any) -> Fabric:
     access_mtu = _int(mtu["access"], "mtu.access", 1280, 9000)
     fabric_mtu = _int(mtu["fabric"], "mtu.fabric", access_mtu + 50, 9216)
     nodes = {name: _node(name, spec) for name, spec in _mapping(top["nodes"], "nodes").items()}
+    roles = {name: node.role for name, node in nodes.items()}
+    if roles != SHAPE:
+        raise ValueError(f"nodes: expected the six lab nodes {SHAPE}, got {roles}")
     links = _links(top["links"], nodes, fabric_mtu, access_mtu)
 
     spines = [node for node in nodes.values() if node.role == "spine"]
     leaves = [node for node in nodes.values() if node.role == "leaf"]
     hosts = [node for node in nodes.values() if node.role == "host"]
-    if not spines or not leaves:
-        raise ValueError("nodes: expected at least one spine and one leaf")
     if len({spine.asn for spine in spines}) != 1:
         raise ValueError("nodes: spines must share one ASN so leaves can use both as equal-cost paths")
     leaf_asns = [leaf.asn for leaf in leaves]
@@ -235,15 +239,15 @@ def parse_inventory(data: Any) -> Fabric:
     mesh = Counter((link.a, link.b) for link in links if link.subnet)
     if mesh != Counter((spine.name, leaf.name) for spine in spines for leaf in leaves):
         raise ValueError("links: fabric links must connect every spine to every leaf exactly once")
-    attached = Counter(link.b for link in links if link.subnet is None)
+    access = sorted((link.a, link.b) for link in links if link.subnet is None)
+    if access != ACCESS:
+        raise ValueError(f"links: expected access links {ACCESS}, got {access}")
     for host in hosts:
         where = f"nodes.{host.name}"
-        if attached[host.name] != 1:
-            raise ValueError(f"{where}: expected exactly one access link, found {attached[host.name]}")
         if host.ip not in subnet or host.ip in (subnet.network_address, subnet.broadcast_address):
             raise ValueError(f"{where}.ip: {host.ip} is outside the usable range of {subnet}")
-        if int(host.mac[:2], 16) & 1:
-            raise ValueError(f"{where}.mac: {host.mac} is not a unicast MAC")
+        if int(host.mac[:2], 16) & 1 or host.mac == "00:00:00:00:00:00":
+            raise ValueError(f"{where}.mac: {host.mac} must be a unicast MAC other than the all-zero flood entry")
     for label, values in (("host IP", [host.ip for host in hosts]), ("host MAC", [host.mac for host in hosts])):
         duplicates = [value for value, count in Counter(values).items() if count > 1]
         if duplicates:

@@ -215,6 +215,23 @@ def swap_link_ends(data):
     link["a"], link["b"], link["a_if"], link["b_if"] = link["b"], link["a"], link["b_if"], link["a_if"]
 
 
+def drop_spine2(data):
+    del data["nodes"]["spine2"]
+    data["links"] = [link for link in data["links"] if link["a"] != "spine2"]
+
+
+def add_spine3(data):
+    data["nodes"]["spine3"] = {"role": "spine", "asn": 65000, "router_id": "10.255.0.3"}
+    data["links"] += [
+        {"a": "spine3", "a_if": "eth1", "b": "leaf1", "b_if": "eth4", "subnet": "10.0.0.16/31"},
+        {"a": "spine3", "a_if": "eth2", "b": "leaf2", "b_if": "eth4", "subnet": "10.0.0.18/31"},
+    ]
+
+
+def swap_hosts(data):
+    data["links"][4]["b"], data["links"][5]["b"] = "hostb", "hosta"
+
+
 @pytest.mark.parametrize(
     ("mutate", "message"),
     [
@@ -231,10 +248,15 @@ def swap_link_ends(data):
         (set_field("links.1.b_if", "eth1"), "used twice"),
         (swap_link_ends, "spine-to-leaf"),
         (drop_link(3), "every spine to every leaf"),
+        (drop_spine2, "six lab nodes"),
+        (add_spine3, "six lab nodes"),
+        (lambda data: data["links"][5].update(a="leaf1", a_if="eth4"), "access links"),
+        (swap_hosts, "access links"),
         (set_field("nodes.hosta.ip", "192.168.20.11"), "outside"),
         (set_field("nodes.hostb.ip", "192.168.10.11"), "duplicate host IP"),
         (set_field("nodes.hosta.mac", "02:00:00:00:10:1G"), "mac"),
         (set_field("nodes.hosta.mac", "01:00:5e:00:00:01"), "unicast"),
+        (set_field("nodes.hostb.mac", "00:00:00:00:00:00"), "all-zero"),
         (set_field("segment.vni", 70000), "segment.vni"),
         (set_field("segment.vlan", 4095), "segment.vlan"),
         (set_field("mtu.fabric", 1549), "mtu.fabric"),
@@ -254,6 +276,26 @@ def test_inventory_rejects_invalid_or_unsafe_values(mutate, message):
         parse_inventory(data)
 
 
+def test_render_rejects_an_incompatible_inventory_before_writing(tmp_path, monkeypatch):
+    data = inventory()
+    drop_spine2(data)
+    path = tmp_path / "fabric.yaml"
+    path.write_text(yaml.safe_dump(data))
+    monkeypatch.setattr("scripts.render.INVENTORY", path)
+    with pytest.raises(ValueError, match="six lab nodes"):
+        render(LAB, "t1", tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
 def test_committed_inventory_is_valid():
     fabric = parse_inventory(inventory())
     assert list(fabric.nodes) == ["spine1", "spine2", "leaf1", "leaf2", "hosta", "hostb"]
+
+
+def test_inventory_keeps_other_valid_port_numbers():
+    data = inventory()
+    data["links"][2]["a_if"] = "eth9"
+    data["links"][4]["a_if"] = "eth7"
+    fabric = parse_inventory(data)
+    assert [port.name for port in fabric.ports("spine1")] == ["eth1", "eth9"]
+    assert [port.name for port in fabric.ports("leaf1")] == ["eth1", "eth2", "eth7"]
