@@ -1,12 +1,13 @@
-"""Exercise the public commands on a dedicated Linux host with locally built images."""
-
 import json
 import os
 import secrets
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
+
+from scripts.lab import check_identity, open_run, require_running, write_json
 
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.skipif(
@@ -31,13 +32,66 @@ def resources(name):
     )
 
 
-def check_evidence(path, scenarios):
+def check_origin_withdrawal(path, make):
+    run = open_run(path, "00-compatibility")
+    check_identity(run)
+    require_running(run)
+    leaf = run.manifest["nodes"]["leaf1"]
+    mac = run.manifest["nodes"]["hosta"]["mac"]
+    vlan = str(run.manifest["evpn"]["vlan"])
+    port = next(link["a_if"] for link in run.manifest["links"] if link["b"] == "hosta")
+    type2 = f"[2]:[0]:[48]:[{mac}]"
+    type3 = f"[3]:[0]:[32]:[{leaf['vtep']}]"
+    directory = path / "origin"
+    directory.mkdir()
+
+    def wait_for(stage, learned):
+        deadline = time.monotonic() + 45
+        while True:
+            snapshot, states = {}, {}
+            for node, paths in (("spine1", 1), ("spine2", 1), ("leaf2", 2)):
+                routes = json.loads(run.exec(node, "vtysh", "-c", "show bgp l2vpn evpn route detail json"))
+                summary = json.loads(run.exec(node, "vtysh", "-c", "show bgp l2vpn evpn summary json"))
+                snapshot[node] = {"routes": routes, "summary": summary}
+                rd = routes.get(leaf["rd"], {})
+                peers = summary["peers"]
+                states[node] = (
+                    len(peers) == 2 and all(peer["state"] == "Established" for peer in peers.values())
+                    and rd.get(type3, {}).get("pathCount") == paths
+                    and (rd.get(type2, {}).get("pathCount") == paths if learned else type2 not in rd)
+                )
+            fdb = json.loads(run.exec("leaf2", "bridge", "-j", "fdb", "show"))
+            snapshot["fdb"] = fdb
+            states["fdb"] = isinstance(fdb, list) and sum(row["mac"] == mac for row in fdb) == (2 if learned else 0)
+            if all(states.values()) or time.monotonic() >= deadline:
+                write_json(directory / f"{stage}.json", {**snapshot, "checks": states})
+                assert all(states.values()), (stage, states)
+                return
+            time.sleep(0.5)
+
+    wait_for("01-initial", False)
+    make("verify")
+    wait_for("02-learned", True)
+    try:
+        run.exec("leaf1", "bridge", "link", "set", "dev", port, "learning", "off")
+        run.exec("leaf1", "bridge", "fdb", "del", mac, "dev", port, "master", "vlan", vlan)
+        wait_for("03-withdrawn", False)
+    finally:
+        run.exec("leaf1", "bridge", "link", "set", "dev", port, "learning", "on")
+    make("verify")
+    wait_for("04-relearned", True)
+
+
+def check_evidence(path, scenarios, verify_count):
     events = json.loads((path / "results.json").read_text())["events"]
-    assert events[0]["command"] == "verify"
+    assert [event["command"] for event in events[:verify_count]] == ["verify"] * verify_count
     assert all(event["passed"] and event["checks"] for event in events)
-    assert [(event["scenario"], event["phase"]) for event in events[1:]] == [
+    assert [(event["scenario"], event["phase"]) for event in events[verify_count:]] == [
         (scenario, phase) for scenario in scenarios for phase in ("pre", "inject", "post")
     ]
+    for event in events:
+        for check in event["checks"]:
+            assert check["evidence"] and all((path / item).is_file() for item in check["evidence"].split())
     [snapshot] = (path / "collect").iterdir()
     metadata = json.loads((snapshot / "metadata.json").read_text())
     assert metadata["input_hash"] == metadata["input_hash_now"]
@@ -78,7 +132,11 @@ def test_deploy_faults_and_clean_redeploy(lab, slug, scenarios):
             assert len(nodes) == 6 and not networks
             make("up", reject=True)
             assert resources(name)[0] == nodes
-            make("verify")
+            origin_trial = lab == "00-compatibility" and not faults
+            if origin_trial:
+                check_origin_withdrawal(path, make)
+            else:
+                make("verify")
             for scenario in faults:
                 make("fault", f"SCENARIO={scenario}")
                 assert any((path / "faults" / scenario).glob("*"))
@@ -91,4 +149,4 @@ def test_deploy_faults_and_clean_redeploy(lab, slug, scenarios):
         assert not Path(f"/etc/ssh/ssh_config.d/clab-{name}.conf").exists()
         make("down")
         assert not any(resources(name))
-        check_evidence(path, faults)
+        check_evidence(path, faults, 2 if origin_trial else 1)
