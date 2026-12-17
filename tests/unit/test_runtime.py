@@ -3,7 +3,7 @@ import subprocess
 
 import pytest
 
-from scripts.runtime import Run, check_lab, check_run_id, topology_name
+from scripts.runtime import SCENARIOS, Run, check_lab, check_run_id, read_versions, topology_name
 
 
 def write_manifest(path, **overrides):
@@ -40,7 +40,7 @@ def test_accepts_lowercase_alphanumeric_run_ids(run_id):
     assert check_run_id(run_id) == run_id
 
 
-@pytest.mark.parametrize("run_id", ["", "Demo", "a-b", "a_b", "z" * 13, "../x", "a b", "a;rm", "a\n"])
+@pytest.mark.parametrize("run_id", ["", "Demo", "a-b", "a_b", "z" * 13, "../x", "a b", "a;rm", "a\n", None])
 def test_rejects_unsafe_run_ids(run_id):
     with pytest.raises(ValueError, match="RUN_ID"):
         check_run_id(run_id)
@@ -54,6 +54,19 @@ def test_rejects_unknown_lab():
 def test_topology_names_follow_the_contract():
     assert topology_name("00-compatibility", "demo") == "efl-p0-demo"
     assert topology_name("01-l3-clos", "x1") == "efl-l1-x1"
+
+
+def test_scenarios_follow_the_contract():
+    assert SCENARIOS == {
+        "00-compatibility": ("active-uplink-down", "both-uplinks-down", "spine-down", "overlay-peer-down"),
+        "01-l3-clos": ("active-uplink-down", "both-uplinks-down", "spine-down"),
+    }
+
+
+def test_reads_pins_and_ignores_comments(tmp_path):
+    env = tmp_path / "versions.env"
+    env.write_text("# pins\n\nCONTAINERLAB_VERSION=0.78.0\nFRR_IMAGE = evpn/frr:1\n")
+    assert read_versions(env) == {"CONTAINERLAB_VERSION": "0.78.0", "FRR_IMAGE": "evpn/frr:1"}
 
 
 def test_run_exposes_manifest_and_container_names(tmp_path):

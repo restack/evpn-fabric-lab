@@ -1,20 +1,31 @@
-"""Shared handle on one lab run: its artifact directory and Docker access to its nodes."""
-
 from __future__ import annotations
 
 import json
 import re
 import shlex
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT / "artifacts"
-LABS = {"00-compatibility": "p0", "01-l3-clos": "l1"}
-SCENARIOS = {
-    "00-compatibility": ("active-uplink-down", "both-uplinks-down", "spine-down", "overlay-peer-down"),
-    "01-l3-clos": ("active-uplink-down", "both-uplinks-down", "spine-down"),
+VERSIONS = ROOT / "versions.env"
+
+
+@dataclass(frozen=True)
+class LabSpec:
+    slug: str
+    overlay: str
+    kernel_modules: tuple[str, ...]
+    scenarios: tuple[str, ...]
+
+
+LINK_FAULTS = ("active-uplink-down", "both-uplinks-down", "spine-down")
+LABS = {
+    "00-compatibility": LabSpec("p0", "ibgp", ("veth", "bridge", "vxlan"), (*LINK_FAULTS, "overlay-peer-down")),
+    "01-l3-clos": LabSpec("l1", "none", ("veth",), LINK_FAULTS),
 }
+SCENARIOS = {lab: spec.scenarios for lab, spec in LABS.items()}
 _RUN_ID = re.compile(r"[a-z0-9]{1,12}")
 
 
@@ -25,13 +36,22 @@ def check_lab(lab: str) -> str:
 
 
 def check_run_id(run_id: str) -> str:
-    if not _RUN_ID.fullmatch(run_id):
+    if not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id):
         raise ValueError(f"invalid RUN_ID {run_id!r}; expected 1-12 lower-case letters or digits")
     return run_id
 
 
 def topology_name(lab: str, run_id: str) -> str:
-    return f"efl-{LABS[check_lab(lab)]}-{check_run_id(run_id)}"
+    return f"efl-{LABS[check_lab(lab)].slug}-{check_run_id(run_id)}"
+
+
+def read_versions(path: Path = VERSIONS) -> dict[str, str]:
+    pins = {}
+    for line in path.read_text().splitlines():
+        key, sep, value = line.strip().partition("=")
+        if sep and not key.startswith("#"):
+            pins[key.strip()] = value.strip()
+    return pins
 
 
 def tail(text: str, lines: int = 20) -> str:
@@ -39,7 +59,6 @@ def tail(text: str, lines: int = 20) -> str:
 
 
 def docker(*argv: str, timeout: float) -> subprocess.CompletedProcess[str]:
-    """Run the Docker CLI without a shell or TTY. Raises RuntimeError only if it cannot run or times out."""
     try:
         return subprocess.run(
             ["docker", *argv],
@@ -57,8 +76,6 @@ def docker(*argv: str, timeout: float) -> subprocess.CompletedProcess[str]:
 
 
 class Run:
-    """One rendered or deployed lab, rooted at the directory that holds its manifest.json."""
-
     def __init__(self, path: Path) -> None:
         self.path = Path(path).resolve()
         manifest = json.loads((self.path / "manifest.json").read_text())
@@ -89,7 +106,6 @@ class Run:
         return f"clab-{self.name}-{node}"
 
     def exec(self, node: str, *argv: str, timeout: float = 10) -> str:
-        """Stdout of argv run in the node's container, with no shell or TTY."""
         if not argv:
             raise ValueError("exec needs a command")
         container = self.container(node)

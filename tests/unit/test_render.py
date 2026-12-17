@@ -5,6 +5,7 @@ import pytest
 import yaml
 
 from scripts.render import INVENTORY, load_images, parse_inventory, render
+from scripts.runtime import read_versions
 
 LAB = "01-l3-clos"
 LOOPBACKS = {
@@ -45,6 +46,14 @@ def test_same_inputs_render_identical_files_and_return_the_written_manifest(tmp_
         + [f"{node}/bootstrap.sh" for node in ("hosta", "hostb", "leaf1", "leaf2", "spine1", "spine2")]
         + [f"{node}/frr.conf" for node in LOOPBACKS]
     )
+
+
+def test_images_match_the_pins_preflight_reports(tmp_path):
+    env = tmp_path / "versions.env"
+    env.write_text("# pins\nFRR_IMAGE = evpn/frr:1\r\n  HOST_IMAGE=evpn/host:1\n")
+    pins = read_versions(env)
+    assert load_images(env) == {"router": pins["FRR_IMAGE"], "host": pins["HOST_IMAGE"]}
+    assert load_images(env) == {"router": "evpn/frr:1", "host": "evpn/host:1"}
 
 
 def test_manifest_matches_the_frozen_contract(lab):

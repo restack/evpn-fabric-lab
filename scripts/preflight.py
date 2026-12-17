@@ -1,5 +1,3 @@
-"""Read-only host capability probe for one lab. It never loads modules or changes the host."""
-
 from __future__ import annotations
 
 import grp
@@ -12,22 +10,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-from scripts.runtime import ROOT, check_lab
-
-MODULES = {"00-compatibility": ("veth", "bridge", "vxlan"), "01-l3-clos": ("veth",)}
-
-
-def read_versions(path: Path = ROOT / "versions.env") -> dict[str, str]:
-    pins = {}
-    for line in path.read_text().splitlines():
-        key, sep, value = line.strip().partition("=")
-        if sep and not key.startswith("#"):
-            pins[key.strip()] = value.strip()
-    return pins
+from scripts.runtime import LABS, check_lab, read_versions
 
 
 def output(*argv: str) -> str | None:
-    """Stdout of a read-only probe, or None when the tool is missing or fails."""
     try:
         proc = subprocess.run(
             argv,
@@ -54,7 +40,6 @@ def host_versions() -> dict[str, str | None]:
 
 
 def kernel_module(name: str, release: str, root: Path = Path("/")) -> str:
-    """loaded, builtin, module (installed but not loaded) or missing."""
     if (root / "sys/module" / name).is_dir():
         return "loaded"
     pattern = re.compile(rf"/{re.escape(name)}\.ko(\.\w+)?$")
@@ -69,7 +54,6 @@ def kernel_module(name: str, release: str, root: Path = Path("/")) -> str:
 
 
 def privilege(euid: int, clab: os.stat_result | None, groups: list[int], admins_gid: int | None) -> str | None:
-    """Why this process may deploy labs, or None when it may not."""
     if euid == 0:
         return "running as root"
     setuid_root = clab is not None and clab.st_uid == 0 and bool(clab.st_mode & stat.S_ISUID)
@@ -91,7 +75,6 @@ def check(name: str, passed: bool, expected, observed, evidence: str, required: 
 
 
 def run(lab: str, root: Path = Path("/"), require_images: bool = False) -> dict:
-    """Standalone preflight runs before make build-images, so images are advisory unless required."""
     check_lab(lab)
     pins = read_versions()
     host = host_versions()
@@ -112,7 +95,7 @@ def run(lab: str, root: Path = Path("/"), require_images: bool = False) -> dict:
               "id; stat containerlab"),
         check("iproute2", host["iproute2"] is not None, "ip -V succeeds", host["iproute2"], "ip -V", required=False),
     ]
-    for module in MODULES[lab]:
+    for module in LABS[lab].kernel_modules:
         status = kernel_module(module, host["kernel"], root)
         checks.append(check(f"kernel.{module}", status != "missing", "loaded, builtin or module", status,
                             f"/sys/module/{module}, /lib/modules/{host['kernel']}/modules.{{builtin,dep}}"))

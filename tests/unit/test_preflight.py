@@ -14,12 +14,6 @@ def stat_result(mode, uid):
 SETUID_ROOT = stat_result(stat.S_IFREG | stat.S_ISUID | 0o755, 0)
 
 
-def test_reads_pins_and_ignores_comments(tmp_path):
-    env = tmp_path / "versions.env"
-    env.write_text("# pins\n\nCONTAINERLAB_VERSION=0.78.0\nFRR_IMAGE = evpn/frr:1\n")
-    assert preflight.read_versions(env) == {"CONTAINERLAB_VERSION": "0.78.0", "FRR_IMAGE": "evpn/frr:1"}
-
-
 def test_kernel_module_status_without_loading_anything(tmp_path):
     (tmp_path / "sys/module/veth").mkdir(parents=True)
     modules = tmp_path / "lib/modules/7.0.0"

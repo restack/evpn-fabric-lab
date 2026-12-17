@@ -1,5 +1,3 @@
-"""Render a lab's Containerlab topology and node configuration from the fabric inventory."""
-
 from __future__ import annotations
 
 import argparse
@@ -16,11 +14,13 @@ from typing import Any
 import jinja2
 import yaml
 
-ROOT = Path(__file__).resolve().parent.parent
-INVENTORY = ROOT / "inventory" / "fabric.yaml"
-VERSIONS = ROOT / "versions.env"
+from scripts.runtime import LABS, ROOT, VERSIONS, read_versions, topology_name
 
-RUN_ID = re.compile(r"[a-z0-9]{1,12}")
+INVENTORY = ROOT / "inventory" / "fabric.yaml"
+RD_ASSIGNED_MAX = 65535
+RT_ASN_MAX = 65535
+VXLAN_IPV4_OVERHEAD = 50
+
 NAME = re.compile(r"[a-z][a-z0-9]{0,15}")
 IFACE = re.compile(r"eth[1-9][0-9]?")
 MAC = re.compile(r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}")
@@ -34,15 +34,6 @@ TEMPLATES = jinja2.Environment(
     keep_trailing_newline=True,
 )
 
-
-@dataclass(frozen=True)
-class Lab:
-    prefix: str
-    overlay: str
-
-
-LABS = {"00-compatibility": Lab("efl-p0", "ibgp"), "01-l3-clos": Lab("efl-l1", "none")}
-# Both labs deploy these nodes, and the fault and verify code relies on their names and host attachments.
 SHAPE = {"spine1": "spine", "spine2": "spine", "leaf1": "leaf", "leaf2": "leaf", "hosta": "host", "hostb": "host"}
 ACCESS = [("leaf1", "hosta"), ("leaf2", "hostb")]
 BRIDGE, VXLAN = "br0", "vx0"
@@ -208,18 +199,17 @@ def _links(specs: Any, nodes: dict[str, Router | Host], fabric_mtu: int, access_
 
 
 def parse_inventory(data: Any) -> Fabric:
-    """Parse the inventory into typed values, rejecting anything the templates cannot render safely."""
     top = _fields(data, "inventory", ("overlay", "segment", "mtu", "nodes", "links", "reserved"))
     overlay = _fields(top["overlay"], "overlay", ("asn", "local_preference"))
-    overlay_asn = _int(overlay["asn"], "overlay.asn", 1, 65535)
+    overlay_asn = _int(overlay["asn"], "overlay.asn", 1, RT_ASN_MAX)
     local_preference = _int(overlay["local_preference"], "overlay.local_preference", 0, 4294967295)
     segment = _fields(top["segment"], "segment", ("vlan", "vni", "subnet"))
     vlan = _int(segment["vlan"], "segment.vlan", 1, 4094)
-    vni = _int(segment["vni"], "segment.vni", 1, 65535)
+    vni = _int(segment["vni"], "segment.vni", 1, RD_ASSIGNED_MAX)
     subnet = _ip(segment["subnet"], "segment.subnet", IPv4Network)
     mtu = _fields(top["mtu"], "mtu", ("fabric", "access"))
     access_mtu = _int(mtu["access"], "mtu.access", 1280, 9000)
-    fabric_mtu = _int(mtu["fabric"], "mtu.fabric", access_mtu + 50, 9216)
+    fabric_mtu = _int(mtu["fabric"], "mtu.fabric", access_mtu + VXLAN_IPV4_OVERHEAD, 9216)
     nodes = {name: _node(name, spec) for name, spec in _mapping(top["nodes"], "nodes").items()}
     roles = {name: node.role for name, node in nodes.items()}
     if roles != SHAPE:
@@ -276,10 +266,8 @@ def parse_inventory(data: Any) -> Fabric:
 
 
 def load_images(path: Path = VERSIONS) -> dict[str, str]:
-    values = dict(
-        line.split("=", 1) for line in path.read_text().splitlines() if "=" in line and not line.startswith("#")
-    )
-    return {role: _text(values.get(key), f"{path.name} {key}", IMAGE) for role, key in (("router", "FRR_IMAGE"), ("host", "HOST_IMAGE"))}
+    pins = read_versions(path)
+    return {role: _text(pins.get(key), f"{path.name} {key}", IMAGE) for role, key in (("router", "FRR_IMAGE"), ("host", "HOST_IMAGE"))}
 
 
 def _render(template: str, **context: Any) -> str:
@@ -299,9 +287,8 @@ def _manifest_node(node: Router | Host, evpn: dict | None, rds: dict[str, str]) 
     return entry
 
 
-def _build(lab: str, run_id: str, fabric: Fabric, images: dict[str, str]) -> tuple[dict, dict[str, str]]:
+def _build(lab: str, run_id: str, name: str, fabric: Fabric, images: dict[str, str]) -> tuple[dict, dict[str, str]]:
     spec = LABS[lab]
-    name = f"{spec.prefix}-{run_id}"
     routers = [node for node in fabric.nodes.values() if isinstance(node, Router)]
     loopbacks = [ip for router in routers for ip in router.loopbacks]
     evpn = None
@@ -389,13 +376,9 @@ def _build(lab: str, run_id: str, fabric: Fabric, images: dict[str, str]) -> tup
 
 
 def render(lab: str, run_id: str, out: Path) -> dict:
-    """Write topology.clab.yml, manifest.json and per-node configs into out and return the manifest."""
-    if lab not in LABS:
-        raise ValueError(f"unknown lab {lab!r}, expected one of {', '.join(LABS)}")
-    if not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id):
-        raise ValueError(f"run_id {run_id!r} must match ^[a-z0-9]{{1,12}}$")
+    name = topology_name(lab, run_id)
     fabric = parse_inventory(yaml.safe_load(INVENTORY.read_text()))
-    manifest, files = _build(lab, run_id, fabric, load_images())
+    manifest, files = _build(lab, run_id, name, fabric, load_images())
     for relative, text in files.items():
         path = Path(out) / relative
         path.parent.mkdir(parents=True, exist_ok=True)
