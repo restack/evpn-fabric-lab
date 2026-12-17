@@ -20,7 +20,8 @@ def manifest(overlay="none"):
     hosts = [{"role": "host", "ip": None, "mac": None}] * 2 if overlay == "none" else [
         {"role": "host", "ip": "192.168.10.11", "mac": "02:00:00:00:10:11"},
         {"role": "host", "ip": "192.168.10.12", "mac": HOSTB_MAC}]
-    links = [{"a": s, "a_if": sif, "a_ip": via, "b": "leaf1", "b_if": lif, "b_ip": None, "mtu": 1600}
+    links = [{"a": s, "a_if": sif, "a_ip": via, "b": "leaf1", "b_if": lif,
+              "b_ip": "10.0.0.1" if s == "spine1" else "10.0.0.3", "mtu": 1600}
              for lif, (s, sif, via) in UPLINKS.items()]
     links += [{"a": "spine1", "a_if": "eth2", "a_ip": "10.0.0.4", "b": "leaf2", "b_if": "eth1", "b_ip": "10.0.0.5"},
               {"a": "spine2", "a_if": "eth2", "a_ip": "10.0.0.6", "b": "leaf2", "b_if": "eth2", "b_ip": "10.0.0.7"},
@@ -94,7 +95,7 @@ class Fabric:
                                              for rr in RRS}})
             case ("vtysh", "-c", "show bgp ipv4 unicast summary json"):
                 peers = ({via: lif in up for lif, (_, _, via) in UPLINKS.items()} if node == "leaf1" else
-                         {link["b"]: (node, link["a_if"]) not in self.down for link in self.manifest["links"]
+                         {link["b_ip"]: (node, link["a_if"]) not in self.down for link in self.manifest["links"]
                           if link["a"] == node})
                 return json.dumps({"peers": {p: {"state": "Established" if ok else "Active"} for p, ok in peers.items()}})
             case ("vtysh", "-c", "show bgp l2vpn evpn route type 2 json"):
@@ -212,6 +213,20 @@ def test_active_uplink_down_fails_the_carrying_link_until_restored(fabric):
     assert_recorded(fabric, list(checks.values()), "active-uplink-down")
 
 
+def test_a_late_baseline_cannot_pass_a_run_that_never_injected(fabric, monkeypatch):
+    wait = fault_probe.Stream.wait_streak
+
+    def late(stream, *args):
+        assert wait(stream, *args)
+        return False
+
+    monkeypatch.setattr(fault_probe.Stream, "wait_streak", late)
+    checks = by_id(run_fault(fabric, "active-uplink-down"))
+    assert checks["fault.probe.baseline"]["passed"]
+    assert not checks["fault.error"]["passed"]
+    assert not link_changes(fabric)
+
+
 def test_both_uplinks_down_proves_isolation_then_recovery_after_repair(fabric):
     checks = by_id(run_fault(fabric, "both-uplinks-down"))
     assert all(c["passed"] for c in checks.values()), [c for c in checks.values() if not c["passed"]]
@@ -227,7 +242,7 @@ def test_spine_down_isolates_the_carrying_spine_and_keeps_it_running(fabric):
     links = [call for call in fabric.calls if call[1:4] == ("ip", "link", "set")]
     assert [(n, args[-2], args[-1]) for n, *args in links] == [
         ("spine1", "eth1", "down"), ("spine1", "eth2", "down"), ("spine1", "eth2", "up"), ("spine1", "eth1", "up")]
-    assert checks["fault.spine.isolated"]["observed"]["value"] == {"leaf1": "Active", "leaf2": "Active"}
+    assert checks["fault.spine.isolated"]["observed"]["value"] == {"10.0.0.1": "Active", "10.0.0.5": "Active"}
     assert checks["fault.ecmp.survivor"]["observed"]["value"]["frr"] == [["10.0.0.2", "eth2"]]
 
 
@@ -235,7 +250,28 @@ def test_spine_down_fails_when_the_spine_keeps_a_session(fabric):
     fabric.stuck = {("spine1", "eth2")}
     checks = by_id(run_fault(fabric, "spine-down"))
     assert not checks["fault.spine.isolated"]["passed"]
-    assert checks["fault.spine.isolated"]["observed"]["value"] == {"leaf1": "Active", "leaf2": "Established"}
+    assert checks["fault.spine.isolated"]["observed"]["value"] == {"10.0.0.1": "Active", "10.0.0.5": "Established"}
+
+
+@pytest.mark.parametrize("scenario,check,peers", [
+    ("spine-down", "fault.spine.isolated", {"10.0.0.1": {"state": "Active"}}),
+    ("spine-down", "fault.spine.isolated", {"10.0.0.1": {"state": "Active"}, "10.0.0.5": {}}),
+    ("overlay-peer-down", "fault.bgp.overlay-down", {RRS[0]: {}, RRS[1]: {"state": "Established"}}),
+])
+def test_a_missing_peer_or_state_cannot_prove_session_shutdown(fabric, scenario, check, peers):
+    fabric.manifest = manifest("ibgp")
+    original = fabric.exec
+
+    def incomplete(node, *argv, **kwargs):
+        if (node == "spine1" and "show bgp ipv4 unicast summary json" in argv or
+                fabric.shut and "show bgp l2vpn evpn summary json" in argv):
+            return json.dumps({"peers": peers})
+        return original(node, *argv, **kwargs)
+
+    fabric.exec = incomplete
+    checks = by_id(run_fault(fabric, scenario))
+    assert not checks[check]["passed"]
+    assert checks["fault.restore"]["passed"] and not fabric.down and not fabric.shut
 
 
 @pytest.mark.parametrize("withdraw_s", [0.0, 0.8, float("inf")])

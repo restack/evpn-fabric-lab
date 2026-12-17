@@ -198,8 +198,7 @@ class Lab:
         survivors = [u for u in self.uplinks if u not in failed]
 
         def during() -> None:
-            self.poll("fault.link.carrier", LEAF, {u.leaf_if: "DOWN" for u in failed}, lambda: self.carrier(failed),
-                      ok=lambda seen: set(seen) == {u.leaf_if for u in failed} and "UP" not in seen.values())
+            self.poll("fault.link.carrier", LEAF, {u.leaf_if: "DOWN" for u in failed}, lambda: self.carrier(failed))
             if survivors:
                 self.poll("fault.ecmp.survivor", LEAF, {"frr": legs(survivors), "kernel": legs(survivors)},
                           self.nexthops)
@@ -254,10 +253,13 @@ def plan_spine(lab: Lab) -> Plan | None:
     u = lab.trace("fault.uplink.in-use", lab.uplinks)
     if not u:
         return None
-    actions = [link_down(u.spine, link["a_if"]) for link in lab.run.manifest["links"] if link["a"] == u.spine]
-    extra = [lambda: lab.poll("fault.spine.isolated", u.spine, {"frr": "answers", "established": []},
+    links = [link for link in lab.run.manifest["links"] if link["a"] == u.spine]
+    actions = [link_down(u.spine, link["a_if"]) for link in links]
+    peers = {link["b_ip"] for link in links}
+    offline = ("Active", "Connect", "Idle")
+    extra = [lambda: lab.poll("fault.spine.isolated", u.spine, {"peers": sorted(peers), "states": offline},
                               lambda: lab.sessions("ipv4 unicast", u.spine),
-                              ok=lambda seen: bool(seen) and "error" not in seen and "Established" not in seen.values())]
+                              ok=lambda seen: set(seen) == peers and all(s in offline for s in seen.values()))]
     if lab.overlay != "none":
         other = next(rid for spine, rid in lab.rr.items() if spine != u.spine)
         extra.append(lambda: lab.poll("fault.evpn.surviving-path", LEAF, [[other, lab.remote]], lab.evpn_paths,
@@ -278,9 +280,8 @@ def plan_overlay_peer(lab: Lab) -> Plan | None:
     action = Action(LEAF, (*vty, f"neighbor {down} shutdown"), (*vty, f"no neighbor {down} shutdown"))
 
     def during() -> None:
-        lab.poll("fault.bgp.overlay-down", LEAF, {down: "not Established", up: "Established"},
-                 lambda: lab.sessions("l2vpn evpn"),
-                 ok=lambda seen: seen.get(up) == "Established" and not seen.get(down, "Established").startswith("Established"))
+        lab.poll("fault.bgp.overlay-down", LEAF, {down: "Idle (Admin)", up: "Established"},
+                 lambda: lab.sessions("l2vpn evpn"))
         lab.poll("fault.bgp.underlay-up", LEAF, {u.via: "Established" for u in lab.uplinks},
                  lambda: lab.sessions("ipv4 unicast"))
         lab.poll("fault.evpn.surviving-path", LEAF, [[up, lab.remote]], lab.evpn_paths)
@@ -371,8 +372,9 @@ def fault(run: Run, scenario: str) -> list[dict]:
             node, src, dst = lab.probe
             stream = probe.Stream(run, node, src, dst, lab.dir / "probe.log")
             lab.origin = lab.since = stream.marks["start"]
-            if stream.wait_streak(lab.origin, probe.SUSTAIN, lab.origin + BASELINE_DEADLINE):
-                plan = SCENARIOS[scenario](lab)
+            if not stream.wait_streak(lab.origin, probe.SUSTAIN, lab.origin + BASELINE_DEADLINE):
+                raise TimeoutError("probe baseline did not stabilize before the injection deadline")
+            plan = SCENARIOS[scenario](lab)
             if plan:
                 _inject(lab, stream, plan)
         except Exception as exc:
