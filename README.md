@@ -50,7 +50,7 @@ make down
 
 `make render` previews the configuration under `build/$LAB/`. Each `make up` generates its own configuration from [the inventory](inventory/fabric.yaml) and prints the run ID. Subsequent commands select the only active run of that lab. When several runs exist, add `RUN_ID=<id>` to each command. Choose a fresh ID of 1 to 12 lowercase letters or digits to start a named run.
 
-Look for two next hops before the cut, one during the outage and two after restoration. The active path can change between runs. A healthy failover can lose zero probes. See [Lab 01](labs/01-l3-clos/README.md) for the negative control with both uplinks down.
+Look for two next hops before the cut, one during the outage and two after restoration. The active path can change between runs. In [one measured run](docs/compatibility.md#what-the-probes-saw), the active uplink cut lost one probe. A spine outage lost none until the links came back. See [Lab 01](labs/01-l3-clos/README.md) for the negative control with both uplinks down.
 
 ## Inspect a run
 

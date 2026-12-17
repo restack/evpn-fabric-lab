@@ -16,7 +16,7 @@ These observations come from one x86-64 Linux host. They cover [Phase 0](../labs
 
 [versions.env](../versions.env) pins both base image digests. The build copies the packet tools into the FRR image and normalizes timestamps. Docker can show the Unix epoch as the image creation date. Two uncached builds with this builder gave the same local image ID for each target. See `preflight.json` for the base pins and `collect/<timestamp>/metadata.json` for the running image IDs.
 
-Preflight checks for available kernel modules, including built-in support. Deployment and verification exercise the actual features. These runs used veth pairs, IPv4 multipath with nexthop objects, VLAN filtering, a VXLAN device with `external vnifilter`, and the bridge VLAN tunnel map. There is no dependency on MPLS, VRFs, Kubernetes or a physical switch.
+Preflight checks network namespaces, IPv4 multipath and available kernel modules, including built-in support. Phase 0 also checks `CONFIG_BRIDGE_VLAN_FILTERING`. An unreadable kernel configuration produces a warning. A known disabled option blocks deployment. These runs used veth pairs, IPv4 multipath with nexthop objects, VLAN filtering, a VXLAN device with `external vnifilter` and the bridge VLAN tunnel map.
 
 ## Read one packet
 
@@ -45,9 +45,25 @@ The [fault runner](../scripts/fault.py) starts a source-bound numbered ping at a
 
 The three- and 60-second limits are lab acceptance targets. The router configuration uses 3-second BGP keepalives and a 9-second hold time. A carrier failure allows an immediate link event. These tests do not simulate a silent drop with carrier up. The runner requires 20 consecutive replies to confirm sustained forwarding. Zero missed replies means there was no outage visible at the sampling interval. The corresponding `recovery_s` is `null`.
 
+## What the probes saw
+
+One `make test-integration` run at revision `0937a33` used host A to host B in Phase 0 and the two VTEP loopbacks in Lab 01. The table shows lost probes over total probes in each window. Times start at the first command in that window. A blank recovery time means no loss was observed. The two-uplink outage was held until repair.
+
+| Lab | Scenario | Loss during fault | Recovery | Loss during repair | Recovery |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Phase 0 | `overlay-peer-down` | 0/21 | | 0/22 | |
+| Phase 0 | `active-uplink-down` | 1/22 | 0.213 s | 0/40 | |
+| Phase 0 | `both-uplinks-down` | 39/39 | Held | 13/54 | 1.428 s |
+| Phase 0 | `spine-down` | 0/76 | | 13/40 | 1.443 s |
+| Lab 01 | `active-uplink-down` | 1/22 | 0.214 s | 0/40 | |
+| Lab 01 | `both-uplinks-down` | 39/39 | Held | 12/51 | 1.340 s |
+| Lab 01 | `spine-down` | 0/22 | | 11/41 | 1.260 s |
+
+In the Phase 0 spine test, the runner first saw just the surviving reflector's Type 2 path 7.763 seconds after both links went down. All 76 probes during the fault received replies. The path count and packet delivery tell us different things. Check `fault.evpn.surviving-path.json` alongside `probe.json` to compare them. Both tests of spine isolation lost packets when the links came back.
+
 ## Why check both sides of a repair?
 
-In one Lab 01 `spine-down` run, the stream lost 0 of 22 probes during the cut and 11 of 32 after repair started. On leaf1 the two next hops returned before the restored spine had a route to leaf2. The first sustained reply came 1.267 seconds after the first repair command started.
+In a separate Lab 01 `spine-down` trace, the stream lost 0 of 22 probes during the cut and 11 of 32 after repair started. On leaf1 the two next hops returned before the restored spine had a route to leaf2. The first sustained reply came 1.267 seconds after the first repair command started.
 
 These events came from `ip -ts monitor route nexthop` and `tcpdump -n -i any -tt icmp` on the four lab routers. Times are UTC on the shared host. The probe used ICMP ID 63502.
 
