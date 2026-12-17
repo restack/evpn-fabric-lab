@@ -181,7 +181,8 @@ def overlay_absent(session: Session) -> list[dict]:
     for node in nodes(manifest, "spine", "leaf"):
 
         def probe(node: str = node) -> tuple[bool, Any]:
-            peers = session.vtysh(node, "show bgp l2vpn evpn summary json").get("peers", {})
+            summary = session.vtysh(node, "show bgp l2vpn evpn summary json")
+            peers = summary["peers"] if summary else {}
             vxlan = session.ip_json(node, "ip", "-d", "link", "show", "type", "vxlan")
             observed = {"evpn_peers": sorted(peers), "vxlan": sorted(link["ifname"] for link in vxlan)}
             return observed == {"evpn_peers": [], "vxlan": []}, observed
@@ -193,7 +194,7 @@ def overlay_absent(session: Session) -> list[dict]:
             def probe(host: str = host, ifname: str = ifname) -> tuple[bool, Any]:
                 links = session.ip_json(host, "ip", "addr", "show", "dev", ifname)
                 addresses = [
-                    addr["local"] for link in links for addr in link.get("addr_info", []) if addr.get("family") == "inet"
+                    addr["local"] for link in links for addr in link["addr_info"] if addr["family"] == "inet"
                 ]
                 return not addresses, {"ifname": ifname, "ipv4": addresses}
 

@@ -380,3 +380,14 @@ def test_lab01_rejects_evpn_peers_vxlan_devices_and_host_addresses(tmp_path, doc
     assert observed["underlay.no-overlay", "spine1"]["observed"] == {"evpn_peers": ["10.255.0.11"], "vxlan": []}
     assert observed["underlay.no-overlay", "leaf2"]["observed"] == {"evpn_peers": [], "vxlan": ["vx0"]}
     assert observed["underlay.host-unaddressed", "hosta"]["observed"] == {"ifname": "eth1", "ipv4": ["192.168.10.11"]}
+
+
+def test_lab01_absence_needs_the_evidence_fields(tmp_path, docker):
+    docker.update(healthy_underlay())
+    docker["leaf1", vtysh("show bgp l2vpn evpn summary json")] = {"routerId": "10.255.0.11", "neighbors": {}}
+    docker["hostb", ("ip", "-j", "addr", "show", "dev", "eth1")] = [{"ifname": "eth1"}]
+
+    checks = by_key(verify(make_run(tmp_path), timeout=0))
+
+    assert checks["underlay.no-overlay", "leaf1"]["error"] == "KeyError: 'peers'"
+    assert checks["underlay.host-unaddressed", "hostb"]["error"] == "KeyError: 'addr_info'"
