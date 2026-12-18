@@ -28,8 +28,8 @@ def tagged(frame, vlan=10):
     return frame[:12] + b"\x81\x00" + vlan.to_bytes(2, "big") + frame[12:]
 
 
-def echo(src, dst, icmp_type=8, *, seq=1, size=1472, flags=DF, **ip):
-    icmp = struct.pack("!BBHHH", icmp_type, 0, 0, 9881, seq) + bytes(size)
+def echo(src, dst, icmp_type=8, *, seq=1, size=1472, flags=DF, data=None, code=0, **ip):
+    icmp = struct.pack("!BBHHH", icmp_type, code, 0, 9881, seq) + (bytes(size) if data is None else data)
     return ether(dst["mac"], src["mac"], ipv4(src["ip"], dst["ip"], 1, icmp, flags=flags, **ip))
 
 
@@ -227,6 +227,110 @@ def test_only_access_decode_names_icmp_errors():
 
     assert decode_access(error[:14 + 20 + 7])["kind"] == "ipv4-proto-1"
     assert decode(tunnel(error, LEAF2, LEAF1))["kind"] == "ipv4-proto-1"
+
+
+PING_TIMESTAMP = struct.pack("<qq", 1797612345, 123456)
+PING_DATA = PING_TIMESTAMP + b"\xaa" * 40
+
+
+@pytest.mark.parametrize("icmp_type", [8, 0], ids=["request", "reply"])
+@pytest.mark.parametrize("pattern", ["aa", "cc"])
+@pytest.mark.parametrize("with_ttl", [False, True])
+@pytest.mark.parametrize("tags_and_options", [False, True])
+def test_echo_payload_matches_across_access_and_wire_with_timestamp(icmp_type, pattern, with_ttl, tags_and_options):
+    data = PING_TIMESTAMP + bytes.fromhex(pattern) * 40
+    access = echo(A, B, icmp_type, data=data, ihl=7 if tags_and_options else 5, ttl=62)
+    if tags_and_options:
+        access = tagged(access, 110)
+    wire = tunnel(access, ihl=6 if tags_and_options else 5)
+    if tags_and_options:
+        wire = tagged(wire, 20)
+
+    observed = []
+    for decoder, frame in ((decode_access, access), (decode_wire, wire)):
+        packet = decoder(frame, with_ttl=with_ttl, with_payload=True)
+        assert packet["icmp_payload"] == PING_TIMESTAMP.hex() + pattern * 40
+        observed.append(packet.copy())
+        packet.pop("icmp_payload")
+        assert packet == decoder(frame, with_ttl=with_ttl)
+        assert packet == decoder(frame, with_ttl=with_ttl, with_payload=False)
+    assert {key: observed[1][key] for key in observed[0]} == observed[0]
+    assert "icmp_payload" not in decode(wire)
+
+
+@pytest.mark.parametrize("data", [b"", b"\xaa", PING_DATA])
+@pytest.mark.parametrize("tag", [False, True])
+def test_echo_payload_excludes_ethernet_padding(data, tag):
+    access = echo(A, B, data=data)
+    if tag:
+        access = tagged(access)
+    padded = access + b"\xcc" * max(18, 60 - len(access))
+
+    assert decode_access(padded, with_payload=True)["icmp_payload"] == data.hex()
+    assert decode_wire(tunnel(padded) + b"\xdd" * 18, with_payload=True)["icmp_payload"] == data.hex()
+
+
+@pytest.mark.parametrize("decoder,wrap", [(decode_access, bytes), (decode_wire, tunnel)], ids=["access", "wire"])
+@pytest.mark.parametrize(
+    "frame",
+    [
+        echo(A, B, data=PING_DATA)[:13],
+        echo(A, B, data=PING_DATA)[:33],
+        echo(A, B, data=PING_DATA)[:14 + 20 + 7],
+        echo(A, B, data=PING_DATA)[:-1],
+        echo(A, B)[:SNAPLEN - 50],
+        echo(A, B, data=PING_DATA, ihl=4),
+        echo(A, B, data=PING_DATA, ihl=7)[:14 + 27],
+        echo(A, B, data=PING_DATA, length=19),
+        echo(A, B, data=PING_DATA, length=27),
+        echo(A, B, data=PING_DATA, length=85),
+        echo(A, B, data=PING_DATA, flags=MF),
+        echo(A, B, data=PING_DATA, flags=MF | 1),
+        echo(A, B, data=PING_DATA, flags=1),
+        echo(A, B, data=PING_DATA, code=1),
+        echo(A, B, 0, data=PING_DATA, code=1),
+        echo(A, B, 3, data=PING_DATA),
+        ether(B["mac"], A["mac"], ipv4(A["ip"], B["ip"], 17, b"\x08\x00" + bytes(6) + PING_DATA)),
+        arp_request(A, B),
+        frag_needed(echo(A, B, data=PING_DATA)[14:]),
+    ],
+    ids=[
+        "cut-ethernet", "cut-ip-header", "cut-icmp-header", "cut-data", "snaplen", "bad-ihl", "cut-options",
+        "length-below-header", "length-below-echo", "length-above-capture", "first-fragment", "middle-fragment",
+        "last-fragment", "invalid-request-code", "invalid-reply-code", "non-echo", "udp", "arp", "frag-needed",
+    ],
+)
+def test_payload_requires_a_complete_inner_echo(decoder, wrap, frame):
+    packet = decoder(wrap(frame), with_payload=True)
+
+    assert packet is None or "icmp_payload" not in packet
+    assert packet == decoder(wrap(frame))
+
+
+@pytest.mark.parametrize("ihl", [5, 7])
+@pytest.mark.parametrize("length_field", ["ipv4", "udp"])
+def test_wire_payload_cannot_extend_past_the_enclosing_lengths(ihl, length_field):
+    frame = tunnel(echo(A, B, data=PING_DATA), ihl=ihl)
+    offset = 16 if length_field == "ipv4" else 14 + ihl * 4 + 4
+    declared = int.from_bytes(frame[offset:offset + 2]) - 1
+    shortened = frame[:offset] + declared.to_bytes(2, "big") + frame[offset + 2:]
+
+    assert "icmp_payload" not in decode_wire(shortened, with_payload=True)
+
+
+def test_payload_is_absent_for_plain_outer_echo_and_outer_fragments():
+    for frame in (echo(A, B, data=PING_DATA), tunnel(echo(A, B, data=PING_DATA), flags=MF)):
+        assert decode_wire(frame, with_payload=True) == decode_wire(frame)
+
+
+def test_payload_reports_changed_data_without_confusing_it_with_another_tenant():
+    original = echo(A, B, data=PING_DATA)
+    changed = original[:-1] + b"\xcc"
+
+    for decoder, wrap in ((decode_access, bytes), (decode_wire, tunnel)):
+        assert decoder(wrap(original), with_payload=True)["icmp_payload"] == PING_DATA.hex()
+        assert decoder(wrap(changed), with_payload=True)["icmp_payload"] == PING_TIMESTAMP.hex() + "aa" * 39 + "cc"
+        assert "icmp_payload" not in decoder(wrap(changed[:-1]), with_payload=True)
 
 
 def pcap(packets):

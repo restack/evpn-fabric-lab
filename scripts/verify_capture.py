@@ -121,7 +121,7 @@ def decode(frame: bytes) -> dict | None:
     return {key: value for key, value in packet.items() if key not in WIRE_ONLY}
 
 
-def decode_wire(frame: bytes, *, with_ttl: bool = False) -> dict | None:
+def decode_wire(frame: bytes, *, with_ttl: bool = False, with_payload: bool = False) -> dict | None:
     outer = _ethernet(frame)
     ip = _ipv4(outer.payload) if outer and outer.ethertype == 0x0800 else None
     if ip is None:
@@ -137,17 +137,20 @@ def decode_wire(frame: bytes, *, with_ttl: bool = False) -> dict | None:
     udp = ip.payload
     if ip.proto != 17 or ip.fragmented or len(udp) < 16 or int.from_bytes(udp[2:4]) != VXLAN_PORT or not udp[8] & 0x08:
         return packet
+    if with_payload:
+        udp = udp[:ip.length - (outer.payload[0] & 0x0F) * 4]
+        udp = udp[:int.from_bytes(udp[4:6])]
     inner = _ethernet(udp[16:])
     if inner is None:
         return packet
-    return {**packet, "dport": VXLAN_PORT, "vni": int.from_bytes(udp[12:15]), **_frame(inner, with_ttl)}
+    return {**packet, "dport": VXLAN_PORT, "vni": int.from_bytes(udp[12:15]), **_frame(inner, with_ttl, with_payload)}
 
 
-def decode_access(frame: bytes, *, with_ttl: bool = False) -> dict | None:
+def decode_access(frame: bytes, *, with_ttl: bool = False, with_payload: bool = False) -> dict | None:
     ethernet = _ethernet(frame)
     if ethernet is None:
         return None
-    packet = _frame(ethernet, with_ttl)
+    packet = _frame(ethernet, with_ttl, with_payload)
     if packet["kind"] == "ipv4-proto-1":
         packet.update(_frag_needed(_ipv4(ethernet.payload)))
     return packet
@@ -192,16 +195,16 @@ def _ipv4(raw: bytes) -> IPv4 | None:
     return IPv4(_ip(raw[12:16]), _ip(raw[16:20]), length, bool(flags & 0x4000), bool(flags & 0x3FFF), raw[9], raw[8], raw[header:])
 
 
-def _frame(ethernet: Ethernet, with_ttl: bool) -> dict:
+def _frame(ethernet: Ethernet, with_ttl: bool, with_payload: bool) -> dict:
     return {
         "inner_src_mac": ethernet.src,
         "inner_dst_mac": ethernet.dst,
         "inner_vlan": ethernet.vlan,
-        **_payload(ethernet.ethertype, ethernet.payload, with_ttl),
+        **_payload(ethernet.ethertype, ethernet.payload, with_ttl, with_payload),
     }
 
 
-def _payload(ethertype: int, body: bytes, with_ttl: bool) -> dict:
+def _payload(ethertype: int, body: bytes, with_ttl: bool, with_payload: bool) -> dict:
     if ethertype == 0x0806:
         kind = {1: "arp-request", 2: "arp-reply"}.get(int.from_bytes(body[6:8]), "arp")
         return {"kind": kind, "inner_src": _ip(body[14:18]), "inner_dst": _ip(body[24:28])}
@@ -215,6 +218,10 @@ def _payload(ethertype: int, body: bytes, with_ttl: bool) -> dict:
         kind, code, _, identifier, seq = struct.unpack_from("!BBHHH", ip.payload)
         if code == 0 and kind in (0, 8):
             packet.update(kind="icmp-echo-request" if kind == 8 else "icmp-echo-reply", icmp_id=identifier, icmp_seq=seq)
+            if with_payload:
+                length = ip.length - (body[0] & 0x0F) * 4
+                if 8 <= length <= len(ip.payload):
+                    packet["icmp_payload"] = ip.payload[8:length].hex()
     return packet
 
 
