@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+import time
+
+from scripts import convergence, fault
+from scripts import convergence_capture as capture
+from scripts import convergence_mtu as mtu
+from scripts import convergence_paths as paths
+from scripts import convergence_plan as plan
+from scripts import convergence_state as state
+from scripts import convergence_timing as timing
+from scripts import fault_probe as ping
+from scripts.convergence_tc import Harness
+from scripts.runtime import OPTIONAL_CONVERGENCE, Interrupted, Run, handle_termination
+
+
+def _start(lab: fault.FaultRun, streams: dict, flows: dict) -> None:
+    for name, flow in flows.items():
+        with handle_termination(defer=True):
+            streams[name] = ping.Stream(lab.run, flow.node, flow.src, flow.dst, lab.dir / (name + ".log"),
+                                        flow.payload, flow.pmtu, flow.pattern)
+    start = streams["probe"].marks["start"]
+    for name, stream in streams.items():
+        if not stream.wait_streak(start, ping.SUSTAINED_REPLIES, start + fault.BASELINE_DEADLINE_S):
+            raise TimeoutError(f"{name} did not establish a stable baseline")
+
+
+def _stop(lab: fault.FaultRun, streams: dict) -> None:
+    for name, stream in streams.items():
+        try:
+            stream.stop()
+            stream.marks["stop_requested"] = stream.marks["stop"]
+            stream.marks["stop"] = time.monotonic()
+        except Exception as exc:
+            lab.error(exc, f"fault.{name}.stop")
+
+
+def _stream(lab: fault.FaultRun, name: str, flow: convergence.Flow, stream: ping.Stream, spine: str | None,
+            shared: dict) -> None:
+    evidence = {"expect": flow.expect, "wall_minus_monotonic_s": stream.wall_minus_monotonic,
+                "marks": {**stream.marks, **shared}}
+    record = {"log": lab.rel(name + ".log"), "timing": evidence, "exited_early": stream.exited_early}
+    lab.save(name + ".json", record)
+    if not spine or not set(fault.PHASES).issubset(shared):
+        return
+    wire = lab.dir / "wire"
+    rows, errors = paths.replay(lab.run.manifest, lab.scenario, spine, wire, name, evidence)
+    path = lab.save(name + ".paths.json", rows)
+    result, problems = timing.assess(stream.log.read_text(), rows, evidence, flow, lab.scenario)
+    errors.extend(problems)
+    verdict = {"sequences": len(rows), "errors": errors}
+    lab.add(f"fault.paths.{name}", not errors and rows, flow.node, {"errors": []}, verdict, path)
+    ref = lab.save(name + ".json", {**record, "result": result, "paths": path})
+    for key, (ok, rule, observed) in result.items():
+        lab.add(f"fault.{name}.{key}", ok and stream.exited_early is None, flow.node,
+                {**rule, "ping_exit_before_stop": None}, {**observed, "ping_exit_before_stop": stream.exited_early}, ref)
+    if lab.scenario == "mtu-too-small" and name == "probe":
+        expected, actual = mtu.judge(lab.run.manifest, wire, spine, evidence)
+        lab.add("fault.outer-df", convergence.matches(expected, actual), spine, expected, actual)
+
+
+def _record(lab, cap, streams, flows, spine):
+    if cap.status:
+        expected = {f"{n}-{iface}": True for n, iface in cap.taps}
+        complete = {key: value["complete"] for key, value in cap.status.items()}
+        lab.add("fault.capture", convergence.matches(expected, complete), "leaf1,leaf2,border1", expected,
+                complete, lab.save("capture.json", cap.status))
+    else:
+        lab.add("fault.capture", False, "leaf1,leaf2,border1", "complete capture", "capture did not finish")
+    shared = {k: v for k, v in streams["probe"].marks.items() if k in fault.PHASES} if streams else {}
+    for name, stream in streams.items():
+        try:
+            _stream(lab, name, flows[name], stream, spine, shared)
+        except Exception as exc:
+            lab.error(exc, f"fault.{name}.error")
+    lab.save("events.json", lab.events)
+    lab.save("checks.json", lab.checks)
+
+
+def run(client: Run, scenario: str) -> list[dict]:
+    m = client.manifest
+    flows = convergence.flows(m, scenario)
+    lab = fault.FaultRun(client, scenario)
+    tc = Harness(lab)
+    streams: dict[str, ping.Stream] = {}
+    spine = None
+    cap = capture.Capture(client, lab.dir / "wire", paths.taps(m))
+    settings = {name: timing.contract(flow, scenario) for name, flow in flows.items()}
+    lab.save("contract.json", {"scenario": scenario, "origin_monotonic_s": lab.origin, "flows": settings,
+                               "phase_timeout_s": state.STATE_TIMEOUT_S, "detection_timeout_s": fault.EVPN_WITHDRAW_DEADLINE_S})
+    try:
+        with handle_termination():
+            try:
+                if not state.configs(lab, "before"):
+                    raise RuntimeError("incomplete baseline running configurations")
+                if scenario == "mtu-too-small":
+                    tc.prepare("")
+                with cap:
+                    try:
+                        _start(lab, streams, flows)
+                        flow = flows["probe"]
+                        spine = paths.active(m, lab.dir / "wire", flow)
+                        lab.add("fault.path-selection", True, "leaf1", "stable forward VXLAN path", {"spine": spine})
+                        if scenario in OPTIONAL_CONVERGENCE:
+                            tc.prepare(spine)
+                        experiment = plan.prepare(lab, tc, spine, flow, streams["probe"])
+                        if experiment:
+                            fault._inject(lab, streams, experiment, recovery_bound_s=settings["probe"]["fault_bound_s"])
+                    finally:
+                        with handle_termination(defer=True):
+                            _stop(lab, streams)
+            except Exception as exc:
+                lab.error(exc)
+            finally:
+                with handle_termination(defer=True):
+                    for key, check in (("tc", tc.cleanup), ("config", lambda: state.configs(lab, "restored"))):
+                        try:
+                            check()
+                        except Exception as exc:
+                            lab.error(exc, f"fault.{key}.error")
+                    _record(lab, cap, streams, flows, spine)
+    except KeyboardInterrupt as exc:
+        raise Interrupted(lab.checks) from exc
+    return lab.checks

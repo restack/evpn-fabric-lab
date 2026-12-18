@@ -101,7 +101,9 @@ def irb_flows(t: irb.Tenant) -> tuple[tuple[str, str, str], tuple[str, str, str]
 class FaultRun:
     def __init__(self, run: Run, scenario: str):
         m, nodes = run.manifest, run.manifest["nodes"]
-        self.tenant = irb.Tenant.from_manifest(m, scenario, LEAF, REMOTE) if scenario in irb.FAULTS else None
+        self.convergence = bool(m.get("convergence"))
+        self.tenant = (irb.Tenant.from_manifest(m, scenario, LEAF, REMOTE)
+                       if scenario in irb.FAULTS and not self.convergence else None)
         self.tenants = tenants.Fabric.from_manifest(m) if scenario == tenants.SCENARIO else None
         self.run, self.overlay, self.scenario = run, m["overlay"], scenario
         self.uplinks = tuple(sorted((Uplink(link["b_if"], link["a"], link["a_if"], link["a_ip"]) for link in m["links"]
@@ -564,7 +566,7 @@ SCENARIOS: dict[str, Callable[[FaultRun], Plan | None]] = {
 }
 
 
-def _inject(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan) -> None:
+def _inject(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan, *, recovery_bound_s: float | None = None) -> None:
     stream = streams["probe"]
     stopped = [name for name, s in streams.items() if s.proc.poll() is not None]
     if stopped:
@@ -586,12 +588,13 @@ def _inject(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan) -> None
         if plan.expect == "outage":
             time.sleep(max(0.0, stream.marks["injected"] + probe.SETTLE_S + OUTAGE_HOLD_S - time.monotonic()))
         else:
-            deadline = (stream.marks["inject"] + probe.RECOVERY_BOUND_S
+            bound = probe.RECOVERY_BOUND_S if recovery_bound_s is None else recovery_bound_s
+            deadline = (stream.marks["inject"] + bound
                         + (probe.SUSTAINED_REPLIES + 1) * probe.INTERVAL_S + probe.REPLY_DEADLINE_S)
             for s in streams.values():
                 s.wait_streak(stream.marks["injected"], probe.SUSTAINED_REPLIES, deadline)
     except Exception as exc:
-        if not applied or lab.scenario not in STATEFUL:
+        if not applied or (lab.scenario not in STATEFUL and not lab.convergence):
             raise
         failure = exc
     finally:
@@ -608,14 +611,22 @@ def _inject(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan) -> None
             restored = [[e["node"], *e["argv"]] for e in done if e["ok"]]
             lab.add("fault.restore", restored == expected, nodes, {"restored": expected},
                     {"restored": restored, "events": done})
+            if lab.convergence and applied:
+                try:
+                    plan.after()
+                except Exception as exc:
+                    lab.error(exc, "fault.after.error")
     if failure is not None:
         lab.error(failure)
+        if lab.convergence:
+            return
         try:
             plan.after()
         except Exception as exc:
             lab.error(exc, "fault.after.error")
         return
-    plan.after()
+    if not lab.convergence:
+        plan.after()
     repair = stream.marks["repair"]
     deadline = repair + probe.RESTORE_BOUND_S + (probe.SUSTAINED_REPLIES + 1) * probe.INTERVAL_S + probe.REPLY_DEADLINE_S
     for s in streams.values():
@@ -646,11 +657,15 @@ def _record(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan | None) 
 
 
 def fault(run: Run, scenario: str) -> list[dict]:
+    spec = LABS.get(run.manifest.get("lab"))
+    if spec and spec.convergence:
+        from scripts import fault_convergence
+
+        return fault_convergence.run(run, scenario)
     if scenario not in SCENARIOS:
         raise ValueError(f"unknown fault scenario {scenario!r}; expected one of: {', '.join(SCENARIOS)}")
     lab_name, overlay = run.manifest.get("lab"), run.manifest.get("overlay")
-    spec = LABS.get(lab_name)
-    if (spec is None or scenario not in spec.scenarios or overlay != spec.overlay
+    if (spec is None or run.manifest.get("convergence") or scenario not in spec.scenarios or overlay != spec.overlay
             or scenario in L2_FAULTS and not (overlay == "ibgp" and spec.svi and run.manifest.get("svi"))):
         raise ValueError(f"{scenario} does not apply to lab {lab_name!r} with overlay {overlay!r}")
     lab = FaultRun(run, scenario)
