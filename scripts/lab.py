@@ -941,13 +941,26 @@ def observation(check: dict, lab: str, scenario: str | None) -> str | None:
             "zebra": [{"ip": str(dst), "flood": "HER"}], "fdb": [{"dst": fdb_dst, "ifname": str(dev), "src_vni": int(vni)}]
         } if LABS[lab].svi and fdb_dst == dst:
             return f"{node} has a HER flood entry to {dst} for VNI {vni} on {dev}"
+        case "fault.path-confirmation", _, {"spine": str(spine)} if LABS[lab].convergence:
+            return f"{node} probe requests used {spine} just before injection"
+        case str(key), _, {"after_s": float(delay), "attempts": int(attempts)} if (
+            LABS[lab].convergence and key.startswith("fault.detect.")
+        ):
+            change = key.removeprefix("fault.detect.")
+            return f"{node} first observed the {change} change {delay:.3f} s after injection began on poll {attempts}"
+        case "fault.paths.probe" | "fault.paths.control", _, {"sequences": int(count), "errors": []} if (
+            LABS[lab].convergence and (path := check.get("evidence"))
+        ):
+            flow = check["id"].removeprefix("fault.paths.")
+            return f"{node} sent {count} {flow} sequences. Request and reply paths are in {path}"
         case "fault.state.during", _, {"value": {"view": str(view)}} as state if (
             (LABS[lab].svi or LABS[lab].case or LABS[lab].tenant_case) and view.startswith(f"faults/{scenario}/")
         ):
             line = f"{node} state during the fault is saved in {view}"
             match state:
                 case {"after_s": float(delay), "attempts": int(attempts)} if LABS[lab].case or LABS[lab].tenant_case:
-                    line += f" (matched {delay:.3f} s after injection finished on poll {attempts})"
+                    origin = "began" if LABS[lab].convergence else "finished"
+                    line += f" (matched {delay:.3f} s after injection {origin} on poll {attempts})"
             return line
         case "fault.state.after", _, {"after_s": float(delay), "attempts": int(attempts)} if LABS[lab].case or LABS[lab].tenant_case:
             return f"{node} matched the restored state {delay:.3f} s after repair began on poll {attempts}"

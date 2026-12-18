@@ -1902,6 +1902,25 @@ def test_convergence_control_labels(scenario, control):
         assert f"0/41 {control} control probes" in lab.observation(check, "07-failure-convergence", scenario)
 
 
+@pytest.mark.parametrize("node, key, value, fragment", [
+    ("leaf1", "path-confirmation", {"spine": "spine2"}, "probe requests used spine2 just before injection"),
+    ("leaf2", "detect.peer", {"after_s": 0.21, "attempts": 1}, "leaf2 first observed the peer change 0.210 s after injection began"),
+    ("leaf1", "state.during", {"value": {"view": "faults/vtep-down/1/observed.json"}, "after_s": 2.4, "attempts": 3},
+     "matched 2.400 s after injection began on poll 3"),
+    ("hosta", "paths.probe", {"sequences": 42, "errors": []}, "42 probe sequences"),
+    ("hosta", "paths.control", {"sequences": 41, "errors": []}, "41 control sequences"),
+])
+def test_convergence_reports_elapsed_time_and_points_to_each_packet_path(node, key, value, fragment):
+    path = "faults/vtep-down/1/" + key + ".json"
+    check = {"node": node, "id": "fault." + key, "observed": value, "evidence": path, "expected": {}}
+    line = lab.observation(check, "07-failure-convergence", "vtep-down")
+    assert line and fragment in line
+    if key.startswith("paths."):
+        assert path in line
+    if key != "state.during":
+        assert lab.observation(check, "04-symmetric-irb", "vtep-down") is None
+
+
 def test_convergence_stretched_summary_includes_both_blocked_destinations():
     flows = {"e to f": {"host": "hoste"}, "c to approved": {"host": "hostc"}, "c to rejected": {"host": "hostc"}}
     seen = {key: {"ping": {"transmitted": 3, "received": 0}} for key in flows}
