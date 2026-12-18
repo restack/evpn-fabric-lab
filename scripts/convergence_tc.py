@@ -78,6 +78,7 @@ class Harness:
         self.lab = lab
         self.ports: list[Port] = []
         self.undo: list[tuple[str, tuple[str, ...]]] = []
+        self._cleanup_result: bool | None = True
 
     def _read_port(self, port: Port) -> dict:
         run = self.lab.run
@@ -112,6 +113,8 @@ class Harness:
 
     def _install(self, node, command, restore):
         with handle_termination(defer=True):
+            # A lost reply requires a port check but grants no ownership.
+            self._cleanup_result = None
             if not self.lab.act(node, command):
                 raise RuntimeError(f"Could not install {node} {command}")
             self.undo.append((node, restore))
@@ -136,13 +139,14 @@ class Harness:
 
     def cleanup(self) -> bool:
         """Caller defers termination through all reversals and evidence writes."""
-        if not self.undo:
-            return True
+        if self._cleanup_result is not None:
+            return self._cleanup_result
         start = len(self.lab.events)
         while self.undo:
             node, command = self.undo.pop()
             self.lab.act(node, command, strict=False)
-        return self._check("cleanup", self.lab.events[start:])
+        self._cleanup_result = self._check("cleanup", self.lab.events[start:])
+        return self._cleanup_result
 
     def actions(self) -> list[fault.Action]:
         if self.lab.scenario not in SILENT:

@@ -227,3 +227,31 @@ def test_partial_setup_only_reverses_installed_resources(lab, scenario):
     assert [n for n, cmd in undone if "no neighbor" in cmd] == (["leaf1"] if scenario == "bfd-link" else [])
     assert h.cleanup()
     assert changes(lab) == undone
+
+
+@pytest.mark.parametrize(("resource", "install", "query", "leftover"), [
+    ("qdisc", "tc qdisc add dev eth1 clsact", "qdisc", '[{"kind":"noqueue"},{"kind":"clsact"}]'),
+    ("bfd", "neighbor 10.0.0.0 bfd", "show bfd peers json", '[{"peer":"10.0.0.0","status":"up"}]'),
+])
+def test_lost_install_reply_reports_unowned_state_without_deleting_it(lab, resource, install, query, leftover):
+    normal = lab.run.exec.side_effect
+
+    def execute(node, *args):
+        if node == "leaf1" and " ".join(args).endswith(install):
+            raise RuntimeError("lost reply")
+        return normal(node, *args)
+
+    lab.run.exec.side_effect = execute
+    h = Harness(lab)
+    with pytest.raises(RuntimeError, match="lost reply"):
+        h.prepare("spine1")
+    lab.run.exec.side_effect = lambda n, *a: leftover if n == "leaf1" and query in a else normal(n, *a)
+    assert not h.cleanup()
+    check = lab.checks[-1]
+    assert check["id"] == "fault.tc.cleanup" and not check["passed"]
+    assert check["observed"]["leaf1/eth1"][resource] != check["expected"]["leaf1/eth1"][resource]
+    assert check["observed"]["spine1/eth1"] == check["expected"]["spine1/eth1"]
+    assert not h.cleanup()
+    reversals = [(node, cmd) for node, cmd in changes(lab) if " del " in cmd or "no neighbor" in cmd]
+    assert reversals == ([] if resource == "qdisc" else [
+        ("spine1", "tc qdisc del dev eth1 clsact"), ("leaf1", "tc qdisc del dev eth1 clsact")])
