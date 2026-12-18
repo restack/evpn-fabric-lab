@@ -16,6 +16,8 @@ from scripts.runtime import OPTIONAL_CONVERGENCE, Interrupted, Run, handle_termi
 
 def _start(lab: fault.FaultRun, streams: dict, flows: dict) -> None:
     for name, flow in flows.items():
+        if flow.launch_delay_s:
+            time.sleep(flow.launch_delay_s)
         with handle_termination(defer=True):
             streams[name] = ping.Stream(lab.run, flow.node, flow.src, flow.dst, lab.dir / (name + ".log"),
                                         flow.payload, flow.pmtu, flow.pattern)

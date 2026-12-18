@@ -82,6 +82,22 @@ def trial(tmp_path, monkeypatch):
     return run
 
 
+@pytest.mark.parametrize("scenario", ["mtu-too-small", "l3rt-mismatch", "type5-withdraw"])
+def test_only_simultaneous_pings_from_one_host_to_one_destination_are_staggered(trial, monkeypatch, scenario):
+    lab = fault.FaultRun(trial, scenario)
+    streams, waits = {}, []
+    monkeypatch.setattr(runner, "time", SimpleNamespace(sleep=lambda delay: waits.append((tuple(streams), delay))))
+    flows = runner.convergence.flows(trial.manifest, scenario)
+    runner._start(lab, streams, flows)
+    assert tuple(streams) == ("probe", "control")
+    if scenario == "mtu-too-small":
+        contract = runner.timing.contract(flows["control"], scenario)
+        assert waits == [(("probe",), contract["interval_s"] / 2)]
+        assert contract["launch_delay_s"] == waits[0][1]
+    else:
+        assert waits == []
+
+
 def loaded(run):
     directory, = (run.path / "faults" / "active-uplink-down").iterdir()
     return directory, {r["id"]: r for r in json.loads((directory / "checks.json").read_text())}

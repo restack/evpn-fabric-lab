@@ -20,6 +20,7 @@ class Flow:
     expect: fault_probe.Outcome = "uninterrupted"
     payload: int = fault_probe.PAYLOAD_BYTES
     pmtu: str | None = None
+    launch_delay_s: float = 0.0
 
 
 def matches(expected: object, observed: object) -> bool:
@@ -88,7 +89,7 @@ def flows(m: dict, scenario: str) -> dict[str, Flow]:
             probe, control = host("hoste", "hostf", "ee"), ab
         case "mtu-too-small":
             probe = replace(ab, payload=edge(m, "hosta").mtu - ICMP_IPV4_HEADERS, pmtu="probe")
-            control = replace(ab, pattern="bb")
+            control = replace(ab, pattern="bb", launch_delay_s=fault_probe.INTERVAL_S / 2)
         case "type5-withdraw":
             probe, control = ce, ab
         case "l3rt-mismatch":
