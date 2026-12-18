@@ -95,6 +95,8 @@ def run(client: Run, scenario: str) -> list[dict]:
             try:
                 if not state.configs(lab, "before"):
                     raise RuntimeError("incomplete baseline running configurations")
+                if not lab.warm_gateways():
+                    return lab.checks
                 if scenario == "mtu-too-small":
                     tc.prepare("")
                 with cap:

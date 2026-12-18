@@ -15,6 +15,8 @@ def trial(tmp_path, monkeypatch):
 
     def execute(node, *cmd, **kwargs):
         seen.append((node, *cmd))
+        if cmd[0] == "ping" and node == getattr(run, "unreachable", None):
+            raise RuntimeError("gateway unreachable")
         if cmd == ("vtysh", "-c", "show running-config"):
             return f"hostname {node}\nrouter bgp 65100\nend\n"
         if cmd[-1] == "down" and run.change_error:
@@ -56,6 +58,7 @@ def trial(tmp_path, monkeypatch):
             self.status = {f"{n}-{dev}": {"complete": True} for n, dev in taps}
 
         def __enter__(self):
+            run.opened_after = len(seen)
             return self
 
         def __exit__(self, *args):
@@ -98,8 +101,8 @@ def test_only_simultaneous_pings_from_one_host_to_one_destination_are_staggered(
         assert waits == []
 
 
-def loaded(run):
-    directory, = (run.path / "faults" / "active-uplink-down").iterdir()
+def loaded(run, scenario="active-uplink-down"):
+    directory, = (run.path / "faults" / scenario).iterdir()
     return directory, {r["id"]: r for r in json.loads((directory / "checks.json").read_text())}
 
 
@@ -131,6 +134,35 @@ def test_real_dispatch_orders_evidence_around_the_selected_link(trial):
         assert json.loads((folder / f"{name}.json").read_text())["timing"]["marks"]["stop"] > 0
     assert (folder / "events.json").is_file()
     assert all((trial.path / p).is_file() for c in checks for p in c["evidence"].split())
+
+
+def test_refresh_both_tenants_before_starting_wire_capture(trial):
+    for tenant in [trial.manifest["irb"], *trial.manifest["tenancy"]["tenants"]]:
+        tenant["access"]["leaf2"]["gateway"] = "192.168.20.2"
+    fault.fault(trial, "spine-down")
+    folder, checks = loaded(trial, "spine-down")
+    commands = [(host, *fault.GATEWAY_PING, "-I", src, dst) for host, src, dst in (
+        ("hosta", "192.168.10.11", "192.168.10.1"),
+        ("hostb", "192.168.20.12", "192.168.20.2"),
+        ("hostc", "192.168.10.11", "192.168.10.1"),
+        ("hostd", "192.168.20.12", "192.168.20.2"),
+    )]
+    assert [cmd for cmd in trial.seen[:trial.opened_after] if cmd[1] == "ping"] == commands
+    refreshed = checks["fault.gateway"]
+    assert refreshed["passed"] and refreshed["expected"]["pings"] == list(map(list, commands))
+    assert refreshed["observed"] == json.loads((folder / "events.json").read_text())[:4]
+
+
+@pytest.mark.parametrize("host", ["hosta", "hostb", "hostc", "hostd"])
+def test_unreachable_gateway_stops_before_streams_or_changes(trial, host):
+    trial.unreachable = host
+    fault.fault(trial, "active-uplink-down")
+    _, checks = loaded(trial)
+    assert not checks["fault.gateway"]["passed"]
+    assert [row["node"] for row in checks["fault.gateway"]["observed"] if not row["ok"]] == [host]
+    assert "fault.inject" not in checks and "fault.state.before" not in checks
+    assert not trial.streams and not hasattr(trial, "opened_after")
+    assert checks["fault.config.restored"]["passed"]
 
 
 @pytest.mark.parametrize("stage", ["change", "during"])

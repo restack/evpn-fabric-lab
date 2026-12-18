@@ -178,10 +178,16 @@ class FaultRun:
         return event["ok"]
 
     def warm_gateways(self) -> bool:
-        if not self.tenant and not self.tenants:
+        if self.convergence:
+            m = self.run.manifest
+            ports = (t["access"][leaf] for t in m["tenancy"]["tenants"] for leaf in (LEAF, REMOTE))
+            targets = [(p["host"], m["nodes"][p["host"]]["ip"], p["gateway"]) for p in ports]
+        elif self.tenant or self.tenants:
+            warmed = self.tenants.tenants if self.tenants else (self.tenant,)
+            targets = [(a.host, a.ip, a.gateway) for t in warmed for a in (t.local, t.remote)]
+        else:
             return True
-        warmed = self.tenants.tenants if self.tenants else (self.tenant,)
-        pings = [(a.host, (*GATEWAY_PING, "-I", a.ip, a.gateway)) for t in warmed for a in (t.local, t.remote)]
+        pings = [(host, (*GATEWAY_PING, "-I", ip, gw)) for host, ip, gw in targets]
         first = len(self.events)
         for node, argv in pings:
             self.act(node, argv, strict=False)
