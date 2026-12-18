@@ -13,7 +13,8 @@ _COUNTER = re.compile(r"^(\d+) packets? (captured|received by filter|dropped by 
 
 
 class Capture:
-    def __init__(self, container: str, iface: str, seconds: int, *, bpf: str = f"udp port {VXLAN_PORT}") -> None:
+    def __init__(self, container: str, iface: str, seconds: int, *, bpf: str = f"udp port {VXLAN_PORT}",
+                 own_process_group: bool = False) -> None:
         self.iface = iface
         self.seconds = seconds
         self.proc = subprocess.Popen(
@@ -22,7 +23,7 @@ class Capture:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            process_group=0,
+            process_group=0 if own_process_group else None,
         )
         with selectors.DefaultSelector() as selector:
             selector.register(self.proc.stderr, selectors.EVENT_READ)

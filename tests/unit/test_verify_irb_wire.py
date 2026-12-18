@@ -139,7 +139,8 @@ def lab(monkeypatch):
                             interrupt=None)
 
     class FakeCapture:
-        def __init__(self, container, iface, seconds, *, bpf):
+        def __init__(self, container, iface, seconds, *, bpf, own_process_group=False):
+            assert own_process_group
             self.tap = f"{container.rsplit('-', 1)[1]} {iface}"
             self.listening = self.tap not in state.deaf
             self.frames = state.traffic[self.tap].pop(0) if state.traffic.get(self.tap) else []

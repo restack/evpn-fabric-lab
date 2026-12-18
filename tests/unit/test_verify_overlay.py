@@ -184,9 +184,10 @@ def fake_docker(tmp_path, monkeypatch):
     ("options", "bpf"),
     [
         ({}, ["udp", "port", "4789"]),
+        ({"own_process_group": True}, ["udp", "port", "4789"]),
         ({"bpf": "ip and host 10.254.0.11 and host 10.254.0.12"}, ["ip", "and", "host", "10.254.0.11", "and", "host", "10.254.0.12"]),
     ],
-    ids=["vxlan-default", "underlay-filter"],
+    ids=["vxlan-default", "independent-reader", "underlay-filter"],
 )
 def test_capture_runs_a_bounded_tcpdump_and_returns_its_pcap(fake_docker, monkeypatch, options, bpf):
     data = pcap([echo("hosta", "hostb", 8)])
@@ -197,7 +198,7 @@ def test_capture_runs_a_bounded_tcpdump_and_returns_its_pcap(fake_docker, monkey
     capture_group = os.getpgid(capture.proc.pid)
     out, log = capture.finish()
 
-    assert capture_group != os.getpgrp()
+    assert (capture_group != os.getpgrp()) == options.get("own_process_group", False)
     assert capture.listening
     assert out == data
     assert log.endswith("1 packet captured\n")

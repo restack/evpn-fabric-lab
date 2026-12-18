@@ -322,7 +322,7 @@ def _capture(session: Session, taps: tuple[Tap, ...],
     stimuli_s = None
     with handle_termination(defer=True) as deferred, ExitStack() as stack:
         for tap in taps:
-            capture = Capture(session.run.container(tap.node), tap.iface, WINDOW_S,
+            capture = Capture(session.run.container(tap.node), tap.iface, WINDOW_S, own_process_group=True,
                               bpf=UPLINK_BPF if tap.uplink else ACCESS_BPF)
             stack.callback(save, tap, capture)
             if deferred or not capture.listening:
