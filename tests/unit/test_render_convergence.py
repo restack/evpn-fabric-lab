@@ -71,7 +71,7 @@ def test_convergence_only_active_member_forwards(tmp_path):
         "bridge vlan add dev brmove vid 1 pvid untagged self",
         "bridge vlan add dev eth1 vid 1 pvid untagged",
     ]
-    assert "ip link set brmove mtu 1500 up" in script
+    assert "ip link set dev brmove mtu 1500 up" in script
     assert "ip address add 192.168.30.12/24 dev brmove" in script
 
 
@@ -106,6 +106,15 @@ def test_mobility_addresses_must_be_unicast_even_in_a_mixed_prefix(inventory, tm
         render.render(LAB, "address", tmp_path / "out")
 
 
+def test_bridge_named_like_a_link_option_is_explicit(inventory, tmp_path):
+    inventory["convergence"]["move_bridge"] = "mtu"
+    render.INVENTORY.write_text(yaml.safe_dump(inventory))
+    render.render(LAB, "keyword", tmp_path)
+    bootstrap = (tmp_path / "hostf/bootstrap.sh").read_text()
+    assert "ip link add name mtu address 02:00:00:00:07:12 type bridge" in bootstrap
+    assert "ip link set dev mtu mtu 1500 up" in bootstrap
+
+
 def test_overrides_follow_inventory_and_link_endpoints(inventory, tmp_path):
     inventory["overlay"]["asn"] = 65400
     inventory["mtu"] = {"access": 1400, "fabric": 1550}
@@ -137,7 +146,7 @@ def test_overrides_follow_inventory_and_link_endpoints(inventory, tmp_path):
     script = (tmp_path / "hostf/bootstrap.sh").read_text()
     assert "brtest address 02:00:00:00:07:32" in script
     assert "ip address add 172.16.30.32/26 dev brtest" in script
-    assert "ip link set brtest mtu 1400 up" in script
+    assert "ip link set dev brtest mtu 1400 up" in script
     assert "bridge vlan add dev eth17 vid 1 pvid untagged" in script
     assert "ip link set eth18 master brtest" in script
     assert "bridge vlan add dev eth18" not in script

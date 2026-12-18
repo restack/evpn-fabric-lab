@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eux
-ip link add {{ move_bridge }} address {{ mac }} type bridge vlan_filtering 1 vlan_default_pvid 0
+ip link add name {{ move_bridge }} address {{ mac }} type bridge vlan_filtering 1 vlan_default_pvid 0
 sysctl -w net.ipv6.conf.{{ move_bridge }}.disable_ipv6=1
 {% for member in members %}
 ip link set {{ member }} down
@@ -10,5 +10,5 @@ ip link set {{ member }} up
 {% endfor %}
 bridge vlan add dev {{ move_bridge }} vid 1 pvid untagged self
 bridge vlan add dev {{ active }} vid 1 pvid untagged
-ip link set {{ move_bridge }} mtu {{ mtu }} up
+ip link set dev {{ move_bridge }} mtu {{ mtu }} up
 ip address add {{ address }} dev {{ move_bridge }}
