@@ -245,12 +245,12 @@ def transitions(manifest, scenario):
 
 def check_states(path, manifest, scenario, checks):
     fabric = fault_evpn.Fabric.from_manifest(manifest, LEAF, REMOTE)
-    views = {}
+    views, folders = {}, {}
     for phase in PHASES:
         check = checks[f"fault.state.{phase}"]
         value = check["observed"]["value"]
         views[phase] = json.loads((path / value["view"]).read_text())
-        folder = (path / check["expected"]["view"]).parent
+        folder = folders[phase] = (path / check["expected"]["view"]).parent
         assert value["mismatch"] == {} and views[phase] == json.loads((path / check["expected"]["view"]).read_text())
         assert sorted(check["node"].split(",")) == sorted(views[phase]), check["node"]
         expected = fault_evpn.expect(fabric, scenario, phase)
@@ -263,6 +263,9 @@ def check_states(path, manifest, scenario, checks):
             raw[node] = {layer: file.read_text() for layer, file in files.items()}
         assert fault_evpn.observe(raw, fabric, commands) == views[phase], (scenario, phase)
     assert views["before"] == views["after"]
+    for leaf in nodes(manifest, "leaf"):
+        config = f"{leaf}/show-running-config.txt"
+        assert (folders["before"] / config).read_bytes() == (folders["after"] / config).read_bytes(), config
     changed = set(fault_evpn.diff(views["before"], views["during"]))
     assert changed == transitions(manifest, scenario), sorted(changed ^ transitions(manifest, scenario))
     return changed

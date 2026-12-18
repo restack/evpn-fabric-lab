@@ -389,9 +389,17 @@ def during_drifted(path, checks):
     view(path, checks, "during").write_text(json.dumps(data))
 
 
+def config_drifted(path, checks):
+    target = view(path, checks, "after").parent / "leaf2/show-running-config.txt"
+    text = target.read_text()
+    assert "  advertise-all-vni\n" in text
+    target.write_text(text.replace("  advertise-all-vni\n", "  advertise-all-vni\n  advertise-svi-ip\n"))
+
+
 STATE_CHANGES = {"no transition": copied_views("before", "during"), "not restored": copied_views("during", "after"),
                  "raw reply missing": first_raw_file_gone, "view differs from its expectation": during_drifted,
-                 "old import table": stale_imports, "unexpected flood destination": foreign_fdb}
+                 "old import table": stale_imports, "unexpected flood destination": foreign_fdb,
+                 "running config drifted": config_drifted}
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS)
