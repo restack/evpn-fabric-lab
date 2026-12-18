@@ -6,6 +6,7 @@
 - `leaf2-evpn.json` comes from Phase 0 on leaf2 after both hosts sent traffic. The EVPN tables retain leaf1's RD only. The FDB excerpt retains the two host MACs and the all-zero flood entry. The nested path arrays and field values come from FRR and iproute2.
 - `phase0.pcap` contains the first four UDP/4789 packets captured on leaf1's active uplink during a separate Phase 0 MTU check. The capture used a 256-byte snapshot length. It includes ARP and the headers of one ICMP request and its reply.
 - `static-access.pcap` and `static-uplink.pcap` show a single Lab 02 echo request entering leaf1 on `eth3` and leaving on `eth1`. Both retain the first 256 bytes. The request has identifier 9881 and sequence 1. The IP lengths are 1500 before encapsulation and 1550 after it. Both IP headers have DF set.
+- `static-mtu.pcap` comes from the Lab 02 `mtu-too-small` fault at revision `435763c`. It contains frames 1 and 2 from `wire-leaf1-eth3.pcap` in run `l2011001`, selected with `editcap -F pcap -r`. The first 256 bytes of each frame show request 27 and the ICMP error that quotes it.
 
 To reproduce the packet sample on a fresh Phase 0 run, start a capture on each leaf1 uplink before the first host ping. On leaf1, use `tcpdump -i eth1 -s 256 -w - udp port 4789` for the first uplink and `eth2` for the second. Save stdout to separate files. From host A, run `ping -I 192.168.10.11 -M do -s 1472 -c 3 192.168.10.12`. Inspect both files before selecting frames. The forward and return paths may differ.
 

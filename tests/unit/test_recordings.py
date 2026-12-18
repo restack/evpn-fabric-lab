@@ -81,3 +81,11 @@ def test_static_request_before_and_after_encapsulation():
         "dport": 4789,
         "vni": 10010,
     }
+
+
+def test_static_mtu_error_quotes_the_blocked_request():
+    request, error = [decode_access(frame) for frame in frames((FIXTURES / "static-mtu.pcap").read_bytes())]
+    assert request["kind"] == "icmp-echo-request" and request["inner_df"] and request["inner_len"] == 1500
+    assert error["kind"] == "icmp-frag-needed" and error["next_hop_mtu"] == 1450
+    assert (error["quoted_src"], error["quoted_dst"]) == (request["inner_src"], request["inner_dst"])
+    assert (error["quoted_id"], error["quoted_seq"]) == (request["icmp_id"], request["icmp_seq"]) == (56039, 27)
