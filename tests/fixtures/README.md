@@ -293,3 +293,21 @@ python3 -m pytest -q tests/unit/test_mh_wire.py
 tar -xOJf tests/fixtures/multihoming/windows.tar.xz steady/hosta-eth2.pcap |
   tcpdump -nn -r - 'udp dst port 45100'
 ```
+
+
+### Multihoming trials
+
+`multihoming/trials.tar.xz` contains 675 original files from the assisted
+`mhda66c086` deployment at `ada8456`. It includes the precheck for
+`member1-down` and the three fault directories for `member1-down`,
+`member2-down` and `df-preference`. Each fault retains both continuous
+flows and ten capture points on the lab interfaces. Only the archive
+headers are normalized. From that run directory, the extraction used
+
+```bash
+tar --mtime=@0 --owner=0 --group=0 --numeric-owner --sort=name \
+    -cJf /tmp/trials.tar.xz verify/20261218T214757419834Z faults
+```
+
+Run `python3 -m pytest -q tests/unit/test_lab06_evidence.py` from the
+repository root to replay the recordings against a fresh render.
