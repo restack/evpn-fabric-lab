@@ -48,8 +48,13 @@ class Uplink:
 class Action:
     node: str
     apply: tuple[str, ...]
-    restore: tuple[str, ...] = ()
+    restore: tuple[str, ...]
+    configure: tuple[tuple[str, ...], ...] = ()
     owned: Callable[[], bool] | None = None
+
+    @property
+    def commands(self) -> tuple[tuple[str, ...], ...]:
+        return (self.apply, *self.configure)
 
 
 def cut_spine_link(node: str, iface: str) -> Action:
@@ -378,9 +383,10 @@ def plan_vni_mismatch(lab: FaultRun) -> Plan | None:
     faulted = {vxlan: {**tunnel, "up": False}, spare: {**tunnel, "vni": m["vni"] + 1}}
     add = ("ip", "link", "add", spare, "address", mac, "mtu", str(tunnel["mtu"]), "master", s["bridge"], "type", "vxlan",
            "id", str(m["vni"] + 1), "local", lab.remote, "dstport", str(s["port"]), "nolearning", "df", s["df"])
-    actions = [Action(REMOTE, add, ("ip", "link", "del", "dev", spare), owned=lambda: lab.owns(REMOTE, spare, mac)),
-               Action(REMOTE, ("bridge", "fdb", "append", ZERO_MAC, "dev", spare, "dst", lab.local)),
-               Action(REMOTE, ("ip", "link", "set", "dev", spare, "up", "type", "bridge_slave", "learning", "off")),
+    configure = (("bridge", "fdb", "append", ZERO_MAC, "dev", spare, "dst", lab.local),
+                 ("ip", "link", "set", "dev", spare, "up", "type", "bridge_slave", "learning", "off"))
+    actions = [Action(REMOTE, add, ("ip", "link", "del", "dev", spare), configure,
+                      owned=lambda: lab.owns(REMOTE, spare, mac)),
                Action(REMOTE, ("ip", "link", "set", "dev", vxlan, "down"), ("ip", "link", "set", "dev", vxlan, "up"))]
     return static_plan(lab, REMOTE, lambda: lab.tunnels(REMOTE), baseline, faulted, actions)
 
@@ -436,11 +442,14 @@ def _inject(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan) -> None
     nodes = ",".join(sorted({a.node for a in plan.actions}))
     try:
         lab.since = stream.mark("inject")
+        start = len(lab.events)
         for action in plan.actions:
             applied.append(action)
-            lab.act(action.node, action.apply)
+            for argv in action.commands:
+                lab.act(action.node, argv)
         lab.since = stream.mark("injected")
-        lab.add("fault.inject", True, nodes, [[a.node, *a.apply] for a in plan.actions], lab.events[-len(applied):])
+        lab.add("fault.inject", True, nodes, [[a.node, *argv] for a in plan.actions for argv in a.commands],
+                lab.events[start:])
         plan.during()
         if plan.expect == "outage":
             time.sleep(max(0.0, stream.marks["injected"] + probe.SETTLE_S + OUTAGE_HOLD_S - time.monotonic()))
@@ -452,7 +461,7 @@ def _inject(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan) -> None
         with _handling(lambda signum, frame: deferred.append(signum), signal.SIGINT, signal.SIGTERM):
             lab.since = stream.mark("repair")
             first = len(lab.events)
-            undo = [(a.node, a.restore, a.owned) for a in reversed(applied) if a.restore]
+            undo = [(a.node, a.restore, a.owned) for a in reversed(applied)]
             undo += [(node, argv, None) for node, argv in plan.cleanup] if applied else []
             for node, argv, owned in undo:
                 lab.act(node, argv, strict=False, owned=owned)

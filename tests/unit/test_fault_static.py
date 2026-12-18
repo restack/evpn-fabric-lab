@@ -1,3 +1,4 @@
+import copy
 import json
 import re
 import signal
@@ -138,6 +139,9 @@ class Lab02:
 
     def changes(self):
         return [call for call in self.calls if not ({"-j", "kill"} & set(call))]
+
+    def state(self):
+        return copy.deepcopy((self.mtu, self.devices, self.flood, self.pmtu))
 
 
 class FakeStream:
@@ -324,20 +328,19 @@ def test_a_restore_without_proven_ownership_is_never_run_nor_counted(lab02, stub
 
 
 def test_a_failed_apply_is_restored_with_the_rest_before_cleanup(lab02, stub):
-    stub(lambda lab: fault.Plan("outage", [
-        fault.Action("leaf2", ("ip", "link", "set", "dev", "vxlan10010", "down"),
-                     ("ip", "link", "set", "dev", "vxlan10010", "up")),
-        fault.Action("leaf2", ("ip", "link", "set", "dev", "vxlan10010", "mtu", "1400")),
-        *drop_flood(lab).actions], lambda: None, lambda: None, cleanup=(("hosta", FLUSH), ("hostb", FLUSH))))
+    link, mtu = ("ip", "link", "set", "dev", "vxlan10010"), ("ip", "link", "set", "dev", "eth1", "mtu")
+    actions = [fault.Action("leaf2", (*link, "down"), (*link, "up")), fault.Action("leaf2", (*mtu, "1400"), (*mtu, "1600"))]
+    stub(lambda lab: fault.Plan("outage", [*actions, *drop_flood(lab).actions], lambda: None, lambda: None,
+                                cleanup=(("hosta", FLUSH), ("hostb", FLUSH))))
     lab02.fail = {"leaf1 bridge fdb del": RuntimeError("leaf1: `bridge fdb del` exited 2")}
+    before = lab02.state()
     checks = by_id(run_fault(lab02, "flood-entry-down"))
     assert checks["fault.error"]["observed"] == "RuntimeError: leaf1: `bridge fdb del` exited 2"
     assert "fault.inject" not in checks and checks["fault.restore"]["passed"]
-    assert [(n, *argv[-2:]) for n, *argv in lab02.changes()] == [
-        ("leaf2", "vxlan10010", "down"), ("leaf2", "mtu", "1400"), ("leaf1", "dst", VTEP["leaf2"]),
-        ("leaf1", "dst", VTEP["leaf2"]), ("leaf2", "vxlan10010", "up"), ("hosta", "flush", "cache"),
-        ("hostb", "flush", "cache")]
-    assert lab02.tunnel_up() and lab02.mtu["leaf1", "eth1"] == 1600
+    assert lab02.changes() == [("leaf2", *link, "down"), ("leaf2", *mtu, "1400"), ("leaf1", "bridge", "fdb", "del", *ROW),
+                               ("leaf1", "bridge", "fdb", "append", *ROW), ("leaf2", *mtu, "1600"), ("leaf2", *link, "up"),
+                               ("hosta", *FLUSH), ("hostb", *FLUSH)]
+    assert lab02.state() == before
 
 
 def test_static_and_link_faults_stay_in_their_labs(lab02, stub):
@@ -412,11 +415,30 @@ def test_vni_mismatch_moves_the_bridge_to_an_owned_next_vni_device_and_removes_o
     assert add == ("leaf2", "ip", "link", "add", "vxlan10011", "address", mac, "mtu", "1500", "master", "br10", "type",
                    "vxlan", "id", "10011", "local", VTEP["leaf2"], "dstport", "4789", "nolearning", "df", "set")
     assert rest == [("leaf2", *argv) for argv in VNI_SEQUENCE]
+    inject = checks["fault.inject"]
+    assert inject["expected"] == [[e["node"], *e["argv"]] for e in inject["observed"]] == [
+        list(c) for c in lab02.changes()[:4]]
     during = checks["fault.state.during"]["observed"]["value"]
     assert during["vxlan10010"]["up"] is False and during["vxlan10011"] == {**during["vxlan10010"], "vni": 10011, "up": True}
     assert states(checks, "vxlan10011") == {"before": None, "during": during["vxlan10011"], "after": None}
     assert set(lab02.devices["leaf2"]) == {"vxlan10010"} and lab02.tunnel_up()
     assert [c["tunnel_up"] for c in wire.calls] == [False]
+
+
+def test_a_failure_while_configuring_the_temporary_device_deletes_it_and_touches_nothing_else(lab02, wire):
+    before = lab02.state()
+    lab02.fail = {"leaf2 ip link set dev vxlan10011 up": RuntimeError("leaf2: `ip link set` exited 2")}
+    checks = by_id(run_fault(lab02, "vni-mismatch"))
+    assert checks["fault.error"]["observed"] == "RuntimeError: leaf2: `ip link set` exited 2"
+    add, *rest = lab02.changes()
+    assert add[:5] == ("leaf2", "ip", "link", "add", "vxlan10011")
+    assert rest == [("leaf2", *argv) for argv in (*VNI_SEQUENCE[:2], VNI_SEQUENCE[-1])]
+    events = saved(lab02, "events.json", "vni-mismatch")
+    assert [(e["node"], *e["argv"]) for e in events] == lab02.changes()
+    assert [e["ok"] for e in events] == [True, True, False, True]
+    restore = checks["fault.restore"]
+    assert restore["passed"] and restore["observed"]["restored"] == [["leaf2", "ip", "link", "del", "dev", "vxlan10011"]]
+    assert lab02.state() == before and wire.calls == [] and "fault.inject" not in checks
 
 
 @pytest.mark.parametrize("kind", ["dummy", "vxlan"])
