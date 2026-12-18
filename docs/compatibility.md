@@ -230,6 +230,16 @@ The two-member route check passed 0.142 seconds after repair began. Forwarding r
 
 To repeat the comparison, start `ip -ts monitor route nexthop link` and `tcpdump -n -i any -tt icmp` on leaf1 and both spines before `make fault`. On leaf1, sample `show bgp ipv4 unicast 10.254.0.12/32 json` and `show ip route 10.254.0.12/32 json` with `vtysh`. Compare the active flags and path counts with the packet timestamps in `probe.log`. The active spine, interface and sequence numbers can change.
 
+## What changed with overlapping tenants?
+
+The Lab 05 walkthrough ran both cases at `a1428bc`. Routed run `tcdf630a9fd` passed 64 baseline checks, 16 fault checks and 64 checks on each side of the fault. Stretched run `tc598fac4db` passed 68 checks. Both deployments were removed after collection.
+
+During `tenant-import-withdraw`, tenant A lost all 29 probes sent in the settled outage window. Tenant B replied to all 39 probes sent during injection and the hold. The first ICMP error from A's gateway arrived 0.156 seconds after injection began. The successful route poll ended 0.110 seconds after the injection commands completed. These timestamps mark different observations. Forwarding recovered 0.137 seconds after the first repair command. Both leaves' full running configurations matched their saved copies.
+
+The wire checks match all payload bytes, including the ping timestamp, across both tenants' access ports and the uplinks. They also reject a known host's ARP on another tenant's port or VNI. A successful overlapping-address ping alone does not prove isolation. See the [measured route and capture comparison](concepts/rd-rt-vrf.md).
+
+Separate development runs used access MTUs of 9,000 bytes in the routed case and 1,280 bytes in the stretched case. They changed VRF names, tables, VLANs, VNIs, addresses and access ports. The routed fault also exercised an alternate-RT collision. These Lab 05 probes contain 84-byte IP packets. Those runs verify configuration propagation and isolation, not jumbo-packet forwarding.
+
 ## Find the raw results
 
 Each run has its own `artifacts/<lab>/<run-id>/` directory outside Git.
