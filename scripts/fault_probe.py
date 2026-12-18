@@ -209,13 +209,16 @@ def assess(probes: list[Probe], marks: Marks, expect: Outcome) -> dict[str, tupl
 
 
 class Stream:
-    def __init__(self, run: Run, node: str, src: str, dst: str, log: Path):
+    def __init__(self, run: Run, node: str, src: str, dst: str, log: Path, payload: int = PAYLOAD_BYTES,
+                 pmtu: str | None = None):
         self.run, self.node, self.dst, self.log = run, node, dst, log
         argv = ["docker", "exec", run.container(node), "sh", "-c", 'echo "pid $$"; exec "$@"', "sh",
                 "ping", "-n", "-D", "-O", "-i", f"{INTERVAL_S:g}", "-W", f"{REPLY_DEADLINE_S:g}",
-                "-s", str(PAYLOAD_BYTES), "-c", str(int(MAX_STREAM_S / INTERVAL_S)), "-I", src, dst]
+                "-s", str(payload), *(["-M", pmtu] if pmtu else []),
+                "-c", str(int(MAX_STREAM_S / INTERVAL_S)), "-I", src, dst]
         self.wall_minus_monotonic = time.time() - time.monotonic()
         self.marks: Marks = {"start": time.monotonic()}
+        self.exited_early: int | None = None
         with log.open("wb") as out:
             self.proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, process_group=0)
 
@@ -236,6 +239,7 @@ class Stream:
 
     def stop(self) -> None:
         self.mark("stop")
+        self.exited_early = self.proc.poll()
         pid = _PID.search(self.log.read_text(errors="replace"))
         if pid and self.proc.poll() is None:
             try:
@@ -279,8 +283,8 @@ def capture_pings(run: Run, node: str, bpf: str, pings: dict[str, list[str]], se
                 break
             time.sleep(0.05)
         ready_s = round(time.monotonic() - start, 3)
-        for key, ping in pings.items() if ready else ():
-            results[key] = _ping(run, node, ping, out_dir / f"{prefix}-{node}-{key}.txt")
+        for key, argv in pings.items() if ready else ():
+            results[key] = ping(run, node, argv, out_dir / f"{prefix}-{node}-{key}.txt")
         pings_s = round(time.monotonic() - start, 3)
     finally:
         _finish(cap, seconds + 10)
@@ -288,7 +292,7 @@ def capture_pings(run: Run, node: str, bpf: str, pings: dict[str, list[str]], se
             "stdout": out.read_text(errors="replace"), "stderr": err.read_text(errors="replace")}
 
 
-def _ping(run: Run, node: str, argv: list[str], log: Path) -> dict:
+def ping(run: Run, node: str, argv: list[str], log: Path) -> dict:
     with log.open("wb") as out:
         proc = subprocess.Popen(["docker", "exec", run.container(node), *argv], stdin=subprocess.DEVNULL,
                                 stdout=out, stderr=subprocess.STDOUT)

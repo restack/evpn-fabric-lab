@@ -1,6 +1,7 @@
 from pytest import approx, raises
 
-from scripts.fault_probe import REPLY_DEADLINE_S, assess, parse_ping, tail_streak
+from scripts import fault_probe
+from scripts.fault_probe import REPLY_DEADLINE_S, Stream, assess, parse_ping, ping, tail_streak
 
 DST = "10.254.0.12"
 SEND_INTERVAL_S = 0.1
@@ -181,3 +182,71 @@ def test_drifted_or_unmeasured_clock_fails_even_when_every_window_passes():
 def test_unknown_outcome_is_rejected():
     with raises(ValueError, match="recovr"):
         assess(parse_ping(ping_log(40), DST, 0.0), marks(start=0.0, stop=4.05), "recovr")
+
+
+class FakeRun:
+    def __init__(self):
+        self.calls = []
+
+    def container(self, node):
+        return f"clab-t-{node}"
+
+    def exec(self, node, *argv, timeout=10):
+        self.calls.append((node, *argv))
+        return ""
+
+
+class FakeProcess:
+    def __init__(self, argv, stdout, text, code):
+        self.argv, self.returncode = argv, code
+        stdout.write(text.encode())
+        stdout.flush()
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+
+def spawn(monkeypatch, text, code):
+    started = []
+
+    def popen(argv, stdout=None, **_):
+        started.append(FakeProcess(argv, stdout, text, code))
+        return started[-1]
+
+    monkeypatch.setattr(fault_probe.subprocess, "Popen", popen)
+    return started
+
+
+def test_ping_reports_exit_and_counts_or_none_without_statistics(tmp_path, monkeypatch):
+    argv = ["ping", "-n", "-c", "3", "-I", "10.254.0.11", DST]
+    started = spawn(monkeypatch, "3 packets transmitted, 2 received, 33% packet loss\n", 1)
+    assert ping(FakeRun(), "leaf1", argv, tmp_path / "pinned.txt") == {"exit": 1, "transmitted": 3, "received": 2}
+    assert started[0].argv == ["docker", "exec", "clab-t-leaf1", *argv]
+    assert "2 received" in (tmp_path / "pinned.txt").read_text()
+    spawn(monkeypatch, "Error response from daemon: No such container\n", 1)
+    assert ping(FakeRun(), "leaf1", argv, tmp_path / "gone.txt") == {"exit": 1, "transmitted": None, "received": None}
+
+
+def test_stream_sends_the_requested_payload_and_path_mtu_mode(tmp_path, monkeypatch):
+    started = spawn(monkeypatch, "pid 7\n", None)
+    Stream(FakeRun(), "hosta", "192.168.10.11", "192.168.10.12", tmp_path / "small.log")
+    Stream(FakeRun(), "hosta", "192.168.10.11", "192.168.10.12", tmp_path / "large.log", payload=1472, pmtu="probe")
+    small, large = (p.argv[p.argv.index("ping"):] for p in started)
+    assert small[small.index("-s"):] == ["-s", "120", "-c", "3000", "-I", "192.168.10.11", "192.168.10.12"]
+    assert large[large.index("-s"):] == ["-s", "1472", "-M", "probe", "-c", "3000", "-I", "192.168.10.11", "192.168.10.12"]
+
+
+def test_stop_records_a_ping_that_exited_before_it_was_stopped(tmp_path, monkeypatch):
+    run = FakeRun()
+    spawn(monkeypatch, "pid 7\n", 1)
+    ended = Stream(run, "leaf1", "10.254.0.11", DST, tmp_path / "ended.log")
+    ended.stop()
+    assert ended.exited_early == 1 and run.calls == []
+    spawn(monkeypatch, "pid 7\n", None)
+    running = Stream(run, "leaf1", "10.254.0.11", DST, tmp_path / "running.log")
+    running.stop()
+    assert running.exited_early is None and run.calls == [("leaf1", "kill", "-INT", "7")]
+    assert ended.marks["stop"] <= running.marks["stop"] and "drift" in running.marks
