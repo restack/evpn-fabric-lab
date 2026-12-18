@@ -455,3 +455,36 @@ def test_a_signal_during_the_first_restore_cannot_skip_the_second(lab03, signum)
     assert (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)) == handlers
     checks = by_id(interrupted.value.checks)
     assert checks["fault.restore"]["passed"] and "fault.state.after" not in checks
+
+
+def test_imet_samples_both_lossless_streams_before_restoring(lab03, monkeypatch):
+    now = 0.0
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    clock = types.SimpleNamespace(monotonic=lambda: now, sleep=advance, strftime=fault.time.strftime, gmtime=fault.time.gmtime)
+
+    class Paced(fault_probe.Stream):
+        def __init__(self, run, node, src, dst, log, *args):
+            self.node, self.log, self.dst = node, log, dst
+            self.proc = types.SimpleNamespace(poll=lambda: None)
+            self.marks, self.wall_minus_monotonic, self.exited_early = {"start": now}, 0, None
+
+        def probes(self):
+            period = 0.011 if self.node == "leaf1" else 0.010
+            return [fault_probe.Probe(i + 1, sent, 0.00005) for i in range(100)
+                    if (sent := 0.003 + period * i) < now]
+
+        def stop(self):
+            self.marks.update(stop=now, drift=0)
+
+    monkeypatch.setattr(fault, "time", clock)
+    monkeypatch.setattr(fault_probe, "time", clock)
+    monkeypatch.setattr(fault_probe, "Stream", Paced)
+    checks = by_id(run_fault(lab03, "imet-withdraw"))
+    control = checks["fault.control.fault"]["observed"]
+    assert control["lost"] == 0
+    assert control["probes"] >= fault_probe.SUSTAINED_REPLIES
+    assert not failed(checks.values())

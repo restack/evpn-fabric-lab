@@ -517,8 +517,10 @@ def _inject(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan) -> None
         if plan.expect == "outage":
             time.sleep(max(0.0, stream.marks["injected"] + probe.SETTLE_S + OUTAGE_HOLD_S - time.monotonic()))
         else:
-            stream.wait_streak(stream.marks["injected"], probe.SUSTAINED_REPLIES, stream.marks["inject"] + probe.RECOVERY_BOUND_S
-                               + (probe.SUSTAINED_REPLIES + 1) * probe.INTERVAL_S + probe.REPLY_DEADLINE_S)
+            deadline = (stream.marks["inject"] + probe.RECOVERY_BOUND_S
+                        + (probe.SUSTAINED_REPLIES + 1) * probe.INTERVAL_S + probe.REPLY_DEADLINE_S)
+            for s in streams.values():
+                s.wait_streak(stream.marks["injected"], probe.SUSTAINED_REPLIES, deadline)
     finally:
         deferred: list[int] = []
         with _handling(lambda signum, frame: deferred.append(signum), signal.SIGINT, signal.SIGTERM):
