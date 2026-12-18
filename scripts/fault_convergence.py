@@ -14,13 +14,14 @@ from scripts.convergence_tc import Harness
 from scripts.runtime import OPTIONAL_CONVERGENCE, Interrupted, Run, handle_termination
 
 
-def _start(lab: fault.FaultRun, streams: dict, flows: dict) -> bool:
+def _start(lab: fault.FaultRun, streams: dict, flows: dict, *, identifiers: dict | None = None) -> bool:
     for name, flow in flows.items():
         if flow.launch_delay_s:
             time.sleep(flow.launch_delay_s)
         with handle_termination(defer=True):
+            options = {"identifier": identifiers[name]} if identifiers else {}
             streams[name] = ping.Stream(lab.run, flow.node, flow.src, flow.dst, lab.dir / (name + ".log"),
-                                        flow.payload, flow.pmtu, flow.pattern)
+                                        flow.payload, flow.pmtu, flow.pattern, **options)
     start = streams["probe"].marks["start"]
     for name, stream in streams.items():
         if not stream.wait_streak(start, ping.SUSTAINED_REPLIES, start + fault.BASELINE_DEADLINE_S):
@@ -39,16 +40,16 @@ def _stop(lab: fault.FaultRun, streams: dict) -> None:
             lab.error(exc, f"fault.{name}.stop")
 
 
-def _stream(lab: fault.FaultRun, name: str, flow: convergence.Flow, stream: ping.Stream, spine: str | None,
-            shared: dict) -> None:
+def stream_record(lab: fault.FaultRun, name: str, flow: convergence.Flow, stream: ping.Stream, shared: dict) -> dict:
     evidence = {"expect": flow.expect, "wall_minus_monotonic_s": stream.wall_minus_monotonic,
                 "marks": {**stream.marks, **shared}}
     record = {"log": lab.rel(name + ".log"), "timing": evidence, "exited_early": stream.exited_early}
     lab.save(name + ".json", record)
-    if not spine or not set(fault.PHASES).issubset(shared):
-        return
-    wire = lab.dir / "wire"
-    rows, errors = paths.replay(lab.run.manifest, lab.scenario, spine, wire, name, evidence)
+    return record
+
+
+def assess_stream(lab, name, flow, stream, record, rows, errors):
+    evidence = record["timing"]
     path = lab.save(name + ".paths.json", rows)
     result, problems = timing.assess(stream.log.read_text(), rows, evidence, flow, lab.scenario)
     errors.extend(problems)
@@ -58,19 +59,34 @@ def _stream(lab: fault.FaultRun, name: str, flow: convergence.Flow, stream: ping
     for key, (ok, rule, observed) in result.items():
         lab.add(f"fault.{name}.{key}", ok and stream.exited_early is None, flow.node,
                 {**rule, "ping_exit_before_stop": None}, {**observed, "ping_exit_before_stop": stream.exited_early}, ref)
+
+
+def _stream(lab: fault.FaultRun, name: str, flow: convergence.Flow, stream: ping.Stream, spine: str | None,
+            shared: dict) -> None:
+    record = stream_record(lab, name, flow, stream, shared)
+    if not spine or not set(fault.PHASES).issubset(shared):
+        return
+    wire = lab.dir / "wire"
+    evidence = record["timing"]
+    rows, errors = paths.replay(lab.run.manifest, lab.scenario, spine, wire, name, evidence)
+    assess_stream(lab, name, flow, stream, record, rows, errors)
     if lab.scenario == "mtu-too-small" and name == "probe":
         expected, actual = mtu.judge(lab.run.manifest, wire, spine, evidence)
         lab.add("fault.outer-df", convergence.matches(expected, actual), spine, expected, actual)
 
 
-def _record(lab, cap, streams, flows, spine):
+def capture_check(lab, cap, nodes):
     if cap is not None and cap.status:
         expected = {f"{n}-{iface}": True for n, iface in cap.taps}
         complete = {key: value["complete"] for key, value in cap.status.items()}
-        lab.add("fault.capture", convergence.matches(expected, complete), "leaf1,leaf2,border1", expected,
+        lab.add("fault.capture", convergence.matches(expected, complete), nodes, expected,
                 complete, lab.save("capture.json", cap.status))
     elif cap is not None:
-        lab.add("fault.capture", False, "leaf1,leaf2,border1", "complete capture", "capture did not finish")
+        lab.add("fault.capture", False, nodes, "complete capture", "capture did not finish")
+
+
+def _record(lab, cap, streams, flows, spine):
+    capture_check(lab, cap, "leaf1,leaf2,border1")
     shared = {k: v for k, v in streams["probe"].marks.items() if k in fault.PHASES} if streams else {}
     for name, stream in streams.items():
         try:
