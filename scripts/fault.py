@@ -101,7 +101,7 @@ def irb_flows(t: irb.Tenant) -> tuple[tuple[str, str, str], tuple[str, str, str]
 class FaultRun:
     def __init__(self, run: Run, scenario: str):
         m, nodes = run.manifest, run.manifest["nodes"]
-        self.convergence = bool(m.get("convergence"))
+        self.convergence = bool(m.get("convergence") or m.get("multihoming"))
         self.tenant = (irb.Tenant.from_manifest(m, scenario, LEAF, REMOTE)
                        if scenario in irb.FAULTS and not self.convergence else None)
         self.tenants = tenants.Fabric.from_manifest(m) if scenario == tenants.SCENARIO else None
@@ -669,6 +669,10 @@ def _record(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan | None) 
 
 def fault(run: Run, scenario: str) -> list[dict]:
     spec = LABS.get(run.manifest.get("lab"))
+    if spec and spec.multihoming:
+        from scripts import fault_mh
+
+        return fault_mh.run(run, scenario)
     if spec and spec.convergence:
         from scripts import fault_convergence
 
@@ -676,7 +680,8 @@ def fault(run: Run, scenario: str) -> list[dict]:
     if scenario not in SCENARIOS:
         raise ValueError(f"unknown fault scenario {scenario!r}; expected one of: {', '.join(SCENARIOS)}")
     lab_name, overlay = run.manifest.get("lab"), run.manifest.get("overlay")
-    if (spec is None or run.manifest.get("convergence") or scenario not in spec.scenarios or overlay != spec.overlay
+    if (spec is None or run.manifest.get("convergence") or run.manifest.get("multihoming")
+            or scenario not in spec.scenarios or overlay != spec.overlay
             or scenario in L2_FAULTS and not (overlay == "ibgp" and spec.svi and run.manifest.get("svi"))):
         raise ValueError(f"{scenario} does not apply to lab {lab_name!r} with overlay {overlay!r}")
     lab = FaultRun(run, scenario)

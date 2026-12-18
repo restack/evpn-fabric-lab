@@ -1069,7 +1069,7 @@ def require_repaired(run: Run) -> None:
 
 
 def fault(run: Run, scenario: str, timeout: float) -> bool:
-    if LABS[run.lab].convergence:
+    if LABS[run.lab].convergence or LABS[run.lab].multihoming:
         require_repaired(run)
     step = {"command": "fault", "scenario": scenario, "attempt": stamp()}
     options = {"learn": False} if LABS[run.lab].svi else {}
