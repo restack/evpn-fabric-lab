@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import difflib
 import json
 import re
 from collections.abc import Callable
@@ -424,6 +425,22 @@ def _save_raw(folder: Path, raw: dict, commands: dict) -> None:
             _write(folder / node / name, out if isinstance(out, str) else f"{out}\n")
 
 
+def _drift(lab: FaultRun, raw: dict, commands: dict, leaves: dict) -> dict[str, list[str]]:
+    found = {}
+    for leaf in leaves:
+        name = f"{leaf}/{response_file('config', commands[leaf]['config'])}"
+        try:
+            before = (lab.dir / "fault.state.before" / name).read_bytes().decode()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ValueError(f"{leaf} has no readable running config saved before the fault: {exc}") from exc
+        lines = list(difflib.unified_diff(before.split("\n"), raw[leaf]["config"].split("\n"),
+                                          lab.rel(f"fault.state.before/{name}"), lab.rel(f"fault.state.after/{name}"),
+                                          lineterm="", n=0))
+        if lines:
+            found[name] = lines
+    return found
+
+
 def check_state(lab: FaultRun, phase: Phase) -> bool:
     from scripts.fault import EVPN_WITHDRAW_DEADLINE_S, LEAF, REMOTE
 
@@ -446,7 +463,10 @@ def check_state(lab: FaultRun, phase: Phase) -> bool:
         last.clear()
         last["raw"] = fetch(lab.run, commands)
         last["view"] = observe(last["raw"], fab, commands)
-        return {"view": lab.rel(f"{check_id}/observed.json"), "mismatch": diff(expected, last["view"])}
+        mismatch = diff(expected, last["view"])
+        if phase == "after":
+            mismatch |= _drift(lab, last["raw"], commands, fab.leaves)
+        return {"view": lab.rel(f"{check_id}/observed.json"), "mismatch": mismatch}
 
     deadline = {"before": None, "during": EVPN_WITHDRAW_DEADLINE_S, "after": probe.RESTORE_BOUND_S}[phase]
     passed = lab.poll_check(check_id, ",".join(commands), {"view": lab.rel(f"{check_id}/expected.json"), "mismatch": {}},

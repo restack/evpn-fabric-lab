@@ -436,6 +436,37 @@ def test_saves_compared_views_and_raw_responses(tmp_path, rendered):
     assert json.loads((folder / "leaf1" / "show-evpn-vni-10010-json.json").read_text())["numRemoteVteps"] == 1
 
 
+@pytest.mark.parametrize("node,edit,changed", [
+    ("leaf1", lambda text: text.replace("  advertise-all-vni\n", "  advertise-all-vni\n  route-target import 65530:10011\n"),
+     ["+  route-target import 65530:10011"]),
+    ("leaf2", lambda text: text.replace("  exit-vni\n", "  exit-vni\n  vni 10011\n  exit-vni\n"), ["+  vni 10011", "+  exit-vni"]),
+    ("leaf2", lambda text: text.removesuffix("\n"), ["-"]),
+], ids=["global import RT", "empty vni block", "final newline"])
+def test_after_needs_each_running_config_as_saved_before(tmp_path, rendered, node, edit, changed):
+    run = lab(tmp_path, rendered, "rt-mismatch")
+    assert fault_evpn.check_state(run, "before"), mismatch(run)
+    calls = len(run.run.calls)
+    run.run.patches[node, "show running-config"] = edit
+    assert not fault_evpn.check_state(run, "after")
+    name = f"{node}/show-running-config.txt"
+    [(key, lines)] = mismatch(run).items()
+    assert key == name and lines[:2] == [f"--- {run.rel('fault.state.before/' + name)}",
+                                         f"+++ {run.rel('fault.state.after/' + name)}"]
+    assert [line for line in lines[2:] if not line.startswith("@@")] == changed
+    assert [c["id"] for c in run.checks] == ["fault.state.before", "fault.state.after"] and len(run.run.calls) == 2 * calls
+
+
+@pytest.mark.parametrize("saved", [None, b"\xff"], ids=["missing", "not text"])
+def test_after_fails_closed_without_a_readable_config_from_before(tmp_path, rendered, saved):
+    run = lab(tmp_path, rendered, "imet-withdraw")
+    assert fault_evpn.check_state(run, "before"), mismatch(run)
+    before = run.dir / "fault.state.before" / "leaf2" / "show-running-config.txt"
+    before.unlink() if saved is None else before.write_bytes(saved)
+    assert not fault_evpn.check_state(run, "after")
+    assert mismatch(run).startswith("leaf2 has no readable running config saved before the fault: ")
+    assert (run.dir / "fault.state.after" / "leaf2" / "show-running-config.txt").read_text() == run.run.config("leaf2")
+
+
 def files(root):
     return {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*") if path.is_file()}
 
