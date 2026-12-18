@@ -368,6 +368,21 @@ def first_raw_file_gone(path, checks):
     next(view(path, checks, "during").parent.joinpath("leaf1").iterdir()).unlink()
 
 
+def stale_imports(path, checks):
+    table = "leaf1/show-bgp-vni-10010-json.json"
+    old = view(path, checks, "before").parent / table
+    current = view(path, checks, "during").parent / table
+    assert old.read_bytes() != current.read_bytes()
+    current.write_bytes(old.read_bytes())
+
+
+def foreign_fdb(path, checks):
+    target = view(path, checks, "after").parent / "leaf1/bridge-j-fdb-show.json"
+    rows = json.loads(target.read_text())
+    rows.append({"ifname": "vx0", "mac": "00:00:00:00:00:00", "dst": "192.0.2.1", "src_vni": 10010, "flags": ["self"]})
+    target.write_text(json.dumps(rows))
+
+
 def during_drifted(path, checks):
     data = json.loads(view(path, checks, "during").read_text())
     data["leaf1"]["zebra"]["her"] = [["192.0.2.1", "HER"]]
@@ -375,7 +390,8 @@ def during_drifted(path, checks):
 
 
 STATE_CHANGES = {"no transition": copied_views("before", "during"), "not restored": copied_views("during", "after"),
-                 "raw reply missing": first_raw_file_gone, "view differs from its expectation": during_drifted}
+                 "raw reply missing": first_raw_file_gone, "view differs from its expectation": during_drifted,
+                 "old import table": stale_imports, "unexpected flood destination": foreign_fdb}
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS)

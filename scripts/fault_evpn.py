@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Literal
 from scripts import fault_parse as parse
 from scripts import fault_probe as probe
 from scripts.verify_overlay import ZERO_MAC, remote_vteps, vxlan_path
-from scripts.verify_underlay import node_links, nodes
+from scripts.verify_underlay import fabric_links, node_links, nodes
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -51,17 +51,16 @@ class Fabric:
     legs: list[list[str]]
 
     @classmethod
-    def of(cls, lab: FaultRun) -> Fabric:
-        m = lab.run.manifest
+    def from_manifest(cls, m: dict, local: str, remote: str) -> Fabric:
         leaves = {}
         for name in nodes(m, "leaf"):
             info = m["nodes"][name]
             hosts = {m["nodes"][link.peer]["mac"]: link.interface for link in node_links(m, name)
                      if m["nodes"][link.peer]["role"] == "host"}
             leaves[name] = Leaf(info["router_id"], info["vtep"], info["rd"], info["asn"], hosts)
-        by_vtep = {leaf.vtep: name for name, leaf in leaves.items()}
+        legs = sorted(([link.peer_ip, link.interface] for link in fabric_links(m, local)), key=str)
         return cls(m["evpn"], m["svi"]["ifname"], leaves, {s: m["nodes"][s]["router_id"] for s in nodes(m, "spine")},
-                   by_vtep[lab.local], by_vtep[lab.remote], sorted(([u.next_hop, u.leaf_if] for u in lab.uplinks), key=str))
+                   local, remote, legs)
 
 
 def alt_rt(evpn: dict) -> str:
@@ -408,20 +407,27 @@ def _write(path: Path, data: object) -> None:
     path.write_text(data if isinstance(data, str) else json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
+def response_file(layer: str, argv: tuple[str, ...], *, failed: bool = False) -> str:
+    words = argv[2:] if argv[0] == "vtysh" else argv
+    name = re.sub(r"[^A-Za-z0-9.]+", "-", " ".join(words)).strip("-")
+    return name + (".err" if failed else ".txt" if layer == "config" else ".json")
+
+
+def commands_for(view: View, vni: int) -> dict[str, dict[str, tuple[str, ...]]]:
+    return {node: {layer: command(layer, vni) for layer in layers} for node, layers in view.items()}
+
+
 def _save_raw(folder: Path, raw: dict, commands: dict) -> None:
     for node, layers in raw.items():
         for layer, out in layers.items():
-            argv = commands[node][layer]
-            words = argv[2:] if argv[0] == "vtysh" else argv
-            name = re.sub(r"[^A-Za-z0-9.]+", "-", " ".join(words)).strip("-")
-            kind = ".err" if isinstance(out, RuntimeError) else ".txt" if layer == "config" else ".json"
-            _write(folder / node / (name + kind), out if isinstance(out, str) else f"{out}\n")
+            name = response_file(layer, commands[node][layer], failed=isinstance(out, RuntimeError))
+            _write(folder / node / name, out if isinstance(out, str) else f"{out}\n")
 
 
 def check_state(lab: FaultRun, phase: Phase) -> bool:
-    from scripts.fault import EVPN_WITHDRAW_DEADLINE_S
+    from scripts.fault import EVPN_WITHDRAW_DEADLINE_S, LEAF, REMOTE
 
-    check_id, fab = f"fault.state.{phase}", Fabric.of(lab)
+    check_id, fab = f"fault.state.{phase}", Fabric.from_manifest(lab.run.manifest, LEAF, REMOTE)
     folder = lab.dir / check_id
     try:
         folder.mkdir()
@@ -432,8 +438,7 @@ def check_state(lab: FaultRun, phase: Phase) -> bool:
         expected = expect(fab, lab.scenario, phase)
     except ValueError as exc:
         return lab.add(check_id, False, fab.local, "a reversible Lab 03 fault", {"error": str(exc)})
-    vni = fab.evpn["vni"]
-    commands = {node: {layer: command(layer, vni) for layer in layers} for node, layers in expected.items()}
+    commands = commands_for(expected, fab.evpn["vni"])
     _write(folder / "expected.json", expected)
     last: dict = {}
 

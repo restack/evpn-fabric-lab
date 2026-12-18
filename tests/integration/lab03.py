@@ -3,9 +3,8 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from scripts import verify_arp
+from scripts import fault_evpn, verify_arp
 from scripts.fault import LEAF, REMOTE, undo
-from scripts.fault_evpn import diff
 from scripts.fault_imet import ARPING_COUNT, MIN_PAIRS, arping_counts, unicast_pairs
 from scripts.fault_wire import edge
 from scripts.lab import check_identity, now, open_run, require_running, write_json
@@ -245,6 +244,7 @@ def transitions(manifest, scenario):
 
 
 def check_states(path, manifest, scenario, checks):
+    fabric = fault_evpn.Fabric.from_manifest(manifest, LEAF, REMOTE)
     views = {}
     for phase in PHASES:
         check = checks[f"fault.state.{phase}"]
@@ -253,11 +253,17 @@ def check_states(path, manifest, scenario, checks):
         folder = (path / check["expected"]["view"]).parent
         assert value["mismatch"] == {} and views[phase] == json.loads((path / check["expected"]["view"]).read_text())
         assert sorted(check["node"].split(",")) == sorted(views[phase]), check["node"]
-        for node, layers in views[phase].items():
-            raw = sorted(item.suffix for item in (folder / node).iterdir())
-            assert raw == sorted(".txt" if layer == "config" else ".json" for layer in layers), (phase, node, raw)
+        expected = fault_evpn.expect(fabric, scenario, phase)
+        assert views[phase] == expected, (scenario, phase)
+        commands = fault_evpn.commands_for(expected, manifest["evpn"]["vni"])
+        raw = {}
+        for node, layers in commands.items():
+            files = {layer: folder / node / fault_evpn.response_file(layer, argv) for layer, argv in layers.items()}
+            assert set(files.values()) == set((folder / node).iterdir()), (phase, node)
+            raw[node] = {layer: file.read_text() for layer, file in files.items()}
+        assert fault_evpn.observe(raw, fabric, commands) == views[phase], (scenario, phase)
     assert views["before"] == views["after"]
-    changed = set(diff(views["before"], views["during"]))
+    changed = set(fault_evpn.diff(views["before"], views["during"]))
     assert changed == transitions(manifest, scenario), sorted(changed ^ transitions(manifest, scenario))
     return changed
 
