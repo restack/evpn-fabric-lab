@@ -1,8 +1,12 @@
+import os
+import signal
 import struct
+import sys
+from types import SimpleNamespace
 
 import pytest
 
-from scripts.convergence_capture import records, status
+from scripts.convergence_capture import Capture, records, status
 
 TAPS = (("leaf1", "eth1"), ("leaf1", "eth2"))
 FRAME = bytes(range(64))
@@ -82,3 +86,97 @@ def test_status_cross_checks_counters_with_complete_frames(tmp_path, data):
     (tmp_path / "leaf1-eth1.log").write_text(READY + COUNTS)
     result = status(tmp_path, TAPS)["leaf1-eth1"]
     assert not result["complete"] and result["error"]
+
+
+@pytest.fixture
+def run(tmp_path, monkeypatch):
+    docker = tmp_path / "docker"
+    docker.write_text("""#!/bin/sh
+[ "$1 $2 $3" = "exec -i clab-leaf1" ] || exit 2
+shift 3
+exec "$@"
+""")
+    tcpdump = tmp_path / "tcpdump"
+    tcpdump.write_text(f"""#!{sys.executable}
+import signal
+import sys
+import time
+from pathlib import Path
+
+iface = sys.argv[sys.argv.index("-i") + 1]
+assert "-U" in sys.argv and "--immediate-mode" in sys.argv
+assert sys.argv[sys.argv.index("-s") + 1] == "0"
+assert sys.argv[sys.argv.index("-w") + 1] == "-"
+assert all(x in " ".join(sys.argv) for x in ("icmp", "arp", "4789", "0x3fff"))
+directory = Path(__file__).parent
+
+def stop(*args):
+    print("4096 packets captured", file=sys.stderr)
+    print("4096 packets received by filter", file=sys.stderr)
+    print("0 packets dropped by kernel", file=sys.stderr)
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+sys.stdout.buffer.write({header()!r} + {packet()!r} * 4096)
+sys.stdout.flush()
+if iface in ("broken", "delayed"):
+    sibling = "eth1" if iface == "broken" else "early"
+    while not (directory / (sibling + ".ready")).exists():
+        time.sleep(0.01)
+    if iface == "broken":
+        sys.exit("tcpdump: no such device")
+    time.sleep(0.05)
+print({READY!r}.replace("eth1", iface), end="", file=sys.stderr)
+(directory / (iface + ".ready")).touch()
+if iface == "early":
+    stop()
+signal.pause()
+""")
+    docker.chmod(0o700)
+    tcpdump.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    return SimpleNamespace(container=lambda node: f"clab-{node}")
+
+
+def test_all_large_taps_are_readable_before_exit_and_replay_afterwards(tmp_path, run):
+    capture = Capture(run, tmp_path, TAPS)
+    with capture as active:
+        assert active is capture
+        for node, iface in TAPS:
+            assert sum(1 for _ in records(tmp_path / f"{node}-{iface}.pcap", live=True)) == 4096
+    assert capture.status == status(tmp_path, TAPS)
+    assert all(tap["complete"] for tap in capture.status.values())
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+def test_signal_stops_all_and_restores_handler(tmp_path, run, sig):
+    previous = signal.signal(sig, signal.default_int_handler)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            with Capture(run, tmp_path, TAPS) as capture:
+                signal.raise_signal(sig)
+        assert signal.getsignal(sig) == signal.default_int_handler
+        assert len(capture.status) == 2 and all(tap["complete"] for tap in capture.status.values())
+    finally:
+        signal.signal(sig, previous)
+
+
+def test_startup_failure_stops_healthy_sibling_and_retains_error(tmp_path, run):
+    taps = (TAPS[0], ("leaf1", "broken"))
+    capture = Capture(run, tmp_path, taps)
+    with pytest.raises(RuntimeError, match="leaf1-broken"):
+        with capture:
+            pytest.fail("started without every tap")
+    assert capture.status["leaf1-eth1"]["complete"]
+    assert not capture.status["leaf1-broken"]["complete"]
+    assert capture.status == status(tmp_path, taps)
+
+
+def test_early_clean_exit_is_not_a_healthy_capture(tmp_path, run):
+    taps = (("leaf1", "early"), ("leaf1", "delayed"))
+    capture = Capture(run, tmp_path, taps)
+    with pytest.raises(RuntimeError, match="leaf1-early"):
+        with capture:
+            pytest.fail("one tcpdump exited before the others started")
+    assert not capture.status["leaf1-early"]["complete"]
+    assert capture.status == status(tmp_path, taps)
