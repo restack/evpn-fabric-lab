@@ -27,9 +27,15 @@ class LabSpec:
     svi: bool = False
     case: Literal["routed", "external", "stretched"] | None = None
     tenant_case: Literal["routed", "stretched"] | None = None
+    convergence: bool = False
 
 
 LINK_FAULTS = ("active-uplink-down", "both-uplinks-down", "spine-down")
+CORE_CONVERGENCE = (
+    "active-uplink-down", "spine-down", "overlay-peer-down", "vtep-down", "l3rt-mismatch",
+    "vni-mismatch", "mtu-too-small", "mac-move", "type5-withdraw",
+)
+OPTIONAL_CONVERGENCE = ("silent-link", "bfd-link")
 IRB_MODULES = ("veth", "bridge", "vxlan", "8021q", "vrf")
 IRB_OPTIONS = ("CONFIG_BRIDGE_VLAN_FILTERING", "CONFIG_NET_L3_MASTER_DEV")
 LABS = {
@@ -47,6 +53,9 @@ LABS = {
     "04-irb-stretched": LabSpec("i4c", "ibgp", (*IRB_MODULES, "macvlan"), (), IRB_OPTIONS, case="stretched"),
     "05-multi-tenancy": LabSpec("t5r", "ibgp", IRB_MODULES, ("tenant-import-withdraw",), IRB_OPTIONS, tenant_case="routed"),
     "05-multi-tenancy-stretched": LabSpec("t5s", "ibgp", (*IRB_MODULES, "macvlan"), (), IRB_OPTIONS, tenant_case="stretched"),
+    "07-failure-convergence": LabSpec(
+        "f7", "ibgp", IRB_MODULES, CORE_CONVERGENCE + OPTIONAL_CONVERGENCE, IRB_OPTIONS, tenant_case="routed", convergence=True,
+    ),
 }
 SCENARIOS = {lab: spec.scenarios for lab, spec in LABS.items()}
 _RUN_ID = re.compile(r"[a-z0-9]{1,12}")

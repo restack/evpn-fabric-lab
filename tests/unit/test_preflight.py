@@ -15,8 +15,10 @@ def stat_result(mode, uid):
 
 
 SETUID_ROOT = stat_result(stat.S_IFREG | stat.S_ISUID | 0o755, 0)
-LAB04 = ("04-symmetric-irb", "04-irb-external", "04-irb-stretched")
-LAB05 = ("05-multi-tenancy", "05-multi-tenancy-stretched")
+IRB_LABS = (
+    "04-symmetric-irb", "04-irb-external", "04-irb-stretched",
+    "05-multi-tenancy", "05-multi-tenancy-stretched", "07-failure-convergence",
+)
 
 
 def test_kernel_module_status_without_loading_anything(tmp_path):
@@ -117,7 +119,7 @@ def test_report_passes_on_a_capable_host_and_lists_running_labs(host, lab):
     assert all({"id", "passed", "node", "expected", "observed", "evidence"} <= c.keys() for c in report["checks"])
 
 
-@pytest.mark.parametrize("lab", ["00-compatibility", "02-static-vxlan", "03-evpn-l2", *LAB04, *LAB05])
+@pytest.mark.parametrize("lab", ["00-compatibility", "02-static-vxlan", "03-evpn-l2", *IRB_LABS])
 def test_report_fails_on_unpinned_containerlab_and_missing_kernel_feature(host, lab):
     answers, root = host
     answers[("containerlab", "version")] = "0.77.0"
@@ -155,8 +157,8 @@ def test_lab03_needs_the_8021q_module_for_its_vlan_interfaces(host, status):
 
 
 @pytest.mark.parametrize(("module", "needed_by"), [
-    ("8021q", ("03-evpn-l2", *LAB04, *LAB05)),
-    ("vrf", (*LAB04, *LAB05)),
+    ("8021q", ("03-evpn-l2", *IRB_LABS)),
+    ("vrf", IRB_LABS),
     ("macvlan", ("04-irb-stretched", "05-multi-tenancy-stretched")),
 ])
 def test_only_the_labs_that_create_the_device_need_its_module(host, module, needed_by):
@@ -201,7 +203,7 @@ def test_report_fails_without_network_namespaces_or_ipv4_multipath(host, lab, pr
     assert failed(report) == [check_id]
 
 
-@pytest.mark.parametrize("lab", ["00-compatibility", "03-evpn-l2", *LAB04, *LAB05])
+@pytest.mark.parametrize("lab", ["00-compatibility", "03-evpn-l2", *IRB_LABS])
 def test_disabled_bridge_vlan_filtering_fails_the_vlan_aware_labs(host, lab):
     _, root = host
     (root / "boot/config-7.0.0").write_text(f"# {VLAN_FILTERING} is not set\n{L3_MASTER}=y\n")
@@ -219,7 +221,7 @@ def test_disabled_bridge_vlan_filtering_fails_the_vlan_aware_labs(host, lab):
 @pytest.mark.parametrize(("lab", "options"), [
     ("00-compatibility", [VLAN_FILTERING]),
     ("03-evpn-l2", [VLAN_FILTERING]),
-    *((lab, [VLAN_FILTERING, L3_MASTER]) for lab in (*LAB04, *LAB05)),
+    *((lab, [VLAN_FILTERING, L3_MASTER]) for lab in IRB_LABS),
 ])
 def test_unknown_kernel_config_warns_without_failing_the_vlan_aware_labs(host, lab, options):
     _, root = host
@@ -232,10 +234,10 @@ def test_unknown_kernel_config_warns_without_failing_the_vlan_aware_labs(host, l
     assert all("/boot/config-7.0.0" in w["observed"] for w in warnings)
 
 
-def test_only_lab04_and_lab05_need_l3_master_devices_for_their_tenant_vrfs(host):
+def test_only_irb_labs_need_l3_master_devices_for_their_tenant_vrfs(host):
     _, root = host
     (root / "boot/config-7.0.0").write_text(f"{VLAN_FILTERING}=y\n# {L3_MASTER} is not set\n")
     for lab in LABS:
         report = preflight.run(lab, root, require_images=False)
-        assert failed(report) == ([f"preflight.kernel.{L3_MASTER}"] if lab in (*LAB04, *LAB05) else []), lab
-        assert report["passed"] is (lab not in (*LAB04, *LAB05))
+        assert failed(report) == ([f"preflight.kernel.{L3_MASTER}"] if lab in IRB_LABS else []), lab
+        assert report["passed"] is (lab not in IRB_LABS)

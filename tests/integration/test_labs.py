@@ -10,7 +10,7 @@ import pytest
 from scripts.fault import PHASES
 from scripts.fault_probe import assess, parse_ping
 from scripts.lab import check_identity, digest, input_files, now, open_run, require_running, tenants_state, write_json
-from scripts.runtime import LABS
+from scripts.runtime import CORE_CONVERGENCE, LABS, OPTIONAL_CONVERGENCE
 from scripts.verify_capture import frames
 from tests.integration import fault_states, irb_export, lab03, lab04, lab05, tenant_import
 
@@ -31,8 +31,9 @@ CYCLES = [
     ("04-irb-stretched", "i4c", ()),
     ("05-multi-tenancy", "t5r", ("tenant-import-withdraw",)),
     ("05-multi-tenancy-stretched", "t5s", ()),
+    ("07-failure-convergence", "f7", CORE_CONVERGENCE + OPTIONAL_CONVERGENCE),
 ]
-NODES = {"04-irb-external": 8, "05-multi-tenancy": 8, "05-multi-tenancy-stretched": 8}
+NODES = {"04-irb-external": 8, "05-multi-tenancy": 8, "05-multi-tenancy-stretched": 8, "07-failure-convergence": 12}
 VETHS = ("ip", "-j", "link", "show", "type", "veth")
 FDB = ("bridge", "-j", "fdb", "show")
 ZERO_MAC = "00:00:00:00:00:00"
