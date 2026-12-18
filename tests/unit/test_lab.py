@@ -887,6 +887,18 @@ def test_cli_prints_no_imet_line_from_an_incomplete_record(host, monkeypatch, ca
 LAB04_FAULTS = [(lab_name, scenario) for lab_name in ("04-symmetric-irb", "04-irb-external") for scenario in LABS[lab_name].scenarios]
 
 
+def test_cli_shows_both_remote_paths_from_the_first_leaf_in_the_external_case(host, monkeypatch, capsys):
+    checks = [
+        {"id": f"underlay.kernel-ecmp.{peer}", "passed": True, "node": "leaf1", "evidence": f"verify/{peer}.json",
+         "expected": {"prefix": f"{vtep}/32"}, "observed": {"nexthops": [["10.0.0.0", "eth1"], ["10.0.0.2", "eth2"]]}}
+        for peer, vtep in (("leaf2", "10.254.0.12"), ("border1", "10.254.0.13"))
+    ]
+    assert verify_lines(monkeypatch, capsys, "04-irb-external", checks) == [
+        "leaf1 reaches 10.254.0.12/32 via 10.0.0.0 on eth1, 10.0.0.2 on eth2",
+        "leaf1 reaches 10.254.0.13/32 via 10.0.0.0 on eth1, 10.0.0.2 on eth2",
+    ]
+
+
 def irb_fault_lines(monkeypatch, capsys, lab_name, scenario, checks):
     monkeypatch.setenv("LAB", lab_name)
     assert lab.main(["up", "--run-id", "demo"]) == 0

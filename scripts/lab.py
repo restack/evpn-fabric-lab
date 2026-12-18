@@ -593,9 +593,11 @@ def observation(check: dict, lab: str, scenario: str | None) -> str | None:
     if check["id"] in ("overlay.type3-paths", "overlay.flood-list", "irb.type2-macip", "irb.type5-paths") and node != "leaf1":
         return None
     match check["id"], check["expected"], check["observed"]:
-        case "underlay.kernel-ecmp", _, {"nexthops": hops}:
+        case str(key), {"prefix": str(prefix)}, {"nexthops": hops} if (
+            key == "underlay.kernel-ecmp" or key.startswith("underlay.kernel-ecmp.")
+        ):
             paths = ", ".join(f"{ip} on {dev}" for ip, dev in hops)
-            return f"{node} reaches {check['expected']['prefix']} via {paths}"
+            return f"{node} reaches {prefix} via {paths}"
         case "overlay.vxlan-capture", _, {"vxlan_packets": counts}:
             vni = check["expected"]["flows"][0]["vni"]
             totals = ", ".join(f"{count} on {dev}" for dev, count in counts.items())
