@@ -41,6 +41,8 @@ make render
 
 Look for `hoste (192.168.30.11 to 192.168.30.12) received 3/3 replies on VNI 10210` during verification. The fault runner checks the baseline before injection and again after repair.
 
+Before starting the measured streams, the runner has A, B, C and D ping their own gateways. This refreshes both tenants' MAC/IP bindings. If any ping fails, `fault.gateway` identifies the host and the runner skips injection. Inspect `events.json` in the attempt directory for each command and its result.
+
 After a successful `make up`, the subshell collects evidence and tears down that run even if a check fails. If deployment fails, follow the cleanup instructions for a partial deployment only. Leave an existing run alone if the ID was taken. On failure, inspect the printed directory and its `results.json` before starting a fresh run.
 
 If the runner cannot confirm cleanup, it refuses another injection on that deployment. You can still use `make verify`, `make collect` and `make down`. Keep the failed run and use a new ID for the next attempt.
@@ -95,17 +97,22 @@ The two directions can cross different spines. In the same run's `active-uplink-
 
 Repeat the deployment block with a fresh ID. Replace `mac-move` in `SCENARIO` and the attempt path. Run only the two assignments above the Type 2 loop, then go straight to [the packet trace](#follow-each-request-and-reply).
 
-| Scenario | What to check during the fault |
-| --- | --- |
-| `active-uplink-down` | A reaches B over the surviving uplink before repair. |
-| `spine-down` | The remaining spine carries both IPv4 and EVPN routes. |
-| `overlay-peer-down` | One EVPN path remains alongside two IPv4 next hops. |
-| `vtep-down` | B stays unreachable until leaf2 returns. A still reaches ce1. |
-| `l3rt-mismatch` | B's route remains in global EVPN but disappears from tenant-a on leaf1. C still reaches D. |
-| `vni-mismatch` | E loses F while A still reaches B. |
-| `mtu-too-small` | Large packets with outer DF set fail. Small packets pass. |
-| `mac-move` | F's MAC follows the active port to border1. |
-| `type5-withdraw` | A loses the approved CE prefix but still reaches B. |
+| Scenario | Probe and expected result | Uninterrupted control |
+| --- | --- | --- |
+| `active-uplink-down` | A reaches B over the surviving uplink before repair. | C → local gateway |
+| `spine-down` | A reaches B through the remaining spine, which supplies both IPv4 and EVPN routes. | C → local gateway |
+| `overlay-peer-down` | A keeps reaching B. One EVPN path remains alongside two IPv4 next hops. | C → local gateway |
+| `vtep-down` | A loses B until leaf2 returns. | A → ce1 |
+| `l3rt-mismatch` | A loses B. B's route remains in global EVPN but disappears from tenant-a on leaf1. | C → D |
+| `vni-mismatch` | E loses F on the mismatched VNI. | A → B |
+| `mtu-too-small` | Full-size packets from A to B with outer DF set fail. | A → B, small packets |
+| `mac-move` | E reaches F through border1 after the move. | A → B |
+| `type5-withdraw` | A loses the approved CE prefix. | A → B |
+| `silent-link`, `bfd-link` | A reaches B over the surviving link while carrier stays up on the failed link. | C → local gateway |
+
+C's local gateway is on leaf1. That control tests local service on the ingress leaf. Use the A-to-B captures to check which spine carries traffic. For every CE probe, the target is `203.0.113.1`.
+
+Read `contract.json` in the attempt directory for the two flows and their deadlines. Probes run every 100 ms. After a gap the first reply of three in a row must arrive within three seconds for failover or a MAC move, or 15 seconds for the optional pair. A deliberate outage starts its 60-second recovery clock at repair. The runner requires 20 consecutive replies to confirm recovery.
 
 For `mtu-too-small`, the routers need Linux traffic control (`tc`) with `clsact`, `flower`, `pedit`, and `csum`. The optional `silent-link` and `bfd-link` pair needs `clsact`, `matchall`, and `gact` drop support. Both query FRR's `bfdd` on leaf1 and the selected spine. Start with clean interfaces and no BFD peers. Both faults drop traffic in both directions with carrier up. Only `bfd-link` enables BFD neighbors.
 
