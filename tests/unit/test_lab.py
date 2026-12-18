@@ -229,8 +229,8 @@ def test_up_generates_a_fresh_run_id(host):
         ({"LAB": "04-symmetric-irb", "SCENARIO": "type5-withdraw"}, "not one of 04-symmetric-irb's scenarios: l3vni-unbind, l3rt-mismatch"),
         ({"LAB": "04-irb-external", "SCENARIO": "l3vni-unbind"}, "not one of 04-irb-external's scenarios: type5-withdraw"),
         ({"LAB": "04-irb-external", "SCENARIO": "rt-mismatch"}, "not one of 04-irb-external's scenarios"),
-        ({"LAB": "04-irb-stretched", "SCENARIO": "l3vni-unbind"}, "not one of 04-irb-stretched's scenarios"),
-        ({"LAB": "04-irb-stretched", "SCENARIO": ""}, "not one of 04-irb-stretched's scenarios"),
+        ({"LAB": "04-irb-stretched", "SCENARIO": "l3vni-unbind"}, "04-irb-stretched has no fault scenarios"),
+        ({"LAB": "04-irb-stretched", "SCENARIO": ""}, "04-irb-stretched has no fault scenarios"),
     ],
 )
 def test_unsafe_inputs_fail_before_any_command_runs(host, monkeypatch, capsys, env, message):
@@ -1117,7 +1117,7 @@ HELP_LABS = [
     "  03-evpn-l2: imet-withdraw rt-mismatch vtep-withdraw",
     "  04-symmetric-irb: l3vni-unbind l3rt-mismatch",
     "  04-irb-external: type5-withdraw",
-    "  04-irb-stretched: ",
+    "  04-irb-stretched: no fault scenarios",
 ]
 
 

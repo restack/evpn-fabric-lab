@@ -10,7 +10,7 @@ PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 help:
 	@echo "targets: test-static test-integration build-images preflight render up verify fault collect down"
 	@echo "labs (LAB=...) with their fault scenarios (SCENARIO=...), optional RUN_ID=...:"
-	@$(PYTHON) -c 'from scripts.runtime import SCENARIOS; print(*(f"  {lab}: " + " ".join(names) for lab, names in SCENARIOS.items()), sep="\n")'
+	@$(PYTHON) -c 'from scripts.runtime import SCENARIOS; print(*(f"  {lab}: " + (" ".join(names) or "no fault scenarios") for lab, names in SCENARIOS.items()), sep="\n")'
 
 test-static:
 	$(PYTHON) -m pytest -q tests/unit

@@ -746,8 +746,11 @@ def dispatch(args: argparse.Namespace) -> int:
     if args.command == "down":
         print(down(lab, run_id, ARTIFACTS))
         return 0
-    if args.command == "fault" and args.scenario not in SCENARIOS[lab]:
-        raise ValueError(f"SCENARIO {args.scenario!r} is not one of {lab}'s scenarios: {', '.join(SCENARIOS[lab])}")
+    if args.command == "fault":
+        if not SCENARIOS[lab]:
+            raise ValueError(f"{lab} has no fault scenarios")
+        if args.scenario not in SCENARIOS[lab]:
+            raise ValueError(f"SCENARIO {args.scenario!r} is not one of {lab}'s scenarios: {', '.join(SCENARIOS[lab])}")
     path = resolve(lab, run_id, ARTIFACTS)
     if path is None:
         raise RuntimeError(f"{lab} has no active run; start one with make up LAB={lab}")
