@@ -572,6 +572,22 @@ def route_line(node: str, check_id: str, prefix: str, rd: str, paths: list) -> s
     )
 
 
+def irb_outage(expected: dict, window: dict) -> str:
+    match expected, window:
+        case {"settle_s": float(settle)}, {"dark": {"lost": int(lost), "probes": int(count)}}:
+            summary = f", {lost}/{count} after {settle:g} s of settling"
+        case _:
+            return ""
+    errors = window.get("first_error_by_source")
+    if isinstance(errors, dict) and errors and all(
+        isinstance(error, dict) and isinstance(error.get("at_s"), (float, int)) for error in errors.values()
+    ):
+        reported = sorted(errors.items(), key=lambda item: item[1]["at_s"])
+        sources = ", ".join(f"{source} at {error['at_s']:.3f} s" for source, error in reported)
+        summary += f"\n  First ICMP errors since probe start came from {sources}"
+    return summary
+
+
 def observation(check: dict, lab: str, scenario: str | None) -> str | None:
     node = check["node"]
     if check["id"] in ("overlay.type3-paths", "overlay.flood-list", "irb.type2-macip", "irb.type5-paths") and node != "leaf1":
@@ -612,6 +628,8 @@ def observation(check: dict, lab: str, scenario: str | None) -> str | None:
             if check["id"].startswith("fault.control."):
                 flow = CONTROL_FLOWS.get(scenario, "VTEP control probes")
             line = f"{node} lost {lost}/{count} {flow} {phase} ({duplicates} duplicates)"
+            if LABS[lab].case and check["id"] == "fault.probe.fault":
+                line += irb_outage(check["expected"], window)
             if window.get("recovered") and window.get("recovery_s") is not None:
                 line += f", first sustained reply after {window['recovery_s']:.3f} s"
             return line
@@ -706,10 +724,16 @@ def observation(check: dict, lab: str, scenario: str | None) -> str | None:
             "zebra": [{"ip": str(dst), "flood": "HER"}], "fdb": [{"dst": fdb_dst, "ifname": str(dev), "src_vni": int(vni)}]
         } if LABS[lab].svi and fdb_dst == dst:
             return f"{node} has a HER flood entry to {dst} for VNI {vni} on {dev}"
-        case "fault.state.during", _, {"value": {"view": str(view)}} if (
+        case "fault.state.during", _, {"value": {"view": str(view)}} as state if (
             (LABS[lab].svi or LABS[lab].case) and view.startswith(f"faults/{scenario}/")
         ):
-            return f"{node} state during the fault is saved in {view}"
+            line = f"{node} state during the fault is saved in {view}"
+            match state:
+                case {"after_s": float(delay), "attempts": int(attempts)} if LABS[lab].case:
+                    line += f" (matched {delay:.3f} s after injection finished on poll {attempts})"
+            return line
+        case "fault.state.after", _, {"after_s": float(delay), "attempts": int(attempts)} if LABS[lab].case:
+            return f"{node} matched the restored state {delay:.3f} s after repair began on poll {attempts}"
         case "svi.restore", _, {"events": [*events]} if LABS[lab].svi and (ran := sum(
             isinstance(event, dict) and event.get("ok") is True and "skipped" not in event for event in events
         )):

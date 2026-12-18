@@ -923,6 +923,39 @@ def test_cli_points_at_the_state_observed_during_each_lab04_fault(host, monkeypa
     ]
 
 
+def test_lab04_distinguishes_poll_completion_from_the_first_returning_reply(host, monkeypatch, capsys):
+    scenario = "l3rt-mismatch"
+    folder = f"faults/{scenario}/test"
+    states = [state_check(phase, f"{folder}/fault.state.{phase}/observed.json") for phase in ("during", "after")]
+    states[0]["observed"].update(attempts=1, after_s=0.074)
+    states[1]["observed"].update(attempts=2, after_s=0.395)
+    repair = probe_window("probe", "hosta", "repair", 21, 1)
+    repair["observed"].update(recovered=True, recovery_s=0.155)
+    assert irb_fault_lines(monkeypatch, capsys, "04-symmetric-irb", scenario, [*states, repair]) == [
+        f"leaf1,leaf2 state during the fault is saved in {folder}/fault.state.during/observed.json"
+        " (matched 0.074 s after injection finished on poll 1)",
+        "leaf1,leaf2 matched the restored state 0.395 s after repair began on poll 2",
+        "hosta lost 1/21 probes after repair (0 duplicates), first sustained reply after 0.155 s",
+    ]
+
+
+@pytest.mark.parametrize("errors", [True, False])
+def test_lab04_reports_the_settled_loss_and_orders_icmp_reporters_by_time(host, monkeypatch, capsys, errors):
+    window = probe_window("probe", "hosta", "fault", 39, 38)
+    window["observed"]["dark"] = {"lost": 29, "probes": 29}
+    window["expected"]["settle_s"] = 1.0
+    if errors:
+        window["observed"]["first_error_by_source"] = {
+            "192.168.10.1": {"at_s": 2.519, "seq": 25},
+            "10.1.0.0": {"at_s": 2.311, "seq": 23},
+        }
+    lines = irb_fault_lines(monkeypatch, capsys, "04-irb-external", "type5-withdraw", [window])
+    assert lines == [
+        "hosta lost 38/39 probes during the fault (0 duplicates), 29/29 after 1 s of settling",
+        *(["First ICMP errors since probe start came from 10.1.0.0 at 2.311 s, 192.168.10.1 at 2.519 s"] if errors else []),
+    ]
+
+
 RRS = ("10.255.0.1", "10.255.0.2")
 B_MACIP, APPROVED = "[2]:[0]:[48]:[02:00:00:00:10:12]:[32]:[192.168.20.12]", "[5]:[0]:[24]:[203.0.113.0]"
 
