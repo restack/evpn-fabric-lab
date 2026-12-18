@@ -27,7 +27,7 @@ Each VTEP has its own router MAC and an L3 route distinguisher (RD) built from i
 | leaf2 | `10.254.0.12` | `02:00:00:00:04:02` | `10.255.0.12:50001` | A, B and C |
 | border1 | `10.254.0.13` | `02:00:00:00:04:03` | `10.255.0.13:50001` | B |
 
-The sample output comes from development runs on 2026-12-18. Runs `i4a1007357d`, `i4b100619dd` and `i4c100800be` supplied the verification samples. Runs `i4a1013344b` and `i4b101457df` supplied the fault samples. Your run ID, timestamps, echo IDs and neighbor states will differ. The uplink that carries a flow, the number of lost probes and the recovery time can also differ.
+The sample output comes from development runs on 2026-12-18. Runs `i4a1007357d`, `i4b100619dd` and `i4c100800be` supplied the verification samples. Runs `a1797591592` and `b1797591689` supplied the fault samples. Your run ID, timestamps, echo IDs and neighbor states will differ. The uplink that carries a flow, the number of lost probes and the recovery time can also differ.
 
 ## Case A · Route between subnets on two leaves
 
@@ -220,12 +220,14 @@ Each fault command verifies the baseline first. It starts numbered probes from A
 | `l3vni-unbind` | `no vni 50001` under `vrf tenant-a` | Lost until repair | Continues |
 | `l3rt-mismatch` | Tenant BGP instance adds import RT `65530:50011`, then removes `65530:50001` | Lost until repair | Continues |
 
-The CLI names the file that holds the state during the fault and the loss of each stream. Run `i4a1013344b` printed these lines for `l3vni-unbind`.
+The CLI names the file that holds the state during the fault and the loss of each stream. Run `a1797591592` printed these lines for `l3vni-unbind`.
 
 ```text
-  leaf1,leaf2 state during the fault is saved in faults/l3vni-unbind/20261218T101354Z-f7a0/fault.state.during/observed.json
-  hosta lost 38/39 probes during the fault (0 duplicates)
-  hosta lost 2/22 probes after repair (0 duplicates), first sustained reply after 0.249 s
+  leaf1,leaf2 state during the fault is saved in faults/l3vni-unbind/20261218T110027Z-7a83/fault.state.during/observed.json (matched 0.344 s after injection finished on poll 2)
+  leaf1,leaf2 matched the restored state 0.393 s after repair began on poll 2
+  hosta lost 39/39 probes during the fault (0 duplicates), 29/29 after 1 s of settling
+  First ICMP errors since probe start came from 192.168.10.1 at 2.327 s
+  hosta lost 2/22 probes after repair (0 duplicates), first sustained reply after 0.286 s
   leaf1 lost 0/39 VTEP control probes during the fault (0 duplicates)
   leaf1 lost 0/22 VTEP control probes after repair (0 duplicates)
 ```
@@ -246,17 +248,17 @@ for scenario in l3vni-unbind l3rt-mismatch; do
 done
 ```
 
-Each row starts with the phase and the leaf. The next three columns show the VRF bound to VNI 50001, the type of VNI 50001 and its import RT. The last three show the RTs and router MAC on the other host's MAC/IP route and the routes imported into `tenant-a`. Run `i4a1013344b` printed these rows.
+Each row starts with the phase and the leaf. The next three columns show the VRF bound to VNI 50001, the type of VNI 50001 and its import RT. The last three show the RTs and router MAC on the other host's MAC/IP route and the routes imported into `tenant-a`. Run `a1797591592` printed these rows.
 
 ```text
-artifacts/04-symmetric-irb/i4a1013344b/faults/l3vni-unbind/20261218T101354Z-f7a0
+artifacts/04-symmetric-irb/a1797591592/faults/l3vni-unbind/20261218T110027Z-7a83
 before	leaf1	tenant-a	L3	65530:50001	65530:10020,65530:50001	02:00:00:00:04:02	192.168.20.12/32
 before	leaf2	tenant-a	L3	65530:50001	65530:10010,65530:50001	02:00:00:00:04:01	192.168.10.11/32
 during	leaf1	-	L2	65101:50001	65530:10020,65530:50001	02:00:00:00:04:02	-
 during	leaf2	tenant-a	L3	65530:50001	65530:10010	-	-
 after	leaf1	tenant-a	L3	65530:50001	65530:10020,65530:50001	02:00:00:00:04:02	192.168.20.12/32
 after	leaf2	tenant-a	L3	65530:50001	65530:10010,65530:50001	02:00:00:00:04:01	192.168.10.11/32
-artifacts/04-symmetric-irb/i4a1013344b/faults/l3rt-mismatch/20261218T101430Z-16ee
+artifacts/04-symmetric-irb/a1797591592/faults/l3rt-mismatch/20261218T110102Z-43af
 before	leaf1	tenant-a	L3	65530:50001	65530:10020,65530:50001	02:00:00:00:04:02	192.168.20.12/32
 before	leaf2	tenant-a	L3	65530:50001	65530:10010,65530:50001	02:00:00:00:04:01	192.168.10.11/32
 during	leaf1	tenant-a	L3	65530:50011	65530:10020,65530:50001	02:00:00:00:04:02	-
@@ -442,14 +444,16 @@ The two flows end in different places.
 make fault SCENARIO=type5-withdraw
 ```
 
-Ce1 removes `network 203.0.113.0/24` and puts it back. The probes run from A to `203.0.113.1`. The control runs from A to B, so it uses the same tenant VRF and L3 VNI as the probes. Run `i4b101457df` printed these lines for the change.
+Ce1 removes `network 203.0.113.0/24` and puts it back. The probes run from A to `203.0.113.1`. The control runs from A to B, so it uses the same tenant VRF and L3 VNI as the probes. Run `b1797591689` printed these lines for the change.
 
 ```text
-  leaf1,leaf2,border1,ce1 state during the fault is saved in faults/type5-withdraw/20261218T101532Z-0b40/fault.state.during/observed.json
-  hosta lost 37/39 probes during the fault (0 duplicates)
-  hosta lost 3/23 probes after repair (0 duplicates), first sustained reply after 0.345 s
+  leaf1,leaf2,border1,ce1 state during the fault is saved in faults/type5-withdraw/20261218T110232Z-08ad/fault.state.during/observed.json (matched 0.363 s after injection finished on poll 2)
+  leaf1,leaf2,border1,ce1 matched the restored state 0.389 s after repair began on poll 2
+  hosta lost 38/39 probes during the fault (0 duplicates), 29/29 after 1 s of settling
+  First ICMP errors since probe start came from 10.1.0.0 at 2.312 s, 192.168.10.1 at 2.520 s
+  hosta lost 3/23 probes after repair (0 duplicates), first sustained reply after 0.389 s
   hosta lost 0/39 internal host control probes during the fault (0 duplicates)
-  hosta lost 0/24 internal host control probes after repair (0 duplicates)
+  hosta lost 0/23 internal host control probes after repair (0 duplicates)
 ```
 
 Compare the saved state of all four routers in each phase.
@@ -468,10 +472,10 @@ for phase in before during after; do
 done
 ```
 
-The columns are the phase, the router, its Type 5 routes, its tenant routes and the prefixes that ce1 advertises. For ce1, the tenant routes column lists the BGP routes in its kernel table. Run `i4b101457df` printed these rows.
+The columns are the phase, the router, its Type 5 routes, its tenant routes and the prefixes that ce1 advertises. For ce1, the tenant routes column lists the BGP routes in its kernel table. Run `b1797591689` printed these rows.
 
 ```text
-artifacts/04-irb-external/i4b101457df/faults/type5-withdraw/20261218T101532Z-0b40
+artifacts/04-irb-external/b1797591689/faults/type5-withdraw/20261218T110232Z-08ad
 before	border1	-	192.168.10.11/32,192.168.20.12/32,203.0.113.0/24	-
 before	ce1	-	192.168.10.11/32	198.51.100.0/24,203.0.113.0/24
 before	leaf1	[5]:[0]:[24]:[203.0.113.0]	192.168.20.12/32,203.0.113.0/24	-
