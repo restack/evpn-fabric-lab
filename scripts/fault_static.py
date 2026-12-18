@@ -63,3 +63,12 @@ def baseline_tunnels(manifest: dict, leaf: str) -> dict[str, dict | None]:
 
 def cached_mtu(routes: list[dict]) -> int | None:
     return next((metric["mtu"] for route in routes for metric in route.get("metrics", []) if "mtu" in metric), None)
+
+
+def route_mtu(rows: object, dst: str, src: str, dev: str | None = None) -> int | None:
+    match rows:
+        case [{"dst": found_dst, "from": found_src} as route] if (found_dst, found_src) == (dst, src) and (
+                dev is None or route.get("dev") == dev):
+            return cached_mtu(rows)
+    pinned = f" oif {dev}" if dev else ""
+    raise ValueError(f"route get {dst} from {src}{pinned} did not return that one route: {rows!r}")

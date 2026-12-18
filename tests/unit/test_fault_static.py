@@ -121,7 +121,7 @@ class Lab02:
                 del devices[name]
                 self.flood.pop((node, name), None)
             case ("ip", "route", "flush", "cache"):
-                self.pmtu.pop(node, None)
+                self.pmtu = {key: mtu for key, mtu in self.pmtu.items() if key.split(":")[0] != node}
             case ("ip", "-j", "link", "show"):
                 return self.links(node, detail=False)
             case ("ip", "-d", "-j", "link", "show"):
@@ -129,13 +129,18 @@ class Lab02:
             case ("bridge", "-j", "fdb", "show"):
                 return json.dumps([{"mac": ZERO, "ifname": dev, "dst": dst, "flags": ["self"], "state": "permanent"}
                                    for (owner, dev), dsts in self.flood.items() if owner == node for dst in sorted(dsts)])
+            case ("ip", "-j", "route", "get", dst, "from", src, "oif", dev):
+                return self.route(f"{node}:{dev}", dst, src, dev)
             case ("ip", "-j", "route", "get", dst, "from", src):
-                mtu = self.pmtu.get(node)
-                return json.dumps([{"dst": dst, "from": src, "flags": [], "cache": [],
-                                    **({"expires": 599, "metrics": [{"mtu": mtu}]} if mtu else {})}])
+                return self.route(node, dst, src, "eth1")
             case _:
                 raise AssertionError(f"unexpected command on {node}: {argv}")
         return ""
+
+    def route(self, key, dst, src, dev):
+        mtu = self.pmtu.get(key)
+        return json.dumps([{"dst": dst, "from": src, "dev": dev, "flags": [], "uid": 0, "cache": [],
+                            **({"expires": 599, "metrics": [{"mtu": mtu}]} if mtu else {})}])
 
     def changes(self):
         return [call for call in self.calls if not ({"-j", "kill"} & set(call))]
@@ -543,6 +548,9 @@ def test_a_vni_change_that_does_not_take_effect_fails_the_state_and_the_outage(l
     assert failed(checks) == ["fault.probe.fault", "fault.state.during"]
 
 
+CLEAN_PMTU = dict.fromkeys(("leaf1:eth1", "leaf1:eth2", "leaf2:eth1", "leaf2:eth2", "hosta", "hostb"))
+
+
 def test_mtu_too_small_lowers_eight_ends_leaves_first_and_restores_spines_first_then_flushes(lab02, wire):
     checks = by_id(run_fault(lab02, "mtu-too-small"))
     assert not failed(checks.values())
@@ -558,9 +566,54 @@ def test_mtu_too_small_lowers_eight_ends_leaves_first_and_restores_spines_first_
     pmtu = states(checks, "pmtu")
     assert pmtu["during"]["hosta"] in (None, 1450) and pmtu["during"] | {"hosta": None} == dict.fromkeys(pmtu["during"])
     assert checks["fault.state.during"]["expected"]["pmtu"] == {"hosta": [None, 1450], "others": "recorded"}
-    assert pmtu["before"] == pmtu["after"] == dict.fromkeys(("leaf1", "leaf2", "hosta", "hostb"))
+    assert pmtu["before"] == pmtu["after"] == CLEAN_PMTU
     assert set(states(checks, "mtu")["during"].values()) == {1500} and len(states(checks, "mtu")["during"]) == 8
     assert checks["fault.probe.fault"]["observed"]["errors"] > 0 and lab02.pmtu == {}
+
+
+@pytest.mark.parametrize("phase", ["before", "after"])
+def test_a_cached_pmtu_on_only_the_second_uplink_fails_the_state_before_or_after_the_fault(lab02, wire, phase):
+    flush = lab02.exec
+
+    def late(node, *argv, **kwargs):
+        out = flush(node, *argv, **kwargs)
+        if (node, argv) == ("hostb", FLUSH):
+            lab02.pmtu["leaf2:eth2"] = 1500
+        return out
+
+    if phase == "before":
+        lab02.pmtu["leaf2:eth2"] = 1500
+    lab02.exec = late
+    checks = by_id(run_fault(lab02, "mtu-too-small"))
+    assert failed(checks.values()) == [f"fault.state.{phase}"]
+    assert checks[f"fault.state.{phase}"]["observed"]["value"]["pmtu"] == {**CLEAN_PMTU, "leaf2:eth2": 1500}
+    assert (lab02.changes() == []) is (phase == "before")
+
+
+def test_empty_route_output_for_one_uplink_is_not_evidence_of_a_clean_pmtu(lab02, wire):
+    read = lab02.exec
+    lab02.exec = lambda node, *argv, **kw: "" if (node, argv[-2:]) == ("leaf2", ("oif", "eth2")) else read(
+        node, *argv, **kw)
+    before = by_id(run_fault(lab02, "mtu-too-small"))["fault.state.before"]
+    assert not before["passed"] and "oif eth2" in before["observed"]["value"]["error"] and lab02.changes() == []
+
+
+def test_pmtu_reads_pin_every_manifest_uplink_of_both_leaves(tmp_path):
+    custom, fabric = {"eth1": "eth7", "eth2": "eth9"}, Lab02(tmp_path)
+    for link in fabric.manifest["links"]:
+        if link["b"] in VTEP:
+            fabric.mtu[link["b"], custom[link["b_if"]]] = fabric.mtu.pop((link["b"], link["b_if"]))
+            link["b_if"] = custom[link["b_if"]]
+    lab = fault.FaultRun(fabric, "mtu-too-small")
+    assert fault.plan_mtu_too_small(lab)
+    legs = [(leaf, VTEP[peer], VTEP[leaf], iface) for leaf, peer in (("leaf1", "leaf2"), ("leaf2", "leaf1"))
+            for iface in ("eth7", "eth9")]
+    clean = dict.fromkeys([f"{leaf}:{iface}" for leaf, _, _, iface in legs] + ["hosta", "hostb"])
+    assert lab.checks[0]["passed"] and lab.checks[0]["expected"]["pmtu"] == clean
+    assert [call for call in fabric.calls if call[0] in VTEP and "get" in call] == [
+        (leaf, "ip", "-j", "route", "get", dst, "from", src, "oif", iface) for leaf, dst, src, iface in legs]
+    fabric.pmtu["leaf1:eth9"] = 1450
+    assert lab.mtus()["pmtu"] == {**clean, "leaf1:eth9": 1450}
 
 
 def test_a_signal_during_the_mtu_restore_still_restores_every_end_and_flushes(lab02, wire):
@@ -627,6 +680,29 @@ def test_static_helpers_derive_ends_names_and_cached_mtu_from_the_manifest():
     route = {"dst": "192.168.10.12", "from": "192.168.10.11", "dev": "eth1", "flags": [], "uid": 0, "cache": []}
     assert fault_static.cached_mtu([{**route, "expires": 599, "metrics": [{"mtu": 1450}]}]) == 1450
     assert fault_static.cached_mtu([route]) is None
+
+
+ROUTE = {"dst": VTEP["leaf2"], "from": VTEP["leaf1"], "gateway": "10.0.0.2", "dev": "eth2", "flags": [], "uid": 0,
+         "cache": []}
+
+
+@pytest.mark.parametrize("rows,dev,mtu", [
+    ([ROUTE], "eth2", None),
+    ([{**ROUTE, "expires": 599, "metrics": [{"mtu": 1500}]}], "eth2", 1500),
+    ([{key: value for key, value in ROUTE.items() if key != "dev"}], None, None),
+])
+def test_route_mtu_reads_the_cached_mtu_of_the_one_route_asked_for(rows, dev, mtu):
+    assert fault_static.route_mtu(rows, VTEP["leaf2"], VTEP["leaf1"], dev) == mtu
+
+
+@pytest.mark.parametrize("rows,dev", [
+    (None, None), ([], None), ([ROUTE, ROUTE], "eth2"), (["eth2"], "eth2"), ([{}], None), (ROUTE, "eth2"),
+    ([{**ROUTE, "dst": VTEP["leaf1"]}], "eth2"), ([{**ROUTE, "from": "10.0.0.3"}], "eth2"),
+    ([ROUTE], "eth1"), ([{key: value for key, value in ROUTE.items() if key != "dev"}], "eth2"),
+])
+def test_route_mtu_rejects_output_that_is_not_the_one_route_asked_for(rows, dev):
+    with pytest.raises(ValueError, match=VTEP["leaf2"]):
+        fault_static.route_mtu(rows, VTEP["leaf2"], VTEP["leaf1"], dev)
 
 
 @pytest.mark.parametrize("cached,passed", [(None, True), (1450, True), (1400, False), (1500, False)])

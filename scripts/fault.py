@@ -242,10 +242,13 @@ class FaultRun:
         seen = {node: {link["ifname"]: link.get("mtu") for link in self.json(node, "ip", "-j", "link", "show")}
                 for node in dict.fromkeys(node for node, _, _ in ends)}
         _, a, b = self.probe
-        paths = ((LEAF, self.local, self.remote), (REMOTE, self.remote, self.local), ("hosta", a, b), ("hostb", b, a))
+        vteps = {LEAF: (self.local, self.remote), REMOTE: (self.remote, self.local)}
+        paths = {f"{node}:{iface}": (node, *vteps[node], iface) for node, iface, _ in ends if node in vteps}
+        paths |= {"hosta": ("hosta", a, b, None), "hostb": ("hostb", b, a, None)}
         return {"mtu": {f"{node}:{iface}": seen[node].get(iface) for node, iface, _ in ends},
-                "pmtu": {node: static.cached_mtu(self.json(node, "ip", "-j", "route", "get", dst, "from", src))
-                         for node, src, dst in paths}}
+                "pmtu": {key: static.route_mtu(self.json(node, "ip", "-j", "route", "get", dst, "from", src,
+                                                         *(("oif", dev) if dev else ())), dst, src, dev)
+                         for key, (node, src, dst, dev) in paths.items()}}
 
     def underlay_plan(self, expect: probe.Outcome, actions: list[Action], failed: list[Uplink], extra=()) -> Plan:
         survivors = [u for u in self.uplinks if u not in failed]
@@ -397,7 +400,8 @@ def plan_mtu_too_small(lab: FaultRun) -> Plan | None:
     actions = [Action(node, ("ip", "link", "set", "dev", iface, "mtu", str(lowered)),
                       ("ip", "link", "set", "dev", iface, "mtu", str(mtu))) for node, iface, mtu in ends]
     flushed = (LEAF, REMOTE, "hosta", "hostb")
-    baseline = {"mtu": {f"{node}:{iface}": mtu for node, iface, mtu in ends}, "pmtu": dict.fromkeys(flushed)}
+    paths = [f"{node}:{iface}" for node, iface, _ in ends if node in (LEAF, REMOTE)] + ["hosta", "hostb"]
+    baseline = {"mtu": {f"{node}:{iface}": mtu for node, iface, mtu in ends}, "pmtu": dict.fromkeys(paths)}
     lowered_mtus, learned = dict.fromkeys(baseline["mtu"], lowered), [None, lowered - VXLAN_IPV4_OVERHEAD]
     faulted = {"mtu": lowered_mtus, "pmtu": {"hosta": learned, "others": "recorded"}}
     nodes = ",".join(sorted({node for node, _, _ in ends} | set(flushed)))
