@@ -443,8 +443,8 @@ def observation(check: dict) -> str | None:
             outer = check["expected"]["request"]
             legs = ", ".join(f"{dev} {len(seen['request'])}/{len(seen['reply'])}" for dev, seen in echoes.items())
             return (
-                f"{node} paired {len(paired)} {size}-byte echoes from {src} to {dst} in VNI {vni} on UDP {outer['dport']}, "
-                f"unfragmented {outer['outer_len']}-byte outer packets (requests/replies {legs})"
+                f"{node} paired {len(paired)} echoes from {src} to {dst} in VNI {vni} on UDP {outer['dport']}, "
+                f"{size}-byte payloads in unfragmented {outer['outer_len']}-byte outer IPv4 packets (requests/replies {legs})"
             )
         case "fault.uplink.in-use", {"carrier": dev}:
             return f"{node} sent requests on {dev} before injection"
@@ -457,9 +457,12 @@ def observation(check: dict) -> str | None:
             return f"{node} matched VTEP replies after repair for requests sent via {counts}"
         case "fault.evpn.surviving-path", {"value": [[peer, vtep]]}:
             return f"{node} retained the path from {peer} with next hop {vtep}"
-        case "fault.probe.fault" | "fault.probe.repair", {"lost": lost, "probes": count, "duplicates": duplicates} as window:
-            phase = "during the fault" if check["id"] == "fault.probe.fault" else "after repair"
-            line = f"{node} lost {lost}/{count} probes {phase} ({duplicates} duplicates)"
+        case "fault.probe.fault" | "fault.probe.repair" | "fault.control.fault" | "fault.control.repair", {
+            "lost": lost, "probes": count, "duplicates": duplicates
+        } as window:
+            phase = "during the fault" if check["id"].endswith(".fault") else "after repair"
+            flow = "VTEP control probes" if check["id"].startswith("fault.control.") else "probes"
+            line = f"{node} lost {lost}/{count} {flow} {phase} ({duplicates} duplicates)"
             if window.get("recovered") and window.get("recovery_s") is not None:
                 line += f", first sustained reply after {window['recovery_s']:.3f} s"
             return line

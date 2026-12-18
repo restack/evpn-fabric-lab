@@ -526,9 +526,34 @@ def test_cli_summarizes_the_matched_static_vxlan_capture(host, monkeypatch, caps
     use_modules(monkeypatch, checks=lambda _: [check])
     assert lab.main(["verify"]) == 0
     assert (
-        "  leaf1 paired 5 1472-byte echoes from 192.168.10.11 to 192.168.10.12 in VNI 10010 on UDP 4789, "
-        "unfragmented 1550-byte outer packets (requests/replies eth3 5/5, eth1 5/0, eth2 0/5)\n"
+        "  leaf1 paired 5 echoes from 192.168.10.11 to 192.168.10.12 in VNI 10010 on UDP 4789, "
+        "1472-byte payloads in unfragmented 1550-byte outer IPv4 packets (requests/replies eth3 5/5, eth1 5/0, eth2 0/5)\n"
     ) in capsys.readouterr().out
+
+
+def test_cli_distinguishes_a_tenant_outage_from_vtep_control_delivery(host, monkeypatch, capsys):
+    monkeypatch.setenv("LAB", "02-static-vxlan")
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+
+    def fault(run, scenario):
+        def window(flow, node, phase, count, lost):
+            return {
+                "id": f"fault.{flow}.{phase}", "passed": True, "node": node, "evidence": f"{flow}.json", "expected": {},
+                "observed": {"lost": lost, "probes": count, "duplicates": 0},
+            }
+
+        return [
+            window("probe", "hosta", "fault", 62, 61),
+            window("control", "leaf1", "fault", 62, 0),
+            window("control", "leaf1", "repair", 24, 0),
+        ]
+
+    use_modules(monkeypatch, fault=fault)
+    assert lab.main(["fault", "--scenario", "flood-entry-down"]) == 0
+    output = capsys.readouterr().out
+    assert "hosta lost 61/62 probes during the fault" in output
+    assert "leaf1 lost 0/62 VTEP control probes during the fault" in output
+    assert "leaf1 lost 0/24 VTEP control probes after repair" in output
 
 
 def test_verify_refuses_a_run_whose_containers_are_gone(host, monkeypatch, capsys):
