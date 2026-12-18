@@ -644,3 +644,66 @@ def test_ce_session_in_the_default_vrf_is_an_underlay_leak(tmp_path, docker):
     checks = underlay(tmp_path, LAB04)
 
     assert failed(checks) == [("underlay.bgp-sessions", "border1")]
+
+
+def add(route):
+    return lambda table: table.append(route)
+
+
+def edit(old, **change):
+    return lambda table: next(route for route in table if route["dst"] == old).update(change)
+
+
+def drop(dst):
+    return lambda table: table.remove(next(route for route in table if route["dst"] == dst))
+
+
+MAIN_TABLE_LEAKS = {
+    "connected-tenant-subnet": ("leaf1", add({"dst": "192.168.10.0/24", "dev": "vlan10", "protocol": "kernel"})),
+    "connected-ce-handoff": ("border1", add({"dst": "10.1.0.0/31", "dev": "eth3", "protocol": "kernel"})),
+    "static-ce-prefix": ("border1", add({"dst": "203.0.113.0/24", "gateway": "10.1.0.1", "protocol": "static"})),
+    "static-tenant-host": ("leaf2", add({"dst": "192.168.10.11", "dev": "vlan4001", "protocol": "static"})),
+    "static-supernet": ("spine1", add({"dst": "192.168.0.0/16", "gateway": "10.0.0.1", "protocol": "static"})),
+    "static-loopback": ("leaf2", add({"dst": "10.254.0.13", "gateway": "10.0.0.4", "protocol": "static", "metric": 100})),
+    "manual-route": ("leaf1", add({"dst": "198.51.100.0/24", "gateway": "10.0.0.0", "dev": "eth1"})),
+    "bgp-tenant-host": ("leaf1", add({"dst": "192.168.20.12", "nhid": 25, "protocol": "bgp"})),
+    "bgp-ce-loopback": ("spine2", add({"dst": "10.255.0.21", "nhid": 25, "protocol": "bgp"})),
+    "bgp-supernet": ("leaf2", add({"dst": "10.254.0.0/16", "nhid": 25, "protocol": "bgp"})),
+    "wider-fabric-link": ("leaf1", edit("10.0.0.0/31", dst="10.0.0.0/30")),
+    "wider-loopback": ("border1", edit("10.254.0.11", dst="10.254.0.10/31")),
+    "missing-fabric-link": ("spine2", drop("10.0.0.10/31")),
+}
+
+
+@pytest.mark.parametrize("leak", sorted(MAIN_TABLE_LEAKS))
+def test_irb_main_table_holds_only_fabric_links_and_loopbacks(tmp_path, docker, leak):
+    node, change = MAIN_TABLE_LEAKS[leak]
+    docker.update(fabric_replies(LAB04))
+    change(docker[node, ("ip", "-j", "route", "show")])
+
+    checks = underlay(tmp_path, LAB04)
+
+    assert failed(checks) == [("underlay.kernel-routes", node)]
+
+
+def test_irb_kernel_routes_report_every_non_bgp_route(tmp_path, docker):
+    docker.update(fabric_replies(LAB04))
+    MAIN_TABLE_LEAKS["connected-ce-handoff"][1](docker["border1", ("ip", "-j", "route", "show")])
+
+    check = by_key(underlay(tmp_path, LAB04))["underlay.kernel-routes", "border1"]
+
+    assert check["expected"]["non_bgp"] == ["10.0.0.10/31", "10.0.0.8/31"]
+    assert check["observed"]["non_bgp"] == ["10.0.0.10/31", "10.0.0.8/31", "10.1.0.0/31"]
+    assert check["observed"]["unexpected"] == []
+
+
+@pytest.mark.parametrize("leak", ["connected-tenant-subnet", "static-supernet", "wider-fabric-link"])
+def test_main_table_outside_bgp_is_unchecked_without_irb(tmp_path, docker, leak):
+    node, change = MAIN_TABLE_LEAKS[leak]
+    docker.update(fabric_replies(LAB01))
+    change(docker[node, ("ip", "-j", "route", "show")])
+
+    checks = underlay(tmp_path, LAB01)
+
+    assert failed(checks) == []
+    assert "non_bgp" not in by_key(checks)["underlay.kernel-routes", node]["expected"]

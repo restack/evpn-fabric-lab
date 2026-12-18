@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from ipaddress import ip_interface
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING:
@@ -132,14 +133,23 @@ def _bgp_routes(session: Session, node: str, required: list[str], allowed: list[
 
 
 def _kernel_routes(session: Session, node: str, required: list[str], allowed: list[str]) -> dict:
+    manifest = session.manifest
+    expected = {"required": required, "allowed": allowed, "default": False}
+    if "irb" in manifest:
+        links = fabric_links(manifest, node)
+        expected["non_bgp"] = sorted(str(ip_interface(f"{link.peer_ip}/31").network) for link in links)
+
     def probe() -> tuple[bool, Any]:
         table = session.iproute_json(node, "ip", "route", "show")
         bgp = sorted(_prefix(route["dst"]) for route in table if route.get("protocol") == "bgp")
         passed, observed = _compare(bgp, required, allowed)
         observed["default"] = any(route["dst"] == "default" for route in table)
-        return passed and not observed["default"], observed
+        passed = passed and not observed["default"]
+        if "non_bgp" in expected:
+            observed["non_bgp"] = sorted(route["dst"] for route in table if route.get("protocol") != "bgp")
+            passed = passed and observed["non_bgp"] == expected["non_bgp"]
+        return passed, observed
 
-    expected = {"required": required, "allowed": allowed, "default": False}
     return session.check("underlay.kernel-routes", node, expected, probe)
 
 
