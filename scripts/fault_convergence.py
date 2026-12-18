@@ -64,12 +64,12 @@ def _stream(lab: fault.FaultRun, name: str, flow: convergence.Flow, stream: ping
 
 
 def _record(lab, cap, streams, flows, spine):
-    if cap.status:
+    if cap is not None and cap.status:
         expected = {f"{n}-{iface}": True for n, iface in cap.taps}
         complete = {key: value["complete"] for key, value in cap.status.items()}
         lab.add("fault.capture", convergence.matches(expected, complete), "leaf1,leaf2,border1", expected,
                 complete, lab.save("capture.json", cap.status))
-    else:
+    elif cap is not None:
         lab.add("fault.capture", False, "leaf1,leaf2,border1", "complete capture", "capture did not finish")
     shared = {k: v for k, v in streams["probe"].marks.items() if k in fault.PHASES} if streams else {}
     for name, stream in streams.items():
@@ -88,7 +88,7 @@ def run(client: Run, scenario: str) -> list[dict]:
     tc = Harness(lab)
     streams: dict[str, ping.Stream] = {}
     spine = None
-    cap = capture.Capture(client, lab.dir / "wire", paths.taps(m))
+    cap = None
     settings = {name: timing.contract(flow, scenario) for name, flow in flows.items()}
     lab.save("contract.json", {"scenario": scenario, "origin_monotonic_s": lab.origin, "flows": settings,
                                "phase_timeout_s": state.STATE_TIMEOUT_S, "detection_timeout_s": fault.EVPN_WITHDRAW_DEADLINE_S})
@@ -101,6 +101,7 @@ def run(client: Run, scenario: str) -> list[dict]:
                     return lab.checks
                 if scenario == "mtu-too-small":
                     tc.prepare("")
+                cap = capture.Capture(client, lab.dir / "wire", paths.taps(m))
                 with cap:
                     try:
                         if not _start(lab, streams, flows):

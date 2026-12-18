@@ -161,6 +161,7 @@ def test_unreachable_gateway_stops_before_streams_or_changes(trial, host):
     assert not checks["fault.gateway"]["passed"]
     assert [row["node"] for row in checks["fault.gateway"]["observed"] if not row["ok"]] == [host]
     assert "fault.inject" not in checks and "fault.state.before" not in checks
+    assert "fault.capture" not in checks
     assert not trial.streams and not hasattr(trial, "opened_after")
     assert checks["fault.config.restored"]["passed"]
 
