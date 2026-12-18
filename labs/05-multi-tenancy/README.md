@@ -13,7 +13,7 @@ Both senders use `192.168.10.11/24`. Both receivers use `192.168.20.12/24` in th
 
 ## Run each case and save the evidence
 
-Each case uses a fresh run ID. The helper collects evidence and tears down the deployment even if verification or the fault fails. Stop on failure and inspect `$run/results.json` before continuing.
+Each case uses a fresh run ID. Once `make up` succeeds, the helper collects evidence and tears down the deployment even if verification or the fault fails. Stop on failure and inspect `$run/results.json` before continuing. If deployment itself fails, follow the cleanup command that `make up` prints for a partial deployment. Leave an existing run alone if the ID was already taken.
 
 ```bash
 export PYTHON=${PYTHON:-.venv/bin/python}
@@ -25,8 +25,8 @@ run_case() {
     echo "$run"
     make preflight && make render || return
     (
-        trap 'status=$?; make collect || status=$?; make down || status=$?; exit "$status"' EXIT
         make up || exit
+        trap 'status=$?; make collect || status=$?; make down || status=$?; exit "$status"' EXIT
         make verify || exit
         if [[ $LAB == 05-multi-tenancy ]]; then
             make fault SCENARIO=tenant-import-withdraw
@@ -80,7 +80,7 @@ read_wire() {
     local file
     for file in "$1"/leaf{1,2}/tenants.wire.isolation/*.pcap; do
         echo "$file"
-        tcpdump -nn -e -XX -r "$file" 'icmp or udp port 4789'
+        tcpdump -nn -e -XX -r "$file" 'arp or icmp or udp port 4789'
     done
 }
 read_wire "$v"
@@ -144,3 +144,5 @@ Observed in run `t5s3422c10c`.
 For unicast to `192.168.10.12`, match three requests and three replies per tenant. The inner host MACs now stay the same across the fabric.
 
 For broadcasts to `192.168.10.255`, look for destination `ff:ff:ff:ff:ff:ff` and sequences 1, 2 and 3. Each request must reach the peer in its VLAN. No replies are expected. A single `aa` broadcast at D or `cc` broadcast at B breaks isolation.
+
+You may also see ARP broadcasts if the hosts need to learn a peer's MAC. Check their Ethernet source addresses. A request from A (`02:00:00:00:10:11`) belongs in VNI 10010 and on B's port. A copy in VNI 10110 or on D's port fails the check even if the pings succeed. Cached entries can eliminate these ARP requests on a repeat run.
