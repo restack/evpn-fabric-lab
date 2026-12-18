@@ -11,12 +11,12 @@ from scripts.lab import check_identity, now, open_run, require_running, write_js
 from scripts.verify_capture import capture_frames_and_status, decode_access, decode_wire
 from scripts.verify_overlay import ZERO_MAC
 from scripts.verify_underlay import nodes
+from tests.integration.fault_states import PHASES, replay
 
 LAB = "03-evpn-l2"
 COLD_S = 45
 COLD = "cold-imet.json"
 BROADCAST = "ff:ff:ff:ff:ff:ff"
-PHASES = ("before", "during", "after")
 REFLECTED = ("overlay.type3-paths", "overlay.type2-paths", "svi.macip-paths", "svi.macip-absent-before",
              "svi.macip-withdrawn")
 L2_LAYOUT = {
@@ -244,28 +244,10 @@ def transitions(manifest, scenario):
 
 
 def check_states(path, manifest, scenario, checks):
-    fabric = fault_evpn.Fabric.from_manifest(manifest, LEAF, REMOTE)
-    views, folders = {}, {}
-    for phase in PHASES:
-        check = checks[f"fault.state.{phase}"]
-        value = check["observed"]["value"]
-        views[phase] = json.loads((path / value["view"]).read_text())
-        folder = folders[phase] = (path / check["expected"]["view"]).parent
-        assert value["mismatch"] == {} and views[phase] == json.loads((path / check["expected"]["view"]).read_text())
-        assert sorted(check["node"].split(",")) == sorted(views[phase]), check["node"]
-        expected = fault_evpn.expect(fabric, scenario, phase)
-        assert views[phase] == expected, (scenario, phase)
-        commands = fault_evpn.commands_for(expected, manifest["evpn"]["vni"])
-        raw = {}
-        for node, layers in commands.items():
-            files = {layer: folder / node / fault_evpn.response_file(layer, argv) for layer, argv in layers.items()}
-            assert set(files.values()) == set((folder / node).iterdir()), (phase, node)
-            raw[node] = {layer: file.read_text() for layer, file in files.items()}
-        assert fault_evpn.observe(raw, fabric, commands) == views[phase], (scenario, phase)
-    assert views["before"] == views["after"]
-    for leaf in nodes(manifest, "leaf"):
-        config = f"{leaf}/show-running-config.txt"
-        assert (folders["before"] / config).read_bytes() == (folders["after"] / config).read_bytes(), config
+    fabric, vni = fault_evpn.Fabric.from_manifest(manifest, LEAF, REMOTE), manifest["evpn"]["vni"]
+    views, _ = replay(path, checks, lambda phase: fault_evpn.expect(fabric, scenario, phase),
+                      lambda view: fault_evpn.commands_for(view, vni),
+                      lambda raw, commands: fault_evpn.observe(raw, fabric, commands))
     changed = set(fault_evpn.diff(views["before"], views["during"]))
     assert changed == transitions(manifest, scenario), sorted(changed ^ transitions(manifest, scenario))
     return changed
