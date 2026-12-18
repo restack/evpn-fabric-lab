@@ -65,6 +65,20 @@ tenancy:
     - {a: leaf1, a_if: eth4, b: hostc, b_if: eth1}
     - {a: leaf2, a_if: eth4, b: hostd, b_if: eth1}
 
+multihoming:
+  dataplane: linux-assist
+  system_mac: "02:00:00:00:06:aa"
+  es_id: 10
+  lower_preference: 50
+  attachments:
+    leaf1: {mac: "02:00:00:00:06:01", preference: 500}
+    leaf2: {mac: "02:00:00:00:06:02", preference: 100}
+  links:
+    - {a: spine1, a_if: eth3, b: leaf3, b_if: eth1, subnet: 10.0.0.12/31}
+    - {a: spine2, a_if: eth3, b: leaf3, b_if: eth2, subnet: 10.0.0.14/31}
+    - {a: leaf2, a_if: eth3, b: hosta, b_if: eth2}
+    - {a: leaf3, a_if: eth3, b: hostb, b_if: eth1}
+
 convergence:
   vlan: 210
   vni: 10210
