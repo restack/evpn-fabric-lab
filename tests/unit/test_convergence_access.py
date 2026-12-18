@@ -79,7 +79,7 @@ def mappings(run, wrong=False):
         run.responses[leaf, irb.FDB] = [
             {"mac": ZERO, "ifname": "vx0", "src_vni": vni, "dst": run.manifest["nodes"][peer]["vtep"],
              "flags": ["self"], "state": "permanent"}
-            for peer in (["leaf2"] if changed else LEAVES) if peer != leaf
+            for peer in (["leaf2"] if changed else ["leaf2", "border1"] if wrong else LEAVES) if peer != leaf
         ]
 
 
@@ -118,6 +118,20 @@ def test_wrong_mapping_on_receiver_or_overlapping_tenant_fails(run):
     mappings(run, wrong=True)
     run.responses["leaf1", TUNNELS][0]["tunnels"][-1]["tunid"] = 10010
     check(run, "vni-mismatch", "during", before, passes=False)
+
+
+@pytest.mark.parametrize("leaf", ["leaf2", "border1"])
+def test_remaining_vteps_stop_flooding_to_leaf1_but_not_each_other(run, leaf):
+    mappings(run)
+    original = run.responses[leaf, irb.FDB][0]
+    assert original["dst"] == run.manifest["nodes"]["leaf1"]["vtep"]
+    mappings(run, wrong=True)
+    check(run, "vni-mismatch", "during")
+    rows = run.responses[leaf, irb.FDB]
+    rows.append(original)
+    check(run, "vni-mismatch", "during", passes=False)
+    rows.clear()
+    check(run, "vni-mismatch", "during", passes=False)
 
 
 LINKS = ("ip", "-j", "-d", "link", "show")

@@ -83,7 +83,8 @@ def _vni(session, during: bool) -> tuple[dict, dict]:
         changed = during and leaf == "leaf1"
         vni = segment["bad_vni"] if changed else segment["vni"]
         vlans = _mappings(m, leaf, vni)
-        peers = ["leaf2"] if changed else [peer for peer in leaves if peer != leaf]
+        members = [peer for peer in leaves if not during or peer != "leaf1"]
+        peers = ["leaf2"] if changed else [peer for peer in members if peer != leaf]
         expected[leaf] = {
             "tunnels": {vxlan: [{"vlan": vid, "tunid": vlans[vid]} for vid in sorted(vlans)]},
             "vnis": {vxlan: [{"vni": value} for value in sorted(vlans.values())]},
