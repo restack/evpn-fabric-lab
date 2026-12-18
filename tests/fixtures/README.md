@@ -1,6 +1,6 @@
 # Captured parser inputs
 
-[The compatibility matrix](../../docs/compatibility.md) describes the host and images. Both JSON files map commands to parsed stdout. [The replay tests](../unit/test_recordings.py) compare the captured responses with a new render of the corresponding lab.
+[The compatibility matrix](../../docs/compatibility.md) describes the host and images. `leaf1-ecmp.json` and `leaf2-evpn.json` map commands to parsed stdout. [The replay tests](../unit/test_recordings.py) compare the captured responses with a new render of the corresponding lab. [The Lab 03 replay tests](../unit/test_l2_recordings.py) do the same for the `l2-*` files.
 
 - `leaf1-ecmp.json` comes from Lab 01 on leaf1. FRR and Linux describe the route to `10.254.0.12/32`. The kernel resolves group 20 through objects 15 and 16. The IDs can change between deployments.
 - `leaf2-evpn.json` comes from Phase 0 on leaf2 after both hosts sent traffic. The EVPN tables retain leaf1's RD only. The FDB excerpt retains the two host MACs and the all-zero flood entry. The nested path arrays and field values come from FRR and iproute2.
@@ -11,3 +11,41 @@
 To reproduce the packet sample on a fresh Phase 0 run, start a capture on each leaf1 uplink before the first host ping. On leaf1, use `tcpdump -i eth1 -s 256 -w - udp port 4789` for the first uplink and `eth2` for the second. Save stdout to separate files. From host A, run `ping -I 192.168.10.11 -M do -s 1472 -c 3 192.168.10.12`. Inspect both files before selecting frames. The forward and return paths may differ.
 
 For Lab 02, run `make verify LAB=02-static-vxlan` with the lab up. Look under `verify/<timestamp>/leaf1/static.vxlan-capture/` in that run's artifacts. The verifier sends `ping -n -c 5 -i 0.2 -w 3 -M do -s 1472 -I 192.168.10.11 192.168.10.12`. Match the first request across the access port and both uplinks by address, ICMP identifier and sequence. The uplink and identifier can change. These files contain packet 3 from `eth3.pcap` and packet 4 from `eth1.pcap`, selected with `editcap -F pcap -r`.
+
+## Lab 03 first exchange and EVPN routes
+
+The `l2-*` files come from the baseline `verify` of Lab 03 run `e3031627` on 2026-12-18. All 84 checks in verify session `20261218T031631007616Z` passed. The 12 rendered inputs of the run match a render with run ID `e3031627` at `618f2fd` and at `8cc4dcd` byte for byte. The verifier was an uncommitted draft with the capture code of `a56ef85`. Its recorded `arp.first-exchange` expectation equals the one that `verify_arp._expected` builds at `8cc4dcd`.
+
+- `l2-access.pcap` holds frames 1 to 4 of `leaf1/arp.first-exchange/eth3.pcap`. Frame 1 is hosta's ARP request for 192.168.10.12 to `ff:ff:ff:ff:ff:ff`. Frame 2 is hostb's reply from `02:00:00:00:10:12`. Frames 3 and 4 are echo request 62349 sequence 1 and its reply. Both IP lengths are 1500. DF is set on the request and clear on the reply. Before the echo, hosta had no neighbor entry for 192.168.10.12, so the verifier flushed nothing.
+- `l2-uplink.pcap` holds frames 1 to 4 of `leaf1/arp.first-exchange/eth1.pcap`. The same four frames cross leaf1's uplink in VXLAN VNI 10010 to UDP port 4789. The ARP request and the echo request go from 10.254.0.11 to 10.254.0.12, and the replies go back. The outer IP length is 78 for ARP and 1550 for ICMP. Every outer header has DF clear.
+- `l2-leaf2-evpn.json` maps a check ID to a command and to leaf2's parsed reply during that check. Each reply keeps route distinguisher `10.255.0.11:10010` only, with its route objects unchanged.
+	- `overlay.type3-paths` holds leaf1's Type 3 route `[3]:[0]:[32]:[10.254.0.11]` from before tenant traffic. Its PMSI tunnel is ingress replication with label 10010.
+	- `overlay.type2-paths` holds the MAC-only Type 2 route `[2]:[0]:[48]:[02:00:00:00:10:11]` that leaf1 sent after the first exchange.
+	- `svi.macip-paths` adds the MAC/IP route `[2]:[0]:[48]:[02:00:00:00:10:11]:[32]:[192.168.10.11]` from while the temporary SVIs were up.
+	- `svi.macip-withdrawn` comes from after the SVI rollback. It holds the MAC-only route only. Its paths match `overlay.type2-paths` except for `lastUpdateStr`.
+
+Each route has two paths, one from each reflector, 10.255.0.1 and 10.255.0.2. Each path names originator 10.255.0.11, the cluster list of its reflector, extended communities `RT:65530:10010 ET:8` and local preference 175. Each next hop is 10.254.0.11 with `accessible: true`.
+
+The verifier sent `ping -n -c 5 -i 0.2 -w 3 -M do -s 1472 -I 192.168.10.11 192.168.10.12` on hosta. On leaf1, it ran `tcpdump -nn -U --immediate-mode -s 256 -w -` for 6 seconds on each port. The `eth3` filter was `arp or icmp`. The `eth1` and `eth2` filter was `ip and host 10.254.0.11 and host 10.254.0.12`. `eth3` and `eth1` captured 14 frames each, and `eth2` captured none. Frames 5 to 14 hold echo sequences 2 to 5 and a later ARP exchange that hostb started.
+
+Compare `l2-uplink.pcap` with `static-uplink.pcap` from Lab 02. Both echo requests are 1500 bytes with DF set inside and 1550 bytes outside. Lab 02 creates its static device with `df set`, so the outer DF is set. Lab 03 creates `vx0` without a `df` option, and the outer DF is clear.
+
+To extract the files, run these commands from the root of the run's artifacts:
+
+```sh
+V=verify/20261218T031631007616Z
+editcap -F pcap -r $V/leaf1/arp.first-exchange/eth3.pcap l2-access.pcap 1-4
+editcap -F pcap -r $V/leaf1/arp.first-exchange/eth1.pcap l2-uplink.pcap 1-4
+T="show-bgp-l2vpn-evpn-route-detail-type"
+jq -n --arg t3 "vtysh -c 'show bgp l2vpn evpn route detail type 3 json'" \
+	--arg t2 "vtysh -c 'show bgp l2vpn evpn route detail type 2 json'" \
+	--slurpfile type3 $V/leaf2/overlay.type3-paths/$T-3-json.json \
+	--slurpfile type2 $V/leaf2/overlay.type2-paths/$T-2-json.json \
+	--slurpfile macip $V/leaf2/svi.macip-paths/$T-2-json.json \
+	--slurpfile withdrawn $V/leaf2/svi.macip-withdrawn/$T-2-json.json \
+	'def leaf1: {"10.255.0.11:10010": .[0]["10.255.0.11:10010"]};
+	{"overlay.type3-paths": {($t3): ($type3 | leaf1)}, "overlay.type2-paths": {($t2): ($type2 | leaf1)},
+	"svi.macip-paths": {($t2): ($macip | leaf1)}, "svi.macip-withdrawn": {($t2): ($withdrawn | leaf1)}}' > l2-leaf2-evpn.json
+```
+
+On a new run, the echo identifier and the uplink can change. Read `leaf1/arp.first-exchange/decoded.json` and pick the uplink that carried the exchange.
