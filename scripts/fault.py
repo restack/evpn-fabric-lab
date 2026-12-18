@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from scripts import fault_parse as parse
 from scripts import fault_probe as probe
+from scripts.runtime import LABS
 
 if TYPE_CHECKING:
     from scripts.runtime import Run
@@ -28,6 +29,7 @@ MIN_TRACE_PAIRS = 3
 CONVERGENCE_TIMEOUT_S = 3.0
 PIN_COUNT = 3
 PIN_CAPTURE_S = 6.0
+PHASES = ("inject", "injected", "repair", "repaired")
 
 
 @dataclass(frozen=True)
@@ -42,7 +44,8 @@ class Uplink:
 class Action:
     node: str
     apply: tuple[str, ...]
-    restore: tuple[str, ...]
+    restore: tuple[str, ...] = ()
+    owned: Callable[[], bool] | None = None
 
 
 def cut_spine_link(node: str, iface: str) -> Action:
@@ -56,6 +59,7 @@ class Plan:
     actions: list[Action]
     during: Callable[[], object]
     after: Callable[[], object]
+    cleanup: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 def legs(uplinks) -> list[list[str]]:
@@ -65,7 +69,7 @@ def legs(uplinks) -> list[list[str]]:
 class FaultRun:
     def __init__(self, run: Run, scenario: str):
         m, nodes = run.manifest, run.manifest["nodes"]
-        self.run, self.overlay = run, m["overlay"]
+        self.run, self.overlay, self.scenario = run, m["overlay"], scenario
         self.uplinks = tuple(sorted((Uplink(link["b_if"], link["a"], link["a_if"], link["a_ip"]) for link in m["links"]
                                      if link["b"] == LEAF and nodes[link["a"]]["role"] == "spine"),
                                     key=lambda u: u.leaf_if))
@@ -75,6 +79,7 @@ class FaultRun:
             self.probe = (LEAF, self.local, self.remote)
         else:
             self.probe = ("hosta", nodes["hosta"]["ip"], nodes["hostb"]["ip"])
+        self.control = (LEAF, self.local, self.remote) if self.overlay == "static" else None
         self.remote_mac = nodes["hostb"].get("mac")
         uid = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + secrets.token_hex(2)
         self.dir = run.path / "faults" / scenario / uid
@@ -101,10 +106,14 @@ class FaultRun:
     def json(self, node: str, *argv: str) -> object:
         return json.loads(self.run.exec(node, *argv) or "null")
 
-    def act(self, node: str, argv: tuple[str, ...], strict: bool = True) -> bool:
+    def act(self, node: str, argv: tuple[str, ...], strict: bool = True,
+            owned: Callable[[], bool] | None = None) -> bool:
         event = {"node": node, "argv": list(argv), "start_s": round(time.monotonic() - self.origin, 3), "ok": None}
         self.events.append(event)
         try:
+            if owned is not None and not owned():
+                event.update(ok=False, skipped="not created by this fault")
+                return False
             self.run.exec(node, *argv)
             event["ok"] = True
         except Exception as exc:
@@ -335,7 +344,11 @@ def _handling(handler: Callable[[int, object], object], *signums: int) -> Iterat
             signal.signal(signum, old)
 
 
-def _inject(lab: FaultRun, stream: probe.Stream, plan: Plan) -> None:
+def _inject(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan) -> None:
+    stream = streams["probe"]
+    stopped = [name for name, s in streams.items() if s.proc.poll() is not None]
+    if stopped:
+        raise RuntimeError(f"the {' and '.join(stopped)} stream exited before injection")
     applied: list[Action] = []
     nodes = ",".join(sorted({a.node for a in plan.actions}))
     try:
@@ -356,47 +369,75 @@ def _inject(lab: FaultRun, stream: probe.Stream, plan: Plan) -> None:
         with _handling(lambda signum, frame: deferred.append(signum), signal.SIGINT, signal.SIGTERM):
             lab.since = stream.mark("repair")
             first = len(lab.events)
-            for a in reversed(applied):
-                lab.act(a.node, a.restore, strict=False)
+            undo = [(a.node, a.restore, a.owned) for a in reversed(applied) if a.restore]
+            undo += [(node, argv, None) for node, argv in plan.cleanup] if applied else []
+            for node, argv, owned in undo:
+                lab.act(node, argv, strict=False, owned=owned)
             stream.mark("repaired")
             done = lab.events[first:]
-            expected = [[a.node, *a.restore] for a in reversed(applied)]
+            expected = [[node, *argv] for node, argv, _ in undo]
             restored = [[e["node"], *e["argv"]] for e in done if e["ok"]]
             lab.add("fault.restore", restored == expected, nodes, {"restored": expected},
                     {"restored": restored, "events": done})
         if deferred:
             signal.raise_signal(deferred[0])
     plan.after()
-    stream.wait_streak(stream.marks["repair"], probe.SUSTAINED_REPLIES, stream.marks["repair"] + probe.RESTORE_BOUND_S
-                       + (probe.SUSTAINED_REPLIES + 1) * probe.INTERVAL_S + probe.REPLY_DEADLINE_S)
+    repair = stream.marks["repair"]
+    deadline = repair + probe.RESTORE_BOUND_S + (probe.SUSTAINED_REPLIES + 1) * probe.INTERVAL_S + probe.REPLY_DEADLINE_S
+    for s in streams.values():
+        s.wait_streak(repair, probe.SUSTAINED_REPLIES, deadline)
+
+
+def _record(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan | None) -> None:
+    deferred: list[int] = []
+    with _handling(lambda signum, frame: deferred.append(signum), signal.SIGINT, signal.SIGTERM):
+        for name, s in streams.items():
+            try:
+                s.stop()
+            except Exception as exc:
+                lab.add(f"fault.{name}.stopped", False, s.node, "the ping stream stops", f"{type(exc).__name__}: {exc}")
+        expect = {"probe": plan.expect if plan else "recover", "control": "uninterrupted"}
+        phases = {k: v for k, v in streams["probe"].marks.items() if k in PHASES} if streams else {}
+        for name, s in streams.items():
+            result = probe.assess(s.probes(), {**s.marks, **phases}, expect[name])
+            exited = s.exited_early
+            evidence = lab.save(f"{name}.json", {"log": lab.rel(f"{name}.log"), "exited_early": exited, "result": result})
+            for window, (passed, expected, observed) in result.items():
+                lab.add(f"fault.{name}.{window}", passed and exited is None, s.node,
+                        {**expected, "ping_exit_before_stop": None}, {**observed, "ping_exit_before_stop": exited},
+                        evidence)
+        lab.save("events.json", lab.events)
+        lab.save("checks.json", lab.checks)
+    if deferred:
+        signal.raise_signal(deferred[0])
 
 
 def fault(run: Run, scenario: str) -> list[dict]:
     if scenario not in SCENARIOS:
         raise ValueError(f"unknown fault scenario {scenario!r}; expected one of: {', '.join(SCENARIOS)}")
-    if scenario == "overlay-peer-down" and run.manifest.get("overlay") != "ibgp":
-        raise ValueError(f"{scenario} needs the route-reflector overlay 'ibgp', not {run.manifest.get('overlay')!r}")
+    lab_name, overlay = run.manifest.get("lab"), run.manifest.get("overlay")
+    spec = LABS.get(lab_name)
+    if spec is None or scenario not in spec.scenarios or overlay != spec.overlay:
+        raise ValueError(f"{scenario} does not apply to lab {lab_name!r} with overlay {overlay!r}")
     lab = FaultRun(run, scenario)
-    stream, plan = None, None
+    streams: dict[str, probe.Stream] = {}
+    plan = None
     with _handling(_interrupt, signal.SIGTERM):
         try:
             node, src, dst = lab.probe
-            stream = probe.Stream(run, node, src, dst, lab.dir / "probe.log")
-            lab.origin = lab.since = stream.marks["start"]
-            if not stream.wait_streak(lab.origin, probe.SUSTAINED_REPLIES, lab.origin + BASELINE_DEADLINE_S):
-                raise TimeoutError("probe baseline did not stabilize before the injection deadline")
+            streams["probe"] = probe.Stream(run, node, src, dst, lab.dir / "probe.log")
+            lab.origin = lab.since = streams["probe"].marks["start"]
+            if lab.control:
+                node, src, dst = lab.control
+                streams["control"] = probe.Stream(run, node, src, dst, lab.dir / "control.log")
+            for name, s in streams.items():
+                if not s.wait_streak(lab.origin, probe.SUSTAINED_REPLIES, lab.origin + BASELINE_DEADLINE_S):
+                    raise TimeoutError(f"{name} baseline did not stabilize before the injection deadline")
             plan = SCENARIOS[scenario](lab)
             if plan:
-                _inject(lab, stream, plan)
+                _inject(lab, streams, plan)
         except Exception as exc:
             lab.add("fault.error", False, LEAF, "the scenario runs to completion", f"{type(exc).__name__}: {exc}")
         finally:
-            if stream:
-                stream.stop()
-                result = probe.assess(stream.probes(), stream.marks, plan.expect if plan else "recover")
-                evidence = lab.save("probe.json", {"log": lab.rel("probe.log"), "result": result})
-                for name, (passed, expected, observed) in result.items():
-                    lab.add(f"fault.probe.{name}", passed, node, expected, observed, evidence)
-            lab.save("events.json", lab.events)
-            lab.save("checks.json", lab.checks)
+            _record(lab, streams, plan)
     return lab.checks

@@ -552,7 +552,10 @@ def test_an_interrupted_pin_waits_for_its_capture_and_keeps_the_raw_output(fabri
 
 
 def test_rejects_unknown_or_unsupported_scenarios_before_touching_the_lab(fabric):
-    for scenario in ("link-flap", "overlay-peer-down"):
+    for scenario in ("link-flap", "overlay-peer-down", "flood-entry-down"):
         with pytest.raises(ValueError):
             run_fault(fabric, scenario)
+    fabric.manifest = {**manifest("ibgp"), "overlay": "none"}
+    with pytest.raises(ValueError, match="overlay-peer-down does not apply to lab '00-compatibility' with overlay 'none'"):
+        run_fault(fabric, "overlay-peer-down")
     assert fabric.calls == [] and not (fabric.path / "faults").exists()
