@@ -1,5 +1,6 @@
 import copy
 import json
+import signal
 import sys
 import types
 
@@ -248,6 +249,7 @@ class Lab:
     def __init__(self, path, monkeypatch, manifest=LAB03):
         self.path, self.manifest = path, manifest
         self.responses, self.calls, self.after_traffic = fabric(manifest), [], []
+        self.signal_on = None
         self.arp_result = [stage_check("arp.first-exchange", "leaf1")]
         self.svi_result = [stage_check("svi.mac-ip", "leaf2")]
         monkeypatch.setitem(sys.modules, "scripts.verify_arp", types.SimpleNamespace(checks=self.arp))
@@ -256,8 +258,13 @@ class Lab:
     def container(self, node):
         return f"clab-{self.manifest['name']}-{node}"
 
-    def exec(self, node, *argv, timeout=10):
+    def call(self, node, argv):
         self.calls.append((node, argv))
+        if (node, argv) == self.signal_on:
+            signal.raise_signal(signal.SIGTERM)
+
+    def exec(self, node, *argv, timeout=10):
+        self.call(node, argv)
         if (node, argv) not in self.responses:
             raise RuntimeError(f"{node}: unexpected command {argv}")
         reply = self.responses[node, argv]
@@ -267,7 +274,7 @@ class Lab:
 
     def arp(self, session):
         assert isinstance(session, Session) and session.run is self
-        self.calls.append(("leaf1", ("verify_arp",)))
+        self.call("leaf1", ("verify_arp",))
         self.responses.update(fabric(self.manifest, learned=True))
         for change in self.after_traffic:
             change(self.responses)
@@ -277,7 +284,7 @@ class Lab:
 
     def svi(self, session):
         assert isinstance(session, Session) and session.run is self
-        self.calls.append(("leaf1", ("verify_svi",)))
+        self.call("leaf1", ("verify_svi",))
         if isinstance(self.svi_result, BaseException):
             raise self.svi_result
         return self.svi_result
@@ -647,6 +654,30 @@ def test_ctrl_c_during_arp_keeps_the_baseline_and_sends_no_ping(lab):
     assert keys(raised.value.checks)[-len(BEFORE_TRAFFIC):] == BEFORE_TRAFFIC
     assert not [call for call in lab.calls if call[0].startswith("host")]
     assert saved(lab) == raised.value.checks
+
+
+@pytest.mark.parametrize("node,command,last", [
+    ("leaf2", ZEBRA, ("l2.local-vni", "leaf1")),
+    ("leaf1", ("verify_arp",), ("l2.tunnels-before-traffic", "leaf2")),
+    ("hostb", (*PING, "192.168.10.12", "192.168.10.11"), ("overlay.host-ping", "hosta")),
+], ids=["read-only-probe", "arp", "after-arp"])
+def test_sigterm_before_the_svi_stage_keeps_and_saves_every_completed_check(lab, node, command, last):
+    lab.signal_on = node, command
+
+    def refuse(signum, frame):
+        raise AssertionError("SIGTERM reached the test's own handler")
+
+    previous = signal.signal(signal.SIGTERM, refuse)
+    try:
+        with pytest.raises(Interrupted) as raised:
+            verify(lab, timeout=0)
+        assert signal.getsignal(signal.SIGTERM) is refuse
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert keys(raised.value.checks)[-1] == last
+    assert all(check["passed"] for check in raised.value.checks)
+    assert saved(lab) == raised.value.checks
+    assert not lab.ran("verify_svi")
 
 
 def test_ctrl_c_during_a_read_only_probe_keeps_the_checks_before_it(lab):

@@ -3,10 +3,11 @@ from __future__ import annotations
 import importlib
 import ipaddress
 import json
+import signal
 from typing import TYPE_CHECKING, Any
 
 from scripts import verify_underlay
-from scripts.runtime import LABS, Interrupted
+from scripts.runtime import LABS, Interrupted, handling, interrupt
 from scripts.verify_capture import VXLAN_PORT
 from scripts.verify_overlay import FDB_FIELDS, ZERO_MAC, _flood, _reflected, _remote_mac, _sessions
 from scripts.verify_static import _linkinfo, _ports, _up
@@ -24,7 +25,8 @@ def checks(session: Session, *, learn: bool) -> list[dict]:
     _require(session.manifest)
     results: list[dict] = []
     try:
-        _sequence(session, results, learn)
+        with handling(interrupt, signal.SIGTERM):
+            _sequence(session, results, learn)
     except KeyboardInterrupt as exc:
         raise Interrupted(results + getattr(exc, "checks", [])) from exc
     return results
