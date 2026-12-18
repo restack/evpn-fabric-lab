@@ -1,0 +1,117 @@
+# Lab 07 · Trace forwarding through a failure
+
+When host F moves to another VTEP, which packet first takes the new path? Compare the Type 2 route on leaf1 with the kernel forwarding database (FDB) and the captured echo requests.
+
+[Prepare the host](../../README.md#prepare-the-host). Use the default inventory on an isolated Linux host. Install `jq` for the offline steps. Start a dedicated Bash shell at the repository root and run the blocks in order. The shell exits on failure.
+
+## Move F from leaf2 to border1
+
+The two [routed tenants](../05-multi-tenancy/README.md) both send from `192.168.10.11` to `192.168.20.12`. A reaches B in VNI 50001. C reaches D in VNI 50002. The [filtered border](../04-symmetric-irb/README.md) imports only `203.0.113.0/24` from ce1 into tenant-a. Neither tenant should reach `198.51.100.1`.
+
+Hosts E and F share a separate VLAN 210. The fault switches F's active bridge port without changing its MAC or IP. Watch E ping F while A pings B as a control.
+
+```bash
+set -euo pipefail
+export LAB=07-failure-convergence
+RUN_ID=$(python3 -c 'import secrets; print(secrets.token_hex(6))')
+export RUN_ID
+run=artifacts/$LAB/$RUN_ID
+echo "$run"
+make preflight
+make render
+(
+	make up
+	trap 'status=$?; make collect || status=$?; make down || status=$?; exit "$status"' EXIT
+	make verify
+	make fault SCENARIO=mac-move
+)
+```
+
+Look for `hoste (192.168.30.11 to 192.168.30.12) received 3/3 replies on VNI 10210` during verification. The fault runner checks the baseline before injection and again after repair.
+
+After a successful `make up`, the subshell collects evidence and tears down that run even if a check fails. If deployment fails, follow the cleanup instructions for a partial deployment only. Leave an existing run alone if the ID was taken. On failure, inspect the printed directory and its `results.json` before starting a fresh run.
+
+## Match the Type 2 route to the FDB
+
+Select the single fault attempt. Read the final poll in each phase. Compare both reflectors' MAC Mobility communities with Zebra's remote sequence and the destination on `vx0`.
+
+```bash
+attempts=("$run"/faults/mac-move/*)
+fault=${attempts[0]}
+for phase in before during after; do
+	view=$(jq -er '.[-1] | select(.passed) | .view' "$fault/fault.state.$phase.json")
+	jq -c --arg phase "$phase" '{
+		$phase, paths: [.type2[][][] | {peer,nexthop,mobility}],
+		sequence: .zebra.leaf1.remoteSequence,
+		fdb: [.fdb.leaf1[] | select(.dst) | {mac,src_vni,dst}]
+	}' "$run/$view"
+done
+```
+
+Run `f7a4c03e74` recorded these values for `02:00:00:00:07:12` in VNI 10210.
+
+| Phase | Type 2 community | Zebra sequence | Next hop and FDB destination |
+| --- | --- | --- | --- |
+| Before | Absent | 0 | leaf2 at `10.254.0.12` |
+| During | `MM:1` | 1 | border1 at `10.254.0.13` |
+| After | `MM:2` | 2 | leaf2 at `10.254.0.12` |
+
+The move back increments the sequence again. A stale entry would send E's frames to the previous attachment.
+
+## Follow each request and reply
+
+Read each flow separately. Match the ICMP sequence to the interfaces in capture order. The frame numbers index the corresponding files under `wire/<interface>.pcap`.
+
+```bash
+for flow in probe control; do
+	echo "$flow"
+	jq -c '.[] | {seq,vni,remote_vtep,req_spine,reply_spine,
+		request,request_frames,reply,reply_frames,replies_s}' "$fault/$flow.paths.json"
+	jq -c '.result | {fault,repair}' "$fault/$flow.json"
+done
+```
+
+Find the first request to `10.254.0.13` in VXLAN over UDP/4789. In the sample run, sequence 25 reached F through border1. The control kept using leaf2. Check `replies_s` for receipt at the sender. A reply visible on one link can still be lost.
+
+The two directions can cross different spines. In the same run's `active-uplink-down` capture, request 99 crossed spine1 and its reply crossed spine2. See [how the lab measures convergence](../../docs/concepts/convergence.md) for the probe deadlines and recovery criteria.
+
+## Change the fault
+
+Repeat the deployment block with a fresh ID. Replace `mac-move` in `SCENARIO` and the attempt path. Run the two assignments above the Type 2 loop. Skip that loop and follow the packets.
+
+| Scenario | What to check during the fault |
+| --- | --- |
+| `active-uplink-down` | A reaches B over the surviving uplink before repair. |
+| `spine-down` | The remaining spine carries both IPv4 and EVPN routes. |
+| `overlay-peer-down` | One EVPN path remains alongside two IPv4 next hops. |
+| `vtep-down` | B stays unreachable until leaf2 returns. A still reaches ce1. |
+| `l3rt-mismatch` | B's route remains in global EVPN but disappears from tenant-a on leaf1. C still reaches D. |
+| `vni-mismatch` | E loses F while A still reaches B. |
+| `mtu-too-small` | Large packets with outer DF set fail. Small packets pass. |
+| `mac-move` | F's MAC follows the active port to border1. |
+| `type5-withdraw` | A loses the approved CE prefix but still reaches B. |
+
+For `mtu-too-small`, the routers need Linux traffic control (`tc`) with `clsact`, `flower`, `pedit`, and `csum`. The optional `silent-link` and `bfd-link` pair needs `clsact`, `matchall`, and `gact` drop support. Both query FRR's `bfdd` on leaf1 and the selected spine. Start with clean interfaces and no BFD peers. Both faults drop traffic in both directions with carrier up. Only `bfd-link` enables BFD neighbors.
+
+## Repeat all nine scenarios
+
+Run the integration test in a fresh Bash shell. It creates three independent deployments with nine faults each. To add a fourth deployment with five pairs of `silent-link` and `bfd-link`, export `EFL_BFD=1` first.
+
+```bash
+EFL_INTEGRATION=1 .venv/bin/python -m pytest -q -s tests/integration/test_labs.py -k 07-failure-convergence
+```
+
+Copy the distinct `RUN_ID=it...` values from this invocation's printed Make commands. Enter the IDs alone on one line, separated by spaces. Include failed runs and the optional deployment if selected.
+
+```bash
+{
+	read -r -a ids
+	runs=()
+	for id in "${ids[@]}"; do
+		runs+=("artifacts/07-failure-convergence/$id")
+	done
+	python3 -m scripts.convergence_report "${runs[@]}" --require-complete
+}
+```
+
+The report requires three passes per core scenario and no excluded attempts. Compare the individual attempts, medians, and ranges with the [measured results](./measurements.md).
