@@ -130,7 +130,9 @@ In eight follow-up trials with longer independent captures (run `e3041540`), we 
 
 All three captures must be ready before the ping starts. The ping must finish within the window, and the saved frame counts must match both tcpdump counters with zero drops. The IMET fault uses its own eight-second observation.
 
-The shorter window can still produce an incomplete capture. After a separate cleanup experiment in run `e3042641`, tcpdump on `eth2` reported one frame received and none saved. The other ports showed the ARP exchange and all five ping pairs. Verification failed because the missing frame could not be identified. Three full checks on a fresh deployment (`e3043100`) passed.
+We checked 303 saved ARP exchanges from 51 deployments on this host. Each exchange had three capture files and three tcpdump logs. One of 136 six-second exchanges and one of 167 four-second exchanges had incomplete captures. These counts include development runs with different configurations, so they do not predict a failure rate on another host.
+
+The four-second mismatch followed a cleanup experiment in run `e3042641`. On `eth2`, tcpdump reported one frame received and none saved. The other ports showed the ARP exchange and all five ping pairs. Verification failed because the missing frame could not be identified. Three full checks on a fresh deployment (`e3043100`) passed.
 
 If this happens, inspect the per-port `.log` and `.pcap` files under `verify/<timestamp>/leaf1/arp.*`. Run `make collect` before teardown. A repeat of `make verify` preserves the old files and starts a new ARP exchange. To observe the state before any host traffic, use a fresh deployment.
 
