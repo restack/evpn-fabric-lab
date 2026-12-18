@@ -49,6 +49,33 @@ def test_parse_numbers_every_transmitted_probe_with_send_times():
     assert [p.sent_interpolated for p in probes] == [False, False, True, False, False, False, True]
 
 
+def test_repeated_pending_reports_date_the_next_send_from_the_last_one():
+    text = """[1797556226.560499] no answer yet for icmp_seq=26
+[1797556226.664695] no answer yet for icmp_seq=27
+[1797556226.778565] no answer yet for icmp_seq=27
+[1797556229.129591] no answer yet for icmp_seq=27
+[1797556229.223606] From 192.168.10.11 icmp_seq=27 Destination Host Unreachable
+ping: sendmsg: Host is unreachable
+[1797556229.233671] no answer yet for icmp_seq=28
+[1797556232.839642] no answer yet for icmp_seq=39
+[1797556234.297673] no answer yet for icmp_seq=39
+[1797556234.343905] 128 bytes from 192.168.10.12: icmp_seq=39 ttl=64 time=1608 ms
+[1797556234.343907] 128 bytes from 192.168.10.12: icmp_seq=40 ttl=64 time=46.2 ms
+"""
+    probes = {p.seq: p for p in parse_ping(text, "192.168.10.12", 1797556000.0)}
+    sends = [(probes[s].sent_monotonic, probes[s].sent_interpolated, probes[s].ok) for s in (27, 28, 29, 39, 40)]
+    assert sends == [(approx(226.560499, abs=1e-6), False, False), (approx(229.129591, abs=1e-6), True, False),
+                     (approx(229.233671, abs=1e-6), False, False), (approx(232.735905, abs=1e-6), False, False),
+                     (approx(234.297707, abs=1e-6), False, True)]
+
+
+def test_stopped_stream_ends_at_its_transmitted_count_and_a_running_one_at_the_pending_send():
+    lines = ping_log(30, lost=(30,)).splitlines()
+    lines.insert(-1, f"[{100.0 + 30 * SEND_INTERVAL_S:.6f}] no answer yet for icmp_seq=30")
+    assert parse_ping("\n".join(lines), DST, 0.0)[-1].seq == 30
+    assert parse_ping("\n".join(lines[:-1]), DST, 0.0)[-1].seq == 31
+
+
 def test_tail_streak_skips_probes_still_in_flight_but_not_lost_ones():
     probes = parse_ping(ping_log(30, lost=(10, 30)), DST, 0.0)
     now = probes[-1].sent_monotonic + 0.01

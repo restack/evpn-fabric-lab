@@ -63,6 +63,7 @@ class Probe:
 
 def parse_ping(text: str, dst: str, wall_minus_monotonic: float) -> list[Probe]:
     probes: dict[int, Probe] = {}
+    pending: dict[int, list[float]] = {}
     transmitted = 0
     for line in text.splitlines():
         if m := _REPLY.match(line):
@@ -75,16 +76,17 @@ def parse_ping(text: str, dst: str, wall_minus_monotonic: float) -> list[Probe]:
             p.rtt_s = float(m["ms"]) / 1000
             p.sent_monotonic = float(m["wall"]) - wall_minus_monotonic - p.rtt_s
         elif m := _PENDING.match(line):
-            # -O prints this for seq N just before it sends N+1.
-            probes.setdefault(int(m["seq"]), Probe(int(m["seq"])))
-            nxt = probes.setdefault(int(m["seq"]) + 1, Probe(int(m["seq"]) + 1))
-            if nxt.sent_monotonic is None:
-                nxt.sent_monotonic = float(m["wall"]) - wall_minus_monotonic
+            # -O prints this for seq N before every attempt to send N+1; ping counts N+1 as sent only after the last copy.
+            pending.setdefault(int(m["seq"]), []).append(float(m["wall"]) - wall_minus_monotonic)
         elif m := _ERROR.match(line):
             probes.setdefault(int(m["seq"]), Probe(int(m["seq"]))).error = m["msg"]
         elif m := _TRANSMITTED.match(line):
             transmitted = int(m["n"])
-    last = max([transmitted, *probes])
+    for seq, stamps in pending.items():
+        nxt = probes.setdefault(seq + 1, Probe(seq + 1))
+        if nxt.sent_monotonic is None:
+            nxt.sent_monotonic, nxt.sent_interpolated = stamps[-1], len(stamps) > 1
+    last = transmitted or max(probes, default=0)
     ordered = [probes.get(seq) or Probe(seq) for seq in range(1, last + 1)]
     _estimate_sends(ordered)
     return ordered
@@ -175,8 +177,8 @@ def assess(probes: list[Probe], marks: Marks, expect: Outcome) -> dict[str, tupl
     start, stop = marks["start"], marks["stop"]
     done = [p for p in probes if p.sent_monotonic is not None and (p.ok or p.sent_monotonic <= stop - REPLY_DEADLINE_S)]
     params = {"interval_s": INTERVAL_S, "reply_deadline_s": REPLY_DEADLINE_S, "streak": RECOVERY_STREAK, "sustain": SUSTAINED_REPLIES,
-              "send_times": "reconstructed as reply stamp minus RTT, else the ping -O stamp printed just before "
-                            "the next send; estimated_sends counts the interpolated rest"}
+              "send_times": "reconstructed as reply stamp minus RTT, else the last ping -O stamp printed before "
+                            "the send; estimated_sends counts sends after a repeated -O stamp and the interpolated rest"}
     rel = {k: round(v - start, 3) for k, v in marks.items() if k not in ("start", "drift")}
     drift = marks.get("drift")
     out = {
