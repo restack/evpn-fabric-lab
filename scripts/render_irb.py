@@ -94,19 +94,24 @@ def _prefix(value: Any, where: str) -> IPv4Network:
     return prefix
 
 
+def _vrf(value: Any, where: str) -> tuple[str, int, int, int]:
+    vrf = _fields(value, where, ("name", "table", "l3vni", "l3vlan"))
+    name = _text(vrf["name"], f"{where}.name", VRF)
+    if name == "all":
+        raise ValueError(f"{where}.name: FRR reserves 'all' for queries across VRFs")
+    if name == "default" or DEVICE.fullmatch(name):
+        raise ValueError(f"{where}.name: {name} names the default VRF or a device")
+    table = _int(vrf["table"], f"{where}.table", 1, 4294967295)
+    if table in KERNEL_TABLES:
+        raise ValueError(f"{where}.table: {table} is a kernel routing table")
+    l3vni = _int(vrf["l3vni"], f"{where}.l3vni", 1, RD_ASSIGNED_MAX)
+    l3vlan = _int(vrf["l3vlan"], f"{where}.l3vlan", 1, 4094)
+    return name, table, l3vni, l3vlan
+
+
 def parse(data: dict, fabric: Fabric) -> Irb:
     top = _fields(data.get("irb"), "irb", ("vrf", "rmac", "anycast_mac", "segment", "links", "external"))
-    vrf = _fields(top["vrf"], "irb.vrf", ("name", "table", "l3vni", "l3vlan"))
-    name = _text(vrf["name"], "irb.vrf.name", VRF)
-    if name == "all":
-        raise ValueError("irb.vrf.name: FRR reserves 'all' for queries across VRFs")
-    if name == "default" or DEVICE.fullmatch(name):
-        raise ValueError(f"irb.vrf.name: {name} names the default VRF or a device")
-    table = _int(vrf["table"], "irb.vrf.table", 1, 4294967295)
-    if table in KERNEL_TABLES:
-        raise ValueError(f"irb.vrf.table: {table} is a kernel routing table")
-    l3vni = _int(vrf["l3vni"], "irb.vrf.l3vni", 1, RD_ASSIGNED_MAX)
-    l3vlan = _int(vrf["l3vlan"], "irb.vrf.l3vlan", 1, 4094)
+    name, table, l3vni, l3vlan = _vrf(top["vrf"], "irb.vrf")
 
     spec = _fields(top["segment"], "irb.segment", ("vlan", "vni", "subnet", "host", "ip"))
     segment = Segment(

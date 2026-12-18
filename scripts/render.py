@@ -208,7 +208,7 @@ def _links(
 
 
 def parse_inventory(data: Any) -> Fabric:
-    top = _fields(data, "inventory", ("overlay", "segment", "mtu", "nodes", "links", "reserved"), ("irb",))
+    top = _fields(data, "inventory", ("overlay", "segment", "mtu", "nodes", "links", "reserved"), ("irb", "tenancy"))
     overlay = _fields(top["overlay"], "overlay", ("asn", "local_preference"))
     overlay_asn = _int(overlay["asn"], "overlay.asn", 1, RT_ASN_MAX)
     local_preference = _int(overlay["local_preference"], "overlay.local_preference", 0, 4294967295)

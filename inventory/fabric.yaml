@@ -50,3 +50,17 @@ irb:
     rejected: 198.51.100.0/24
     border_mac: "02:00:00:00:04:04"
     ce_mac: "02:00:00:00:04:05"
+
+tenancy:
+  vrf: {name: tenant-b, table: 1002, l3vni: 50002, l3vlan: 4002}
+  anycast_mac: "02:00:00:00:00:0b"
+  gateway_mac: {leaf1: "02:00:00:00:05:01", leaf2: "02:00:00:00:05:02"}
+  segments:
+    hostc: {vlan: 110, vni: 10110}
+    hostd: {vlan: 120, vni: 10120}
+  hosts:
+    hostc: {mac: "02:00:00:00:11:11"}
+    hostd: {mac: "02:00:00:00:11:12"}
+  links:
+    - {a: leaf1, a_if: eth4, b: hostc, b_if: eth1}
+    - {a: leaf2, a_if: eth4, b: hostd, b_if: eth1}
