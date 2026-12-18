@@ -138,7 +138,7 @@ def fdb_view(manifest, leaf, rows, after_traffic):
     nodes, static, access = manifest["nodes"], manifest["static"], access_ports(manifest)
     port, host, _ = access[leaf]
     [(other, (_, far, _))] = [item for item in access.items() if item[0] != leaf]
-    flood = [{key: row.get(key) for key in ("mac", "ifname", "dst", "flags", "state")} for row in rows if row["mac"] == ZERO_MAC]
+    flood = [row for row in rows if row["mac"] == ZERO_MAC]
     expected = [{"mac": ZERO_MAC, "ifname": static["vxlan"], "dst": nodes[other]["vtep"], "flags": ["self"], "state": "permanent"}]
     remote = [
         row for row in rows

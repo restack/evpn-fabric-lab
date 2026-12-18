@@ -52,6 +52,12 @@ def test_a_remote_endpoint_or_a_wrong_flood_entry_fails(static_manifest, rows):
     assert not labs.fdb_view(static_manifest, "leaf1", rows, after_traffic=True)["passed"]
 
 
+@pytest.mark.parametrize("override", [{"vni": 10011}, {"src_vni": 10011}, {"port": 8472}])
+def test_bootstrap_rejects_per_destination_vxlan_overrides(static_manifest, override):
+    rows = [row | override if row is FLOOD else row for row in LEAF1_FDB if row is not LEARNED_HOSTA]
+    assert not labs.fdb_view(static_manifest, "leaf1", rows, after_traffic=False)["passed"]
+
+
 def veth(ifindex, ifname, **extra):
     return {"ifindex": ifindex, "ifname": ifname, "flags": ["UP"], **extra}
 
