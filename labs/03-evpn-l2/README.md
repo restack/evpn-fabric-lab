@@ -231,6 +231,7 @@ make down
 | Question | Evidence in one attempt |
 | --- | --- |
 | Did every phase match its expected state? | `fault.state.<phase>/observed.json` and `expected.json`, with the raw FRR and kernel output beside them |
+| Did each leaf recover its original configuration? | Compare `fault.state.before/<leaf>/show-running-config.txt` with `fault.state.after/<leaf>/show-running-config.txt`. The complete files must match. |
 | How much did each stream lose, and when did it recover? | `probe.json` and `control.json`. See [how recovery is measured](../../docs/compatibility.md#how-recovery-is-measured). |
 | Did broadcast stop at leaf1 during `imet-withdraw`? | `fault.imet-broadcast.json`, `imet-hosta-arping.txt` and `imet-leaf1-eth*.pcap` with decoded JSON |
 | Was the VTEP unreachable during `vtep-withdraw`? | `fault.path.unreachable.json` records the failed route lookup on leaf1. |
@@ -238,6 +239,7 @@ make down
 The loop stops at the first failed fault so the next one cannot obscure its evidence.
 
 - If the wait for Type 3 fails, check `show bgp l2vpn evpn summary` on leaf1 and the spines before host traffic.
+- If you interrupt the first ARP exchange, the hosts may already have learned each other's addresses. Rerun `make verify` for a fresh request. Start a new deployment to observe the fabric before any tenant traffic.
 - If you interrupt the SVI experiment, look for `svi.restore` in `$run/results.json`. A full cleanup runs six commands. An earlier interruption can leave fewer changes to undo.
 - If you interrupt a fault, check `fault.restore` in the attempt's `checks.json` and the `post` result in `$run/results.json`.
 
