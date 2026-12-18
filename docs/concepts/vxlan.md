@@ -101,6 +101,19 @@ The bridge, the bootstrap script and Zebra each play a role.
 - Zebra wrote B's two Lab 03 entries from B's Type 2 route. The [`extern_learn`](https://man7.org/linux/man-pages/man8/bridge.8.html) flag marks them as learned by a user-space controller.
 - Zebra also wrote the Lab 03 all-zero entry from leaf2's Type 3 route, although its flags match a static entry. It appeared before the first host frame and disappeared during the [`imet-withdraw` fault](evpn-route-types.md#type-3-builds-the-flood-list-before-any-host-speaks).
 
+## What changes when a leaf routes the packet?
+
+[Lab 04](../../labs/04-symmetric-irb/README.md) puts B in a different subnet in case A and back in A's subnet in case C. Compare the first echo request in each run. Read the **inner** TTL on the uplink. The outer IP header belongs to the tunnel.
+
+| Capture | B's IP | VNI | Source MAC → destination MAC | TTL |
+| --- | --- | --- | --- | ---: |
+| [A, leaf1 access](../../tests/fixtures/irb-access.pcap) | `192.168.20.12` | | `02:00:00:00:10:11` → `02:00:00:00:04:01` | 64 |
+| [A, leaf1 uplink](../../tests/fixtures/irb-routed.pcap) | `192.168.20.12` | 50001 | `02:00:00:00:04:01` → `02:00:00:00:04:02` | 63 |
+| [A, leaf2 access](../../tests/fixtures/irb-egress.pcap) | `192.168.20.12` | | `02:00:00:00:04:02` → `02:00:00:00:10:12` | 62 |
+| [C, leaf1 uplink](../../tests/fixtures/irb-stretched.pcap) | `192.168.10.12` | 10010 | `02:00:00:00:10:11` → `02:00:00:00:10:12` | 64 |
+
+The three case A frames all carry ICMP ID 2956, sequence 1. Each leaf routes once and rewrites both MAC addresses. In C, request 3884, sequence 1, crosses the tunnel with the original host MACs. [Follow the route lookup](symmetric-irb.md) to see why A uses a router MAC as the destination inside the tunnel.
+
 ## How much MTU does the fabric need?
 
 A 1472-byte ping payload fills a 1500-byte IPv4 packet with an 8-byte ICMP header and a 20-byte IPv4 header. The [VXLAN format](https://www.rfc-editor.org/rfc/rfc7348.html#section-5) adds 50 bytes to that packet in this lab.

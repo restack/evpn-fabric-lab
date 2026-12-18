@@ -87,7 +87,9 @@ Compare the [VTEP withdrawal](underlay-overlay.md#read-the-withdrawal). There th
 
 A MAC-VRF holds a bridging table with MAC addresses and their ARP or ND bindings. An IP-VRF holds a routing table. FRR maps one VNI to each MAC-VRF, so a MAC-VRF and an L2VNI are the same thing here. An L2VNI without an SVI in a VRF belongs to the default VRF ([FRR EVPN concepts](https://docs.frrouting.org/en/stable-10.7/evpn.html#evpn-concepts)).
 
-During verification, `vtysh -c 'show evpn vni 10010 json'` on leaf1 reported `"type":"L2"` and `"tenantVrf":"default"`. This release has no dedicated tenant IP-VRF. Tenant routing would add one per tenant with an L3VNI, its own RD and its own RTs. FRR handles those routes with the [interface-less model of RFC 9136](https://www.rfc-editor.org/rfc/rfc9136.html#section-4.4.1). FRR configures [IP-VRF RTs](https://docs.frrouting.org/en/stable-10.7/bgp.html#evpn-ip-vrf-route-targets) under the tenant VRF, apart from the VNI's RTs.
+During Lab 03 verification, `vtysh -c 'show evpn vni 10010 json'` on leaf1 reported `"type":"L2"` and `"tenantVrf":"default"`. In [Lab 04, case A](symmetric-irb.md#case-a-routes-through-the-tenants-l3vni), the same command reports `"tenantVrf":"tenant-a"`. Linux routes tenant traffic in table 1001. FRR associates this IP-VRF with L3VNI 50001 and configures its [route targets](https://docs.frrouting.org/en/stable-10.7/bgp.html#evpn-ip-vrf-route-targets) separately.
+
+B's MAC/IP route has RD `10.255.0.12:10020` and two RTs. Leaf1 has no VNI 10020, so it has no use for the L2 RT `65530:10020`. The L3 RT `65530:50001` lets it import B's `192.168.20.12/32` into `tenant-a`. Run `make fault SCENARIO=l3rt-mismatch` with case A selected. The global route keeps both RTs, but the /32 disappears from leaf1's VRF until its import RT is restored.
 
 ## Overlapping address spaces need distinct identifiers
 

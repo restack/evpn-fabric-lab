@@ -9,10 +9,10 @@ EVPN carries each route type in the BGP `l2vpn evpn` address family. [RFC 8365 ย
 | Type | Name | What it advertises | In this project |
 | --- | --- | --- | --- |
 | 1 | [Ethernet auto-discovery](https://www.rfc-editor.org/rfc/rfc7432.html#section-7.1) | A multihomed Ethernet segment, for aliasing and mass withdrawal | Not in this release |
-| 2 | [MAC/IP advertisement](https://www.rfc-editor.org/rfc/rfc7432.html#section-7.2) | A MAC address, optionally with an IP address | Observed in Lab 03 |
-| 3 | [Inclusive multicast Ethernet tag (IMET)](https://www.rfc-editor.org/rfc/rfc7432.html#section-7.3) | A VTEP that wants the VNI's flooded traffic | Observed in Lab 03 |
+| 2 | [MAC/IP advertisement](https://www.rfc-editor.org/rfc/rfc7432.html#section-7.2) | A MAC address, optionally with an IP address | Labs 03 and 04 |
+| 3 | [Inclusive multicast Ethernet tag (IMET)](https://www.rfc-editor.org/rfc/rfc7432.html#section-7.3) | A VTEP that wants the VNI's flooded traffic | Labs 03 and 04 |
 | 4 | [Ethernet segment](https://www.rfc-editor.org/rfc/rfc7432.html#section-7.4) | The leaves attached to one segment, for designated forwarder election | Not in this release |
-| 5 | [IP prefix](https://www.rfc-editor.org/rfc/rfc9136.html#section-3) | An IP prefix in an IP-VRF | Not in this release |
+| 5 | [IP prefix](https://www.rfc-editor.org/rfc/rfc9136.html#section-3) | An IP prefix in an IP-VRF | [Lab 04, case B](symmetric-irb.md#case-b-exchanges-filtered-prefixes-with-a-ce) |
 
 ## Control plane
 
@@ -104,3 +104,20 @@ In this lab, leaf1 keeps every received route in a global table keyed by RD. It 
 When a host moves to another leaf, the new leaf advertises the MAC with a higher sequence number in the [MAC Mobility extended community](https://www.rfc-editor.org/rfc/rfc7432.html#section-15). Other leaves follow the highest sequence. Repeated moves can indicate two hosts using one MAC. [RFC 7432 ยง15.1](https://www.rfc-editor.org/rfc/rfc7432.html#section-15.1) gives a default duplicate detection threshold of 5 moves within 180 seconds.
 
 In a separate run, `e3030939`, both hosts used `02:00:00:00:ee:03`. The sequence numbers in `show evpn mac vni 10010 json` rose with each move. Both leaves set `isDuplicate` once `detectionCount` reached 5 ([observation](../compatibility.md#duplicate-mac-observation)). Lab 03 did not move a host.
+
+## Type 5 brings an external prefix into the fabric
+
+In [Lab 04, case B](../../labs/04-symmetric-irb/README.md), ce1 advertises two IPv4 prefixes to border1. Border1 admits `203.0.113.0/24` into `tenant-a` and exports that prefix to EVPN. Read the [recorded leaf1 routes](../../tests/fixtures/irb-routes.json) from the repository root with `jq`.
+
+```bash
+jq -c '.[] | .["10.255.0.13:50001"]["[5]:[0]:[24]:[203.0.113.0]"].paths[]?[]
+  | [.peer.peerId, .nexthops[0].ip, .aspath.string, .vni, .extendedCommunity.string]' \
+  tests/fixtures/irb-routes.json
+```
+
+```text
+["10.255.0.1","10.254.0.13","65201","50001","RT:65530:50001 ET:8 Rmac:02:00:00:00:04:03"]
+["10.255.0.2","10.254.0.13","65201","50001","RT:65530:50001 ET:8 Rmac:02:00:00:00:04:03"]
+```
+
+Both reflectors name the same next hop, border1's VTEP. The AS path still names ce1's AS. The return path depends on a different route. Border1 imports A's Type 2 MAC/IP binding and advertises `192.168.10.11/32` to ce1 as IPv4 unicast. Withdrawing just the approved /24 leaves that return route and the internal path from A to B in place.
