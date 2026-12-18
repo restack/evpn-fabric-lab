@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import json
-import re
 from typing import TYPE_CHECKING, Any
 
-from scripts.verify_capture import VXLAN_PORT, Capture, decode, frames
-from scripts.verify_underlay import fabric_links, node_links, nodes, ping
+from scripts.verify_capture import VXLAN_PORT, Capture, decode, inspect
+from scripts.verify_underlay import fabric_links, host_ping, node_links, nodes, ping
 
 if TYPE_CHECKING:
     from scripts.verify import Session
@@ -31,7 +30,7 @@ def checks(session: Session) -> list[dict]:
     for src in hosts:
         for dst in hosts:
             if dst != src:
-                results.append(_host_ping(session, src, dst))
+                results.append(host_ping(session, "overlay.host-ping", src, dst))
     for leaf, remote in pairs:
         for host in (host for host in hosts if leaf_of[host] == remote):
             prefix = f"[2]:[0]:[48]:[{manifest['nodes'][host]['mac']}]"
@@ -161,13 +160,6 @@ def _remote_mac(session: Session, leaf: str, remote: str, host: str) -> dict:
     return session.check("overlay.remote-mac", leaf, {"mac": mac, **expected}, probe)
 
 
-def _host_ping(session: Session, src: str, dst: str) -> dict:
-    hosts = session.manifest["nodes"]
-    source, target = hosts[src]["ip"], hosts[dst]["ip"]
-    expected = {"src": source, "dst": target, "received": 3}
-    return session.check("overlay.host-ping", src, expected, lambda: ping(session, src, source, target))
-
-
 def _capture(session: Session, hosts: list[str], leaf_of: dict[str, str]) -> dict:
     manifest = session.manifest
     first, second = hosts
@@ -201,8 +193,8 @@ def _capture(session: Session, hosts: list[str], leaf_of: dict[str, str]) -> dic
             session.save(leaf, f"vxlan-{capture.iface}.pcap", pcap)
             session.save(leaf, f"vxlan-{capture.iface}.log", log)
             listening[capture.iface] = capture.listening
-            records = frames(pcap) if capture.listening else []
-            complete[capture.iface] = bool(re.search(rf"^{len(records)} packets? captured$", log, re.M))
+            records, status = inspect(capture.listening, pcap, log)
+            complete[capture.iface] = status["complete"]
             decoded[capture.iface] = [packet for packet in map(decode, records) if packet]
         session.save(leaf, "vxlan-decoded.json", json.dumps(decoded, indent=2) + "\n")
 

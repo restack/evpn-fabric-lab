@@ -38,13 +38,32 @@ def loopbacks(manifest: dict, node: str) -> list[str]:
     return [f"{ip}/32" for ip in (info["router_id"], info.get("vtep")) if ip]
 
 
-def ping(session: Session, node: str, src: str, dst: str) -> tuple[bool, dict]:
-    out = session.exec(node, *PING, "-I", src, dst)
+def ping_counts(out: str) -> tuple[int, int]:
     match = re.search(r"(\d+) packets transmitted, (\d+) (?:packets )?received", out)
     if not match:
         raise ValueError(f"no ping summary in output: {out.strip()[-200:]!r}")
     sent, received = map(int, match.groups())
+    return sent, received
+
+
+def ping(session: Session, node: str, src: str, dst: str) -> tuple[bool, dict]:
+    sent, received = ping_counts(session.exec(node, *PING, "-I", src, dst))
     return received >= PING_COUNT, {"src": src, "dst": dst, "transmitted": sent, "received": received}
+
+
+def host_ping(session: Session, check_id: str, src: str, dst: str) -> dict:
+    hosts = session.manifest["nodes"]
+    source, target = hosts[src]["ip"], hosts[dst]["ip"]
+    expected = {"src": source, "dst": target, "received": PING_COUNT}
+    return session.check(check_id, src, expected, lambda: ping(session, src, source, target))
+
+
+def evpn_peers(session: Session, node: str) -> list[str]:
+    summary = session.vtysh(node, "show bgp l2vpn evpn summary json")
+    peers = {} if summary == {} else summary["peers"]
+    if not isinstance(peers, dict):
+        raise TypeError(f"EVPN summary peers are {type(peers).__name__}, not a mapping")
+    return sorted(peers)
 
 
 def checks(session: Session) -> list[dict]:
@@ -196,12 +215,9 @@ def overlay_absent(session: Session) -> list[dict]:
     for node in nodes(manifest, "spine", "leaf"):
 
         def probe(node: str = node) -> tuple[bool, Any]:
-            summary = session.vtysh(node, "show bgp l2vpn evpn summary json")
-            peers = {} if summary == {} else summary["peers"]
-            if not isinstance(peers, dict):
-                raise TypeError(f"EVPN summary peers are {type(peers).__name__}, not a mapping")
+            peers = evpn_peers(session, node)
             vxlan = session.iproute_json(node, "ip", "-d", "link", "show", "type", "vxlan")
-            observed = {"evpn_peers": sorted(peers), "vxlan": sorted(link["ifname"] for link in vxlan)}
+            observed = {"evpn_peers": peers, "vxlan": sorted(link["ifname"] for link in vxlan)}
             return observed == {"evpn_peers": [], "vxlan": []}, observed
 
         results.append(session.check("underlay.no-overlay", node, {"evpn_peers": [], "vxlan": []}, probe))

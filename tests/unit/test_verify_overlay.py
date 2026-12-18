@@ -177,12 +177,20 @@ def fake_docker(tmp_path, monkeypatch):
     return tmp_path
 
 
-def test_capture_runs_a_bounded_tcpdump_and_returns_its_pcap(fake_docker, monkeypatch):
+@pytest.mark.parametrize(
+    ("options", "bpf"),
+    [
+        ({}, ["udp", "port", "4789"]),
+        ({"bpf": "ip and host 10.254.0.11 and host 10.254.0.12"}, ["ip", "and", "host", "10.254.0.11", "and", "host", "10.254.0.12"]),
+    ],
+    ids=["vxlan-default", "underlay-filter"],
+)
+def test_capture_runs_a_bounded_tcpdump_and_returns_its_pcap(fake_docker, monkeypatch, options, bpf):
     data = pcap([echo("hosta", "hostb", 8)])
     (fake_docker / "in.pcap").write_bytes(data)
     monkeypatch.setenv("FAKE_BANNER", "tcpdump: listening on eth2, link-type EN10MB (Ethernet), snapshot length 256 bytes")
 
-    capture = Capture("clab-efl-p0-t0-leaf1", "eth2", 4)
+    capture = Capture("clab-efl-p0-t0-leaf1", "eth2", 4, **options)
     out, log = capture.finish()
 
     assert capture.listening
@@ -190,7 +198,7 @@ def test_capture_runs_a_bounded_tcpdump_and_returns_its_pcap(fake_docker, monkey
     assert log.endswith("1 packet captured\n")
     assert (fake_docker / "args").read_text().split("\n")[:-1] == [
         "exec", "clab-efl-p0-t0-leaf1", "timeout", "-s", "INT", "4",
-        "tcpdump", "-i", "eth2", "-nn", "-U", "-s", "256", "-w", "-", "udp", "port", "4789",
+        "tcpdump", "-i", "eth2", "-nn", "-U", "--immediate-mode", "-s", "256", "-w", "-", *bpf,
     ]
 
 
@@ -317,7 +325,10 @@ def wire(monkeypatch):
             if not self.listening:
                 return b"", f"tcpdump: {self.iface}: No such device exists\n"
             packets = traffic.get(self.iface, [])
-            log = f"tcpdump: listening on {self.iface}, link-type EN10MB\n{len(packets)} packets captured\n"
+            log = (
+                f"tcpdump: listening on {self.iface}, link-type EN10MB\n{len(packets)} packets captured\n"
+                f"{len(packets)} packets received by filter\n0 packets dropped by kernel\n"
+            )
             return pcap(packets), log
 
     monkeypatch.setattr(verify_overlay, "Capture", FakeCapture)

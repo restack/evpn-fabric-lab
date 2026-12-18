@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 import selectors
 import struct
 import subprocess
@@ -8,15 +9,16 @@ from typing import NamedTuple
 
 VXLAN_PORT = 4789
 SNAPLEN = 256
+_COUNTER = re.compile(r"^(\d+) packets? (captured|received by filter|dropped by \w+)$", re.M)
 
 
 class Capture:
-    def __init__(self, container: str, iface: str, seconds: int) -> None:
+    def __init__(self, container: str, iface: str, seconds: int, *, bpf: str = f"udp port {VXLAN_PORT}") -> None:
         self.iface = iface
         self.seconds = seconds
         self.proc = subprocess.Popen(
             ["docker", "exec", container, "timeout", "-s", "INT", str(seconds),
-             "tcpdump", "-i", iface, "-nn", "-U", "-s", str(SNAPLEN), "-w", "-", "udp", "port", str(VXLAN_PORT)],
+             "tcpdump", "-i", iface, "-nn", "-U", "--immediate-mode", "-s", str(SNAPLEN), "-w", "-", *bpf.split()],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -37,6 +39,32 @@ class Capture:
             self.proc.kill()
             pcap, err = self.proc.communicate()
         return pcap, self.banner + err.decode(errors="replace")
+
+
+def inspect(listening: bool, pcap: bytes, log: str) -> tuple[list[bytes], dict]:
+    """Frames of a finished capture, and whether tcpdump wrote every packet its filter accepted."""
+    counters = {what: int(count) for count, what in _COUNTER.findall(log)}
+    records, error = [], None
+    if listening:
+        try:
+            records = frames(pcap)
+        except ValueError as exc:
+            error = str(exc)
+    dropped = None
+    if "dropped by kernel" in counters:
+        dropped = sum(count for what, count in counters.items() if what.startswith("dropped"))
+    status = {
+        "listening": listening,
+        "frames": len(records),
+        "captured": counters.get("captured"),
+        "received": counters.get("received by filter"),
+        "dropped": dropped,
+        "error": error,
+    }
+    status["complete"] = (
+        listening and error is None and status["captured"] == status["received"] == len(records) and dropped == 0
+    )
+    return records, status
 
 
 def frames(pcap: bytes) -> list[bytes]:
@@ -71,29 +99,74 @@ class Ethernet(NamedTuple):
     vlan: int | None
 
 
+class IPv4(NamedTuple):
+    src: str
+    dst: str
+    length: int
+    df: bool
+    fragmented: bool
+    proto: int
+    payload: bytes
+
+
+WIRE_ONLY = ("outer_len", "outer_df", "fragmented", "proto", "inner_len", "inner_df")
+
+
 def decode(frame: bytes) -> dict | None:
+    """An unfragmented VXLAN packet with the fields Phase 0 reports."""
+    packet = decode_wire(frame)
+    if packet is None or "vni" not in packet:
+        return None
+    return {key: value for key, value in packet.items() if key not in WIRE_ONLY}
+
+
+def decode_wire(frame: bytes) -> dict | None:
+    """Outer IPv4 fields of any packet, fragments included. Only whole VXLAN packets add inner fields."""
     outer = _ethernet(frame)
-    if outer is None or outer.ethertype != 0x0800:
+    ip = _ipv4(outer.payload) if outer and outer.ethertype == 0x0800 else None
+    if ip is None:
         return None
-    ip = outer.payload
-    if len(ip) < 20 or ip[0] >> 4 != 4 or ip[0] & 15 < 5 or ip[9] != 17 or int.from_bytes(ip[6:8]) & 0x3FFF:
-        return None
-    udp = ip[(ip[0] & 0x0F) * 4 :]
-    if len(udp) < 16 or int.from_bytes(udp[2:4]) != VXLAN_PORT or not udp[8] & 0x08:
-        return None
+    packet = {
+        "outer_src": ip.src,
+        "outer_dst": ip.dst,
+        "outer_len": ip.length,
+        "outer_df": ip.df,
+        "fragmented": ip.fragmented,
+        "proto": ip.proto,
+    }
+    udp = ip.payload
+    if ip.proto != 17 or ip.fragmented or len(udp) < 16 or int.from_bytes(udp[2:4]) != VXLAN_PORT or not udp[8] & 0x08:
+        return packet
     inner = _ethernet(udp[16:])
     if inner is None:
+        return packet
+    return {**packet, "dport": VXLAN_PORT, "vni": int.from_bytes(udp[12:15]), **_frame(inner)}
+
+
+def decode_access(frame: bytes) -> dict | None:
+    """An untunneled Ethernet frame with the inner fields that decode reports, plus IPv4 length and DF.
+
+    A fragmentation-needed error also reports the next-hop MTU and the echo request it quotes."""
+    ethernet = _ethernet(frame)
+    if ethernet is None:
         return None
-    return {
-        "outer_src": _ip(ip[12:16]),
-        "outer_dst": _ip(ip[16:20]),
-        "dport": int.from_bytes(udp[2:4]),
-        "vni": int.from_bytes(udp[12:15]),
-        "inner_src_mac": inner.src,
-        "inner_dst_mac": inner.dst,
-        "inner_vlan": inner.vlan,
-        **_payload(inner.ethertype, inner.payload),
-    }
+    packet = _frame(ethernet)
+    if packet["kind"] == "ipv4-proto-1":
+        packet.update(_frag_needed(_ipv4(ethernet.payload)))
+    return packet
+
+
+def _frag_needed(ip: IPv4) -> dict:
+    icmp = ip.payload
+    if ip.fragmented or len(icmp) < 8 or icmp[:2] != b"\x03\x04":
+        return {}
+    found = {"kind": "icmp-frag-needed", "next_hop_mtu": int.from_bytes(icmp[6:8])}
+    quoted = _ipv4(icmp[8:])
+    echo = quoted.payload if quoted and quoted.proto == 1 and not quoted.fragmented else b""
+    if len(echo) >= 8 and echo[:2] == b"\x08\x00":
+        identifier, seq = struct.unpack_from("!HH", echo, 4)
+        found.update(quoted_src=quoted.src, quoted_dst=quoted.dst, quoted_id=identifier, quoted_seq=seq)
+    return found
 
 
 def _ethernet(frame: bytes) -> Ethernet | None:
@@ -107,19 +180,38 @@ def _ethernet(frame: bytes) -> Ethernet | None:
     return Ethernet(_mac(frame[0:6]), _mac(frame[6:12]), ethertype, body, vlan)
 
 
+def _ipv4(raw: bytes) -> IPv4 | None:
+    if len(raw) < 20 or raw[0] >> 4 != 4:
+        return None
+    header, length = (raw[0] & 0x0F) * 4, int.from_bytes(raw[2:4])
+    if header < 20 or len(raw) < header or length < header:
+        return None
+    flags = int.from_bytes(raw[6:8])
+    return IPv4(_ip(raw[12:16]), _ip(raw[16:20]), length, bool(flags & 0x4000), bool(flags & 0x3FFF), raw[9], raw[header:])
+
+
+def _frame(ethernet: Ethernet) -> dict:
+    return {
+        "inner_src_mac": ethernet.src,
+        "inner_dst_mac": ethernet.dst,
+        "inner_vlan": ethernet.vlan,
+        **_payload(ethernet.ethertype, ethernet.payload),
+    }
+
+
 def _payload(ethertype: int, body: bytes) -> dict:
     if ethertype == 0x0806 and len(body) >= 28:
         kind = {1: "arp-request", 2: "arp-reply"}.get(int.from_bytes(body[6:8]), "arp")
         return {"kind": kind, "inner_src": _ip(body[14:18]), "inner_dst": _ip(body[24:28])}
-    if ethertype == 0x0800 and len(body) >= 20 and body[0] >> 4 == 4:
-        header = (body[0] & 0x0F) * 4
-        packet = {"kind": f"ipv4-proto-{body[9]}", "inner_src": _ip(body[12:16]), "inner_dst": _ip(body[16:20])}
-        if body[9] == 1 and header >= 20 and len(body) >= header + 8 and not int.from_bytes(body[6:8]) & 0x3FFF:
-            kind, code, _, identifier, seq = struct.unpack_from("!BBHHH", body, header)
-            if code == 0 and kind in (0, 8):
-                packet.update(kind="icmp-echo-request" if kind == 8 else "icmp-echo-reply", icmp_id=identifier, icmp_seq=seq)
-        return packet
-    return {"kind": f"ethertype-0x{ethertype:04x}", "inner_src": None, "inner_dst": None}
+    ip = _ipv4(body) if ethertype == 0x0800 else None
+    if ip is None:
+        return {"kind": f"ethertype-0x{ethertype:04x}", "inner_src": None, "inner_dst": None}
+    packet = {"kind": f"ipv4-proto-{ip.proto}", "inner_src": ip.src, "inner_dst": ip.dst, "inner_len": ip.length, "inner_df": ip.df}
+    if ip.proto == 1 and len(ip.payload) >= 8 and not ip.fragmented:
+        kind, code, _, identifier, seq = struct.unpack_from("!BBHHH", ip.payload)
+        if code == 0 and kind in (0, 8):
+            packet.update(kind="icmp-echo-request" if kind == 8 else "icmp-echo-reply", icmp_id=identifier, icmp_seq=seq)
+    return packet
 
 
 def _mac(raw: bytes) -> str:
