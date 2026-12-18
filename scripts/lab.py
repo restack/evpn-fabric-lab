@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 import traceback
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -353,7 +354,7 @@ def diagnose(run: Run, reason: str, problems: list[str]) -> Path:
     return dest
 
 
-def up(lab: str, run_id: str | None, artifacts: Path, ready_timeout: float) -> Run:
+def up(lab: str, run_id: str | None, artifacts: Path, ready_timeout: float, *, on_created: Callable[[Path], None] | None = None) -> Run:
     run_id = run_id or new_run_id()
     name = topology_name(lab, run_id)
     report = preflight.run(lab, require_images=True)
@@ -369,6 +370,8 @@ def up(lab: str, run_id: str | None, artifacts: Path, ready_timeout: float) -> R
         path.mkdir()
     except FileExistsError:
         raise RuntimeError(f"run {run_id} of {lab} already exists at {path}; choose another RUN_ID") from None
+    if on_created is not None:
+        on_created(path)
     with locked(path):
         write_json(path / "preflight.json", report)
         record(path, "rendering", lab=lab, run_id=run_id, name=name, created_at=now())

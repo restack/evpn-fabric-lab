@@ -403,21 +403,11 @@ def test_a_failed_phase_stops_the_experiment_and_keeps_its_summary(tmp_path, man
     assert summary["phases"]["joined"]["failed"] == [["overlay.flood-list", "leaf1"]]
 
 
-def test_lab_up_rejects_an_existing_run_with_the_phrase_the_guard_reads(tmp_path, monkeypatch):
-    monkeypatch.setattr(lab_module.preflight, "run", lambda lab, require_images: {"passed": True, "checks": []})
-    monkeypatch.setattr(lab_module, "carrying", lambda name: [])
-    (tmp_path / "03-evpn-l2" / "j3taken").mkdir(parents=True)
-    with pytest.raises(RuntimeError, match=join.REJECTED):
-        lab_module.up("03-evpn-l2", "j3taken", tmp_path, 1)
-
-    monkeypatch.setattr(lab_module, "carrying", lambda name: [{"Name": f"/clab-{name}-leaf1"}])
-    with pytest.raises(RuntimeError, match=join.REJECTED):
-        lab_module.up("03-evpn-l2", "j3running", tmp_path, 1)
-    assert not (tmp_path / "03-evpn-l2" / "j3running").exists()
-
-
 RUN_ID = "j3" + "ab" * 5
 PASSED = {"passed": True, "checks": []}
+NO_8021Q = {"passed": False, "checks": [
+    {"id": "preflight.kernel.8021q", "required": True, "passed": False, "expected": "loaded, builtin or module", "observed": "missing"},
+]}
 
 
 @pytest.fixture
@@ -451,16 +441,25 @@ def rival_takes_the_run_id(monkeypatch, host, ours):
     return rival
 
 
+def interrupted():
+    raise KeyboardInterrupt("preflight interrupted")
+
+
 @pytest.mark.parametrize(
     ("deploys", "ours", "error"),
-    [(False, lambda: PASSED, "already exists"), (True, lambda: PASSED, "Docker already has containers")],
-    ids=["run-directory-taken", "containers-taken"],
+    [
+        (False, lambda: PASSED, "already exists"),
+        (True, lambda: PASSED, "Docker already has containers"),
+        (True, lambda: NO_8021Q, "preflight failed: preflight.kernel.8021q"),
+        (True, interrupted, "preflight interrupted"),
+    ],
+    ids=["run-directory-taken", "containers-taken", "unrelated-preflight-failure", "interrupted-before-creating"],
 )
 def test_teardown_leaves_a_rival_run_of_the_same_run_id_alone(tmp_path, monkeypatch, host, deploys, ours, error):
     host.deploy_code, host.deploy_creates = (0, True) if deploys else (1, False)
     rival = rival_takes_the_run_id(monkeypatch, host, ours)
 
-    with pytest.raises(RuntimeError, match=error):
+    with pytest.raises((RuntimeError, KeyboardInterrupt), match=error):
         join.test_a_third_vtep_joins_and_leaves_the_vni(tmp_path, monkeypatch)
 
     assert json.loads(rival["run.json"])["state"] == ("up" if deploys else "failed")

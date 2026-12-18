@@ -30,7 +30,6 @@ ARPING_COUNT = 3
 CAPTURE_S = ARPING_COUNT + 5
 BROADCAST = "ff:ff:ff:ff:ff:ff"
 SENT = re.compile(r"^Sent \d+ probes? \((\d+) broadcast", re.M)
-REJECTED = "choose another RUN_ID"
 
 
 def with_leaf3(inventory: dict) -> dict:
@@ -173,13 +172,9 @@ def test_a_third_vtep_joins_and_leaves_the_vni(tmp_path, monkeypatch):
     run_id = "j3" + secrets.token_hex(5)
     name, path = topology_name(LAB, run_id), ARTIFACTS / LAB / run_id
     assert not path.exists() and not any(resources(name))
-    veths, leftover, owned = host_veths(), None, True
+    veths, leftover, created = host_veths(), None, []
     try:
-        try:
-            run = lab.up(LAB, run_id, ARTIFACTS, READY_S)
-        except RuntimeError as exc:
-            owned = REJECTED not in str(exc)
-            raise
+        run = lab.up(LAB, run_id, ARTIFACTS, READY_S, on_created=created.append)
         assert sorted(run.manifest["nodes"]) == sorted(render.SHAPE)
         try:
             experiment(run)
@@ -187,7 +182,7 @@ def test_a_third_vtep_joins_and_leaves_the_vni(tmp_path, monkeypatch):
             print(f"diagnostics: {lab.diagnose(run, 'join', [f'{type(exc).__name__}: {exc}'])}", flush=True)
             raise
     finally:
-        if owned and (path / "run.json").exists():
+        if path in created and (path / "run.json").exists():
             print(lab.down(LAB, run_id, ARTIFACTS), flush=True)
             leftover = record_host_veths(path, veths)
     assert leftover == [], f"host veths absent before deployment remain after teardown, maybe another process's: {leftover}"
