@@ -168,6 +168,8 @@ def vrf_responses(m, responses):
         for tenant in m["tenancy"]["tenants"]:
             vrf = tenant["vrf"]
             bgp, fib, kernel, neighbors = {}, {}, [], []
+            fib["0.0.0.0/0"] = [{"protocol": "kernel", "selected": True, "installed": True, "table": tenant["table"],
+                                 "nexthops": [{"fib": True, "unreachable": True}]}]
             if m["tenancy"]["case"] == "routed":
                 access = tenant["access"][remote]
                 prefix = m["nodes"][access["host"]]["ip"] + "/32"
@@ -294,6 +296,43 @@ def test_rejects_missing_and_cross_vrf_installations(tmp_path, fault):
             replies["leaf1", command(f"show bgp vrf tenant-a ipv4 unicast {prefix} json")]["pathCount"] = 1
     results = run_all(tmp_path, mutate=mutate)
     assert any(not row["passed"] for row in results)
+
+
+@pytest.mark.parametrize("case", ["routed", "stretched"])
+@pytest.mark.parametrize("damage", ["empty", "foreign-default", "reachable", "table"])
+def test_zebra_must_reject_the_default_in_each_tenant(tmp_path, case, damage):
+    def mutate(replies):
+        table = replies["leaf1", command("show ip route vrf tenant-b json")]
+        defaults = table["0.0.0.0/0"]
+        if damage == "empty":
+            table.pop("0.0.0.0/0")
+        elif damage == "foreign-default":
+            defaults.append({"protocol": "bgp", "nexthops": [{"interfaceName": "vlan4001"}]})
+        elif damage == "reachable":
+            defaults[0]["nexthops"][0]["unreachable"] = False
+        else:
+            defaults[0]["table"] = 1001
+
+    results = run_all(tmp_path, case, mutate)
+    assert [(r["id"], r["node"]) for r in results if not r["passed"]] == [("tenants.vrf-fib", "leaf1")]
+
+
+@pytest.mark.parametrize("field,value", [("valid", 1), ("selected", 1), ("installed", 1),
+                                         ("onLink", 1), ("fib", "false")])
+def test_route_flags_require_booleans(tmp_path, field, value):
+    def mutate(replies):
+        prefix = "192.168.20.12/32"
+        if field == "valid":
+            table = replies["leaf1", command("show bgp vrf tenant-a ipv4 unicast json")]
+            table["routes"][prefix][-1][field] = value
+        else:
+            row = replies["leaf1", command("show ip route vrf tenant-a json")][prefix][0]
+            target = row["nexthops"][0] if field in ("onLink", "fib") else row
+            target[field] = value
+
+    results = run_all(tmp_path, mutate=mutate)
+    kind = "tenants.vrf-bgp" if field == "valid" else "tenants.vrf-fib"
+    assert [(r["id"], r["node"]) for r in results if not r["passed"]] == [(kind, "leaf1")]
 
 
 def test_stretched_rejects_unwanted_kernel_route(tmp_path):

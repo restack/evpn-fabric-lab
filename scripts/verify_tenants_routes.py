@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from ipaddress import ip_network
 from typing import TYPE_CHECKING, Any
 
-from scripts.verify_irb_routes import CONNECTED, _counted, _evpn_table, _fib_route, _object, _row, _sorted
+from scripts.verify_irb_routes import _counted, _evpn_table, _row, _sorted, vrf_fib, vrf_rib
 from scripts.verify_overlay import INGRESS_REPLICATION, ZERO_MAC, _fdb, _path, reflected_paths
 from scripts.verify_underlay import nodes
 
@@ -198,15 +198,8 @@ def imported_paths(reply: dict) -> list[dict]:
 
 def vrf_imports(session: Session, leaf: str, tenant: dict) -> tuple[bool, dict]:
     vrf = tenant["vrf"]
-    table = session.vtysh(leaf, f"show bgp vrf {vrf} ipv4 unicast json")
-    if table["vrfName"] != vrf:
-        raise ValueError(f"VRF BGP table is for {table['vrfName']!r}, not {vrf!r}")
-    routes = _object(table["routes"], "VRF BGP routes")
-    _counted(table, {"totalRoutes": len(routes), "totalPaths": sum(map(len, routes.values()))}, "VRF BGP table")
-    rib, details = {}, {}
-    for prefix, paths in routes.items():
-        rib[prefix] = _sorted({"peer": path["peerId"], "nexthops": [hop["ip"] for hop in path["nexthops"]],
-                               "path": path["path"], "valid": path["valid"]} for path in paths)
+    rib, details = vrf_rib(session, leaf, vrf), {}
+    for prefix in rib:
         reply = session.vtysh(leaf, f"show bgp vrf {vrf} ipv4 unicast {ip_network(prefix)} json")
         if reply["prefix"] != prefix:
             raise ValueError(f"VRF prefix response is for {reply['prefix']!r}, not {prefix!r}")
@@ -236,12 +229,7 @@ def _vrf_fib(session: Session, leaf: str) -> dict:
     } for tenant in tenants}
 
     def probe() -> tuple[bool, Any]:
-        observed = {}
-        for tenant in tenants:
-            table = session.vtysh(leaf, f"show ip route vrf {tenant['vrf']} json")
-            routes = {prefix: [_fib_route(row) for row in rows if row["protocol"] not in CONNECTED]
-                      for prefix, rows in table.items() if prefix != "0.0.0.0/0"}
-            observed[tenant["vrf"]] = {prefix: rows for prefix, rows in routes.items() if rows}
+        observed = {tenant["vrf"]: vrf_fib(session, leaf, tenant) for tenant in tenants}
         return observed == expected, observed
 
     return session.check("tenants.vrf-fib", leaf, expected, probe)

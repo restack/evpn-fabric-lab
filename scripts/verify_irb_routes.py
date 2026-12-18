@@ -76,6 +76,13 @@ def _counted(reply: dict, listed: dict[str, int], what: str) -> None:
         raise ValueError(f"{what} counters {counts} disagree with the {listed} it lists")
 
 
+def _flag(row: dict, key: str) -> bool:
+    value = row.get(key, False)
+    if not isinstance(value, bool):
+        raise ValueError(f"expected a boolean {key} flag, got {value!r}")
+    return value
+
+
 def _evpn_table(session: Session, node: str, route_type: int) -> dict[str, dict[str, list[dict]]]:
     table = session.vtysh(node, f"show bgp l2vpn evpn route detail type {route_type} json")
     routes = {
@@ -179,22 +186,26 @@ def _vrf_bgp(session: Session, vtep: str, imports: dict[str, Import]) -> dict:
     }
 
     def probe() -> tuple[bool, Any]:
-        reply = session.vtysh(vtep, f"show bgp vrf {vrf} ipv4 unicast json")
-        if reply.get("vrfName") != vrf:
-            raise ValueError(f"VRF BGP table is for VRF {reply.get('vrfName')!r}, not {vrf!r}")
-        routes = _object(reply["routes"], "VRF BGP routes")
-        _counted(reply, {"totalRoutes": len(routes), "totalPaths": sum(map(len, routes.values()))}, "VRF BGP table")
-        observed = {
-            prefix: _sorted(
-                {"peer": path.get("peerId"), "nexthops": [hop.get("ip") for hop in path["nexthops"]],
-                 "path": path.get("path"), "valid": path.get("valid")}
-                for path in paths
-            )
-            for prefix, paths in routes.items()
-        }
+        observed = vrf_rib(session, vtep, vrf)
         return observed == expected, observed
 
     return session.check("irb.vrf-bgp", vtep, expected, probe)
+
+
+def vrf_rib(session: Session, vtep: str, vrf: str) -> dict:
+    reply = session.vtysh(vtep, f"show bgp vrf {vrf} ipv4 unicast json")
+    if reply.get("vrfName") != vrf:
+        raise ValueError(f"VRF BGP table is for VRF {reply.get('vrfName')!r}, not {vrf!r}")
+    routes = _object(reply["routes"], "VRF BGP routes")
+    _counted(reply, {"totalRoutes": len(routes), "totalPaths": sum(map(len, routes.values()))}, "VRF BGP table")
+    return {
+        prefix: _sorted(
+            {"peer": path["peerId"], "nexthops": [hop["ip"] for hop in path["nexthops"]],
+             "path": path["path"], "valid": _flag(path, "valid")}
+            for path in paths
+        )
+        for prefix, paths in routes.items()
+    }
 
 
 def _vrf_fib(session: Session, vtep: str, imports: dict[str, Import]) -> dict:
@@ -206,19 +217,23 @@ def _vrf_fib(session: Session, vtep: str, imports: dict[str, Import]) -> dict:
     }
 
     def probe() -> tuple[bool, Any]:
-        table = session.vtysh(vtep, f"show ip route vrf {irb['vrf']} json")
-        defaults = table.get("0.0.0.0/0", [])
-        if not _rejects_default(defaults, irb["table"]):
-            raise ValueError(f"Expected only the unreachable default in {irb['vrf']}, got {defaults}")
-        observed = {
-            prefix: [_fib_route(route) for route in routes if route.get("protocol") not in CONNECTED]
-            for prefix, routes in table.items()
-            if prefix != "0.0.0.0/0"
-        }
-        observed = {prefix: routes for prefix, routes in observed.items() if routes}
+        observed = vrf_fib(session, vtep, irb)
         return observed == expected, observed
 
     return session.check("irb.vrf-fib", vtep, expected, probe)
+
+
+def vrf_fib(session: Session, vtep: str, tenant: dict) -> dict:
+    table = session.vtysh(vtep, f"show ip route vrf {tenant['vrf']} json")
+    defaults = table.get("0.0.0.0/0", [])
+    if not _rejects_default(defaults, tenant["table"]):
+        raise ValueError(f"Expected only the unreachable default in {tenant['vrf']}, got {defaults}")
+    observed = {
+        prefix: [_fib_route(route) for route in routes if route["protocol"] not in CONNECTED]
+        for prefix, routes in table.items()
+        if prefix != "0.0.0.0/0"
+    }
+    return {prefix: routes for prefix, routes in observed.items() if routes}
 
 
 def _rejects_default(routes: list, table: int) -> bool:
@@ -234,11 +249,12 @@ def _rejects_default(routes: list, table: int) -> bool:
 
 
 def _fib_route(route: dict) -> dict:
-    hops = [hop for hop in route["nexthops"] if hop.get("fib")]
+    hops = [hop for hop in route["nexthops"] if _flag(hop, "fib")]
     return {
-        **{key: route.get(key) for key in ("protocol", "selected", "installed", "table")},
+        "protocol": route["protocol"], "table": route["table"],
+        "selected": _flag(route, "selected"), "installed": _flag(route, "installed"),
         "nexthops": [
-            {"ip": hop.get("ip"), "interface": hop.get("interfaceName"), "onLink": hop.get("onLink", False)} for hop in hops
+            {"ip": hop.get("ip"), "interface": hop.get("interfaceName"), "onLink": _flag(hop, "onLink")} for hop in hops
         ],
     }
 
