@@ -14,6 +14,7 @@ from scripts import fault_irb as irb
 from scripts import fault_parse as parse
 from scripts import fault_probe as probe
 from scripts import fault_static as static
+from scripts import fault_tenants as tenants
 from scripts import fault_wire
 from scripts.runtime import LABS, Interrupted, handle_termination
 from scripts.verify_static import ICMP_IPV4_HEADERS, VXLAN_IPV4_OVERHEAD, ZERO_MAC
@@ -35,7 +36,7 @@ PIN_CAPTURE_S = 6.0
 PHASES = ("inject", "injected", "repair", "repaired")
 FLUSH_PMTU = ("ip", "route", "flush", "cache")
 L2_FAULTS = ("imet-withdraw", "rt-mismatch", "vtep-withdraw")
-STATEFUL = (*L2_FAULTS, *irb.FAULTS)
+STATEFUL = (*L2_FAULTS, *irb.FAULTS, tenants.SCENARIO)
 GATEWAY_PING = ("ping", "-c", "2", "-i", "0.2", "-W", "1")
 
 
@@ -101,6 +102,7 @@ class FaultRun:
     def __init__(self, run: Run, scenario: str):
         m, nodes = run.manifest, run.manifest["nodes"]
         self.tenant = irb.Tenant.from_manifest(m, scenario, LEAF, REMOTE) if scenario in irb.FAULTS else None
+        self.tenants = tenants.Fabric.from_manifest(m) if scenario == tenants.SCENARIO else None
         self.run, self.overlay, self.scenario = run, m["overlay"], scenario
         self.uplinks = tuple(sorted((Uplink(link["b_if"], link["a"], link["a_if"], link["a_ip"]) for link in m["links"]
                                      if link["b"] == LEAF and nodes[link["a"]]["role"] == "spine"),
@@ -117,6 +119,10 @@ class FaultRun:
             self.control = (LEAF, nodes[LEAF][ends], nodes[REMOTE][ends])
         if self.tenant:
             self.probe, self.control = irb_flows(self.tenant)
+        self.patterns = {}
+        if self.tenants:
+            self.probe, self.control = [(t.local.host, t.local.ip, t.remote.ip) for t in self.tenants.tenants]
+            self.patterns = dict(zip(("probe", "control"), self.tenants.patterns, strict=True))
         self.static = m.get("static")
         self.payload, self.pmtu = probe.PAYLOAD_BYTES, None
         if scenario == "mtu-too-small":
@@ -170,9 +176,10 @@ class FaultRun:
         return event["ok"]
 
     def warm_gateways(self) -> bool:
-        if not self.tenant:
+        if not self.tenant and not self.tenants:
             return True
-        pings = [(a.host, (*GATEWAY_PING, "-I", a.ip, a.gateway)) for a in (self.tenant.local, self.tenant.remote)]
+        warmed = self.tenants.tenants if self.tenants else (self.tenant,)
+        pings = [(a.host, (*GATEWAY_PING, "-I", a.ip, a.gateway)) for t in warmed for a in (t.local, t.remote)]
         first = len(self.events)
         for node, argv in pings:
             self.act(node, argv, strict=False)
@@ -527,6 +534,18 @@ def plan_type5_withdraw(lab: FaultRun) -> Plan | None:
     return irb_plan(lab, [Action(x.ce, vtyconf(*path, line), vtyconf(*path, undo(line)))])
 
 
+def plan_tenant_import_withdraw(lab: FaultRun) -> Plan | None:
+    fab = lab.tenants
+    if not tenants.check_state(lab, fab, "before"):
+        return None
+    a = fab.tenants[0]
+    path = (f"router bgp {a.local.leaf.asn} vrf {a.vrf}", "address-family l2vpn evpn")
+    lines = [f"route-target import {a.alternate}", f"no route-target import {a.l3rt}"]
+    actions = [Action(a.local.leaf.name, vtyconf(*path, line), vtyconf(*path, undo(line))) for line in lines]
+    return Plan("outage", actions, lambda: tenants.check_state(lab, fab, "during", EVPN_WITHDRAW_DEADLINE_S),
+                lambda: tenants.check_state(lab, fab, "after", probe.RESTORE_BOUND_S))
+
+
 SCENARIOS: dict[str, Callable[[FaultRun], Plan | None]] = {
     "active-uplink-down": plan_active_uplink,
     "both-uplinks-down": plan_both_uplinks,
@@ -541,6 +560,7 @@ SCENARIOS: dict[str, Callable[[FaultRun], Plan | None]] = {
     "l3vni-unbind": plan_l3vni_unbind,
     "l3rt-mismatch": plan_l3rt_mismatch,
     "type5-withdraw": plan_type5_withdraw,
+    tenants.SCENARIO: plan_tenant_import_withdraw,
 }
 
 
@@ -639,12 +659,16 @@ def fault(run: Run, scenario: str) -> list[dict]:
     try:
         with handle_termination():
             try:
+                if lab.tenants and not tenants.check_configs(lab, "before"):
+                    raise RuntimeError("cannot save both running configurations before the tenant fault")
                 node, src, dst = lab.probe
-                streams["probe"] = probe.Stream(run, node, src, dst, lab.dir / "probe.log", lab.payload, lab.pmtu)
+                pattern = {"pattern": lab.patterns["probe"]} if lab.patterns else {}
+                streams["probe"] = probe.Stream(run, node, src, dst, lab.dir / "probe.log", lab.payload, lab.pmtu, **pattern)
                 lab.origin = lab.since = streams["probe"].marks["start"]
                 if lab.control:
                     node, src, dst = lab.control
-                    streams["control"] = probe.Stream(run, node, src, dst, lab.dir / "control.log")
+                    pattern = {"pattern": lab.patterns["control"]} if lab.patterns else {}
+                    streams["control"] = probe.Stream(run, node, src, dst, lab.dir / "control.log", **pattern)
                 warmed = lab.warm_gateways()
                 for name, s in streams.items():
                     if not s.wait_streak(lab.origin, probe.SUSTAINED_REPLIES, lab.origin + BASELINE_DEADLINE_S):
@@ -655,7 +679,13 @@ def fault(run: Run, scenario: str) -> list[dict]:
             except Exception as exc:
                 lab.error(exc)
             finally:
-                _record(lab, streams, plan)
+                with handle_termination(defer=True):
+                    if lab.tenants:
+                        try:
+                            tenants.check_configs(lab, "restored")
+                        except Exception as exc:
+                            lab.error(exc, "fault.config.restored")
+                    _record(lab, streams, plan)
     except KeyboardInterrupt as exc:
         raise Interrupted(lab.checks) from exc
     return lab.checks
