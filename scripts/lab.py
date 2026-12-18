@@ -1044,7 +1044,33 @@ def not_injected():
     raise RuntimeError("baseline verification failed, so the fault was not injected")
 
 
+def require_repaired(run: Run) -> None:
+    pending = {}
+    for event in read_json(run.path / "results.json", {}).get("events", []):
+        if event["command"] != "fault":
+            continue
+        attempt = event["attempt"]
+        if event["phase"] == "pre" and event["passed"]:
+            pending[attempt] = event["scenario"]
+        if event["phase"] != "inject" or attempt not in pending:
+            continue
+        checks = {c["id"]: c["passed"] for c in event["checks"] if isinstance(c, dict) and "id" in c and "passed" in c}
+        required = {"fault.config.restored"}
+        if "fault.inject" in checks or "fault.restore" in checks:
+            required.update(("fault.restore", "fault.state.after"))
+        if checks.get("fault.tc.preflight"):
+            required.add("fault.tc.cleanup")
+        errors = {"fault.after.error", "fault.config.error", "fault.tc.error"}
+        if not errors.intersection(checks) and all(checks.get(key) is True for key in required):
+            del pending[attempt]
+    if pending:
+        attempt, scenario = next(iter(pending.items()))
+        raise RuntimeError(f"unconfirmed cleanup for {scenario} ({attempt}). Collect, run make down and redeploy with a new RUN_ID")
+
+
 def fault(run: Run, scenario: str, timeout: float) -> bool:
+    if LABS[run.lab].convergence:
+        require_repaired(run)
     step = {"command": "fault", "scenario": scenario, "attempt": stamp()}
     options = {"learn": False} if LABS[run.lab].svi else {}
     events = [run_step(run, {**step, "phase": "pre"}, verify_step(run, timeout, **options))]

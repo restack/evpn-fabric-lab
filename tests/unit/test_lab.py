@@ -1248,6 +1248,50 @@ def test_only_lab03_faults_verify_without_the_svi_stage(host, monkeypatch, lab_n
     assert [e["phase"] for e in events("e", lab_name)] == ["baseline", "pre", "inject", "post", "baseline"]
 
 
+@pytest.mark.parametrize("damage", [
+    "fault.restore", "fault.config.restored", "fault.tc.cleanup", "fault.state.after", "fault.after.error",
+    "fault.tc.error", "fault.config.error", "no result", "no cleanup", "no restoration",
+])
+def test_convergence_needs_a_fresh_run_after_uncertain_cleanup(host, monkeypatch, capsys, damage):
+    name = "07-failure-convergence"
+    monkeypatch.setenv("LAB", name)
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    path = run_dir("demo", name) / "results.json"
+    ids = {"fault.inject", "fault.tc.preflight", "fault.restore", "fault.state.after", "fault.config.restored", "fault.tc.cleanup"}
+    if damage.startswith("fault."):
+        ids.add(damage)
+    elif damage == "no cleanup":
+        ids.remove("fault.tc.cleanup")
+    elif damage == "no restoration":
+        ids.remove("fault.restore")
+    step = {"command": "fault", "scenario": "bfd-link", "attempt": "first", "passed": True}
+    history = [{**step, "phase": "pre"}]
+    if damage != "no result":
+        history += [{**step, "phase": "inject", "passed": False,
+                     "checks": [{"id": key, "passed": key != damage} for key in ids]}, {**step, "phase": "post"}]
+    lab.write_json(path, {"lab": name, "events": history})
+    calls = use_modules(monkeypatch, fault=lambda *_: pytest.fail("second injection"))
+    assert lab.main(["verify"]) == 0
+    assert lab.main(["fault", "--scenario", "mac-move"]) == 1
+    assert "redeploy" in capsys.readouterr().err
+    assert len(calls) == 1 and events("demo", name)[:-1] == history
+    assert lab.main(["down"]) == 0
+
+
+def test_convergence_keeps_a_failed_measurement_but_allows_retry_after_clean_repair(host, monkeypatch):
+    name = "07-failure-convergence"
+    monkeypatch.setenv("LAB", name)
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    checks = ["fault.inject", "fault.restore", "fault.state.after", "fault.config.restored", "fault.paths.probe"]
+    use_modules(monkeypatch, fault=lambda *_: [
+        {"id": key, "passed": key != "fault.paths.probe", "node": "leaf1", "expected": 1, "observed": 1, "evidence": "x"}
+        for key in checks
+    ])
+    for _ in range(2):
+        assert lab.main(["fault", "--scenario", "mac-move"]) == 1
+    assert [e["phase"] for e in events("demo", name)] == ["pre", "inject", "post"] * 2
+
+
 def test_fault_is_not_injected_on_a_broken_baseline(host, monkeypatch):
     assert lab.main(["up", "--run-id", "demo"]) == 0
     injected = []
