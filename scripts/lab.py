@@ -60,6 +60,16 @@ OVERLAY_STATE = {
         ("frr-evpn-mac.json", "show evpn mac vni all json"),
     ),
 }
+TENANT_KERNEL = (
+    ("ip-rule.json", ("ip", "-j", "rule", "show")),
+    ("bridge-vni.json", ("bridge", "-j", "vni", "show")),
+    ("bridge-vlan-tunnel.json", ("bridge", "-j", "vlan", "tunnelshow")),
+)
+TENANT_FRR = (
+    ("frr-vrf-vni.json", "show vrf vni json"),
+    ("frr-bgp-evpn-vni.json", "show bgp l2vpn evpn vni json"),
+)
+PEER_ROUTES = {"accepted": "routes", "received": "received-routes", "advertised": "advertised-routes"}
 ARP_EXCHANGES = {
     "arp.first-exchange": ("the first ARP", ""),
     "arp.svi-exchange": ("ARP", " with the temporary SVIs up"),
@@ -311,9 +321,39 @@ def vni_state(vni: int) -> tuple[tuple[str, str], ...]:
     )
 
 
+def irb_state(manifest: dict, node: str) -> list[tuple[str, tuple[str, ...]]]:
+    irb, role = manifest["irb"], manifest["nodes"][node].get("role")
+    vrf, l3vni, external = irb["vrf"], irb["l3vni"], irb["external"] or {}
+    def routes(table: str, command: str, peer: str, kinds: tuple[str, ...]) -> list[tuple[str, str]]:
+        [ip] = [link[f"{y}_ip"] for link in manifest["links"] for x, y in (("a", "b"), ("b", "a")) if (link[x], link[y]) == (node, peer)]
+        return [(f"{table}-{peer}-{kind}.json", f"{command} neighbors {ip} {PEER_ROUTES[kind]} json") for kind in kinds]
+
+    kernel, shows = [], []
+    if role == "ce":
+        shows = routes("frr-bgp-ipv4", "show bgp ipv4 unicast", external["border"], ("accepted", "advertised"))
+    elif role == "leaf":
+        kernel = [
+            *TENANT_KERNEL,
+            (f"ip-route-vrf-{vrf}.json", ("ip", "-j", "route", "show", "vrf", vrf)),
+            (f"ip-neigh-vrf-{vrf}.json", ("ip", "-j", "neigh", "show", "vrf", vrf)),
+        ]
+        vnis = [l3vni, *([irb["access"][node]["vni"]] if node in irb["access"] else [])]
+        shows = [
+            *TENANT_FRR,
+            (f"frr-bgp-vrf-{vrf}-ipv4.json", f"show bgp vrf {vrf} ipv4 unicast json"),
+            (f"frr-route-vrf-{vrf}.json", f"show ip route vrf {vrf} json"),
+            *[(f"frr-evpn-vni-{vni}.json", f"show evpn vni {vni} json") for vni in vnis],
+            (f"frr-evpn-rmac-{l3vni}.json", f"show evpn rmac vni {l3vni} json"),
+        ]
+        if node == external.get("border"):
+            shows += routes(f"frr-bgp-vrf-{vrf}-ipv4", f"show bgp vrf {vrf} ipv4 unicast", external["ce"], tuple(PEER_ROUTES))
+    return kernel + [(file, ("vtysh", "-c", command)) for file, command in shows]
+
+
 def snapshot(run: Run, dest: Path, owned: dict[str, dict]) -> list[dict]:
     frr = FRR_STATE + OVERLAY_STATE[run.manifest.get("overlay", "none")]
     leaf = frr + vni_state(run.manifest["vni"]) if LABS[run.lab].svi else frr
+    shows = {"host": (), "leaf": leaf, "ce": FRR_STATE}
     index = []
     for node, spec in run.manifest["nodes"].items():
         container = owned.get(node)
@@ -324,9 +364,8 @@ def snapshot(run: Run, dest: Path, owned: dict[str, dict]) -> list[dict]:
         commands = [("docker-logs.txt", None)]
         if container["State"].get("Running"):
             commands += list(KERNEL_STATE)
-            if spec.get("role") != "host":
-                shows = leaf if spec.get("role") == "leaf" else frr
-                commands += [(file, ("vtysh", "-c", command)) for file, command in shows]
+            commands += [(file, ("vtysh", "-c", command)) for file, command in shows.get(spec.get("role"), frr)]
+            commands += irb_state(run.manifest, node) if LABS[run.lab].case else []
         for file, argv in commands:
             args = ("logs", "--tail", "200", run.container(node)) if argv is None else ("exec", run.container(node), *argv)
             try:

@@ -1083,6 +1083,96 @@ def test_collect_reads_lab03_leaf_vni_state_for_the_manifest_vni_without_an_arp_
     assert not [e for e in index if "arp-cache" in " ".join(e["argv"])]
 
 
+def irb_render(case):
+    def render(lab_name, run_id, out):
+        name = topology_name(lab_name, run_id)
+        topo = topology(name)
+        manifest = fake_render(lab_name, run_id, out)
+        access = {"leaf1": {"host": "hosta", "vni": 10010}, "leaf2": {"host": "hostb", "vni": 10010 if case == "stretched" else 10020}}
+        external = None
+        if case == "external":
+            manifest["nodes"].update(border1={"role": "leaf"}, ce1={"role": "ce"})
+            manifest["links"].append({"a": "border1", "a_if": "eth3", "a_ip": "172.16.9.4", "b": "ce1", "b_if": "eth1", "b_ip": "172.16.9.5"})
+            topo["topology"]["nodes"].update(border1={"image": "img"}, ce1={"image": "img"})
+            external = {"border": "border1", "ce": "ce1"}
+        manifest["irb"] = {"case": case, "vrf": "blue", "l3vni": 50077, "access": access, "external": external}
+        (out / "manifest.json").write_text(json.dumps(manifest))
+        (out / "topology.clab.yml").write_text(yaml.safe_dump(topo))
+        return manifest
+
+    return render
+
+
+def tenant_state(l2vni=None):
+    kernel = {
+        "ip-rule.json": "ip -j rule show",
+        "ip-route-vrf-blue.json": "ip -j route show vrf blue",
+        "ip-neigh-vrf-blue.json": "ip -j neigh show vrf blue",
+        "bridge-vni.json": "bridge -j vni show",
+        "bridge-vlan-tunnel.json": "bridge -j vlan tunnelshow",
+    }
+    frr = {
+        "frr-vrf-vni.json": "show vrf vni json",
+        "frr-bgp-evpn-vni.json": "show bgp l2vpn evpn vni json",
+        "frr-bgp-vrf-blue-ipv4.json": "show bgp vrf blue ipv4 unicast json",
+        "frr-route-vrf-blue.json": "show ip route vrf blue json",
+        "frr-evpn-vni-50077.json": "show evpn vni 50077 json",
+        "frr-evpn-rmac-50077.json": "show evpn rmac vni 50077 json",
+    }
+    if l2vni:
+        frr[f"frr-evpn-vni-{l2vni}.json"] = f"show evpn vni {l2vni} json"
+    return kernel | {file: f"vtysh -c {command}" for file, command in frr.items()}
+
+
+BORDER_ROUTES = {
+    f"frr-bgp-vrf-blue-ipv4-ce1-{kind}.json": f"vtysh -c show bgp vrf blue ipv4 unicast neighbors 172.16.9.5 {command} json"
+    for kind, command in (("accepted", "routes"), ("received", "received-routes"), ("advertised", "advertised-routes"))
+}
+CE_ROUTES = {
+    f"frr-bgp-ipv4-border1-{kind}.json": f"vtysh -c show bgp ipv4 unicast neighbors 172.16.9.4 {command} json"
+    for kind, command in (("accepted", "routes"), ("advertised", "advertised-routes"))
+}
+
+
+@pytest.mark.parametrize(
+    ("lab_name", "case", "extra"),
+    [
+        ("04-symmetric-irb", "routed", {"leaf1": tenant_state(10010), "leaf2": tenant_state(10020)}),
+        ("04-irb-stretched", "stretched", {"leaf1": tenant_state(10010), "leaf2": tenant_state(10010)}),
+        (
+            "04-irb-external", "external",
+            {"leaf1": tenant_state(10010), "leaf2": tenant_state(10020), "border1": tenant_state() | BORDER_ROUTES, "ce1": CE_ROUTES},
+        ),
+    ],
+)
+def test_collect_records_lab04_tenant_state_and_the_ce_handoff_routes(host, monkeypatch, lab_name, case, extra):
+    monkeypatch.setitem(sys.modules, "scripts.render", types.SimpleNamespace(render=irb_render(case)))
+    monkeypatch.setenv("LAB", lab_name)
+    assert lab.main(["up", "--run-id", "t"]) == 0
+    assert lab.main(["collect"]) == 0
+    [dest] = (run_dir("t", lab_name) / "collect").iterdir()
+    index = json.loads((dest / "index.json").read_text())
+    roles = {**ROLES, "border1": "leaf", "ce1": "ce"} if case == "external" else ROLES
+    base = {"host": [], "spine": FRR_COMMANDS + IBGP_EVPN, "leaf": FRR_COMMANDS + IBGP_EVPN, "ce": FRR_COMMANDS}
+    kernel = [" ".join(argv) for _, argv in lab.KERNEL_STATE]
+    for node, role in roles.items():
+        execs = {e["file"].removeprefix(f"{node}/"): " ".join(e["argv"][3:]) for e in index if e["node"] == node and e["argv"][1] == "exec"}
+        known = {file: command for file, command in execs.items() if command in kernel or command.removeprefix("vtysh -c ") in base[role]}
+        assert sorted(known.values()) == sorted(kernel + [f"vtysh -c {command}" for command in base[role]])
+        assert {file: command for file, command in execs.items() if file not in known} == extra.get(node, {})
+        assert all((dest / node / file).is_file() for file in execs)
+
+
+def test_lab04_diagnostics_snapshot_the_tenant_and_handoff_before_frr_is_ready(host, monkeypatch):
+    monkeypatch.setitem(sys.modules, "scripts.render", types.SimpleNamespace(render=irb_render("external")))
+    monkeypatch.setenv("LAB", "04-irb-external")
+    host.daemons = "mgmtd zebra staticd"
+    assert lab.main(["up", "--run-id", "d", "--timeout", "0"]) == 1
+    [diag] = (run_dir("d", "04-irb-external") / "diagnostics").iterdir()
+    assert (diag / "border1" / "frr-bgp-vrf-blue-ipv4-ce1-received.json").is_file()
+    assert (diag / "ce1" / "frr-bgp-ipv4-border1-advertised.json").is_file()
+
+
 def test_collect_surfaces_failed_commands(host, capsys):
     assert lab.main(["up", "--run-id", "demo"]) == 0
     host.failing_command = "sysctl"
