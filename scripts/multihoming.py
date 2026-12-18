@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 
+from scripts.convergence import link
 from scripts.runtime import MH_FAULTS
 
 PES = ("leaf1", "leaf2")
@@ -34,6 +35,10 @@ class Segment:
     @property
     def nodes(self) -> dict:
         return self.manifest["nodes"]
+
+    @property
+    def remote_link(self) -> dict:
+        return link(self.manifest, REMOTE, "hostb")
 
     @property
     def active(self) -> tuple[str, ...]:
