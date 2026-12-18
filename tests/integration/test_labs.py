@@ -185,6 +185,11 @@ def check_static_verify(path, manifest, event):
     )
     missing = wanted - {(check["id"], check["node"]) for check in event["checks"]}
     assert not missing, sorted(missing)
+    devices = {c["node"]: c["observed"]["vxlan"] for c in event["checks"] if c["id"] == "static.vxlan-inventory"}
+    assert devices == {
+        node: [manifest["static"]["vxlan"]] if node in access else []
+        for node, spec in nodes.items() if spec["role"] != "host"
+    }
     [capture] = [check for check in event["checks"] if check["id"] == "static.vxlan-capture"]
     leaf, observed = capture["node"], capture["observed"]
     _, src, mtu = access[leaf]
