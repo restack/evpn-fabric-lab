@@ -91,6 +91,10 @@ def plan(case: str, data: dict, fabric: Fabric) -> tuple[Fabric, Plan]:
     irb = render_irb.parse(data, fabric)
     tenancy = parse(data, fabric, irb)
     fabric, base = render_irb.build_plan(case, fabric, irb)
+    return build_plan(case, fabric, base, tenancy)
+
+
+def build_plan(case: str, fabric: Fabric, base: Plan, tenancy: Tenancy) -> tuple[Fabric, Plan]:
     nodes = fabric.nodes | {
         host: Host(host, fabric.nodes[source].ip, tenancy.hosts[host])
         for (_, source), host in zip(ACCESS, HOSTS)
@@ -107,7 +111,8 @@ def plan(case: str, data: dict, fabric: Fabric) -> tuple[Fabric, Plan]:
             "l3rt": f"{fabric.overlay_asn}:{tenancy.l3vni}",
         },
     ]
-    contexts = {leaf: {"rmac": irb.rmacs[leaf], "tenants": []} for leaf, _ in ACCESS}
+    extras = {leaf: {"rmac": base.nodes[leaf]["rmac"]} for leaf, _ in ACCESS}
+    contexts = {leaf: {**node, "tenants": []} for leaf, node in extras.items()}
     for index, (tenant, pattern) in enumerate(zip(tenants, ("aa", "cc"))):
         tenant.update(access={}, pattern=pattern, l3rds={})
         for position, (leaf, source) in enumerate(ACCESS):
@@ -137,11 +142,10 @@ def plan(case: str, data: dict, fabric: Fabric) -> tuple[Fabric, Plan]:
             tenant["l3rds"][leaf] = f"{nodes[leaf].router_id}:{tenant['l3vni']}"
             contexts[leaf]["tenants"].append({
                 **tenant,
-                "rmac": irb.rmacs[leaf],
+                "rmac": extras[leaf]["rmac"],
                 "l3rd": tenant["l3rds"][leaf],
                 "access": {**access, "address": base.contexts[leaf]["access"]["address"]},
                 "external": None,
             })
             contexts[host] = base.contexts[source]
-    extras = {leaf: {"rmac": irb.rmacs[leaf]} for leaf, _ in ACCESS}
     return fabric, Plan({}, contexts, extras, {"case": case, "tenants": tenants})
