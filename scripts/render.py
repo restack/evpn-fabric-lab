@@ -197,7 +197,7 @@ def _links(
             _fields(spec, where, ("a", "a_if", "b", "b_if"))
             subnet, mtu = None, access_mtu
         else:
-            raise ValueError(f"{where}: expected a spine-to-leaf or leaf-to-host link, got {roles[0]}-to-{roles[1]}")
+            raise ValueError(f"{where}: expected a spine-to-leaf, leaf-to-host or leaf-to-ce link, got {roles[0]}-to-{roles[1]}")
         for end in ("a", "b"):
             port = (spec[end], _text(spec[f"{end}_if"], f"{where}.{end}_if", IFACE))
             if port in ports:

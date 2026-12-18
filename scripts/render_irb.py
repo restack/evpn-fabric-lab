@@ -4,7 +4,7 @@ import itertools
 import re
 from collections import Counter
 from dataclasses import dataclass, replace
-from ipaddress import IPv4Address, IPv4Network
+from ipaddress import IPv4Address, IPv4Interface, IPv4Network
 from typing import Any
 
 from scripts.render import (
@@ -39,7 +39,7 @@ class Segment:
 
     @property
     def gateway(self) -> IPv4Address:
-        return next(self.subnet.hosts())
+        return self.subnet[1]
 
 
 @dataclass(frozen=True)
@@ -98,6 +98,8 @@ def parse(data: dict, fabric: Fabric) -> Irb:
     top = _fields(data.get("irb"), "irb", ("vrf", "rmac", "anycast_mac", "segment", "links", "external"))
     vrf = _fields(top["vrf"], "irb.vrf", ("name", "table", "l3vni", "l3vlan"))
     name = _text(vrf["name"], "irb.vrf.name", VRF)
+    if name == "all":
+        raise ValueError("irb.vrf.name: FRR reserves 'all' for queries across VRFs")
     if name == "default" or DEVICE.fullmatch(name):
         raise ValueError(f"irb.vrf.name: {name} names the default VRF or a device")
     table = _int(vrf["table"], "irb.vrf.table", 1, 4294967295)
@@ -112,6 +114,8 @@ def parse(data: dict, fabric: Fabric) -> Irb:
         _int(spec["vni"], "irb.segment.vni", 1, RD_ASSIGNED_MAX),
         _ip(spec["subnet"], "irb.segment.subnet", IPv4Network),
     )
+    if segment.subnet.prefixlen > 30:
+        raise ValueError(f"irb.segment.subnet: {segment.subnet} needs room for the gateway and host")
     for where, value, taken in (
         ("irb.segment.vlan", segment.vlan, {fabric.vlan}),
         ("irb.vrf.l3vlan", l3vlan, {fabric.vlan, segment.vlan}),
@@ -173,7 +177,9 @@ def parse(data: dict, fabric: Fabric) -> Irb:
     approved = _prefix(external["approved"], "irb.external.approved")
     rejected = _prefix(external["rejected"], "irb.external.rejected")
     claims = [("segment.subnet", fabric.subnet)]
-    claims += [(f"nodes.{router.name} loopback", IPv4Network(ip)) for router in routers + [border, ce] for ip in router.loopbacks]
+    claims += [(f"nodes.{router.name} loopback", IPv4Network(ip)) for router in routers for ip in router.loopbacks]
+    claims += [(f"nodes.{node} loopback", IPv4Network(spec[key]))
+               for node, spec in data["reserved"]["nodes"].items() for key in ("router_id", "vtep") if key in spec]
     claims += [(f"links[{index}].subnet", link.subnet) for index, link in enumerate(fabric.links) if link.subnet]
     claims += [(f"reserved.subnets[{index}]", subnet) for index, subnet in enumerate(reserved)]
     tenant = [("irb.segment.subnet", segment.subnet), ("irb.external.approved", approved), ("irb.external.rejected", rejected)]
@@ -240,13 +246,14 @@ def plan(case: str, data: dict, fabric: Fabric) -> tuple[Fabric, Plan]:
     if case == "external":
         _, source = ACCESS[0]
         returned = f"{nodes[source].ip}/32"
+        targets = [IPv4Interface((next(iter(net.hosts())), net.prefixlen)) for net in (irb.approved, irb.rejected)]
         manifest["external"] = {
             "border": irb.border.name,
             "ce": irb.ce.name,
             "approved": str(irb.approved),
             "rejected": str(irb.rejected),
-            "approved_ip": str(next(irb.approved.hosts())),
-            "rejected_ip": str(next(irb.rejected.hosts())),
+            "approved_ip": str(targets[0].ip),
+            "rejected_ip": str(targets[1].ip),
             "return_prefix": returned,
             "border_mac": irb.border_mac,
             "ce_mac": irb.ce_mac,
@@ -259,7 +266,7 @@ def plan(case: str, data: dict, fabric: Fabric) -> tuple[Fabric, Plan]:
         contexts[irb.ce.name] = {
             **_handoff(fabric, irb.ce.name, irb.border, irb.ce_mac),
             "prefixes": [str(irb.approved), str(irb.rejected)],
-            "targets": [f"{next(prefix.hosts())}/{prefix.prefixlen}" for prefix in (irb.approved, irb.rejected)],
+            "targets": [str(address) for address in targets],
             "return": returned,
         }
     return fabric, Plan(segments, contexts, extras, manifest)

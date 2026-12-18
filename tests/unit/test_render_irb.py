@@ -88,6 +88,7 @@ def swap_handoff_ends(data):
         (put("irb.vrf.name", "tenant-a\nexit"), "irb.vrf.name"),
         (put("irb.vrf.name", "t" * 16), "irb.vrf.name"),
         (put("irb.vrf.name", "default"), "default VRF or a device"),
+        (put("irb.vrf.name", "all"), "irb.vrf.name.*all"),
         (put("irb.vrf.name", "vlan10"), "default VRF or a device"),
         (put("irb.vrf.name", "br0"), "default VRF or a device"),
         (put("irb.vrf.name", "eth3"), "default VRF or a device"),
@@ -104,6 +105,8 @@ def swap_handoff_ends(data):
         (put("irb.segment.vni", 10010), "irb.segment.vni: 10010 is already used"),
         (put("irb.segment.vni", 0), "irb.segment.vni"),
         (put("irb.segment.host", "leaf2"), "irb.segment.host"),
+        (put("irb.segment.subnet", "192.168.20.12/32"), "irb.segment.subnet.*gateway"),
+        (put("irb.segment.subnet", "192.168.20.12/31"), "irb.segment.subnet.*gateway"),
         (put("irb.segment.ip", "192.168.10.12"), "irb.segment.ip"),
         (put("irb.segment.ip", "192.168.20.1"), "irb.segment.ip"),
         (put("irb.segment.ip", "192.168.20.255"), "irb.segment.ip"),
@@ -140,13 +143,15 @@ def swap_handoff_ends(data):
         (put("irb.links.0.b", "ce1"), "spine-to-ce"),
         (put("irb.links.1.b", "leaf1"), "one link from each spine to border1"),
         (lambda data: data["irb"]["links"].pop(1), "one link from each spine to border1"),
-        (swap_handoff_ends, "ce-to-leaf"),
+        (swap_handoff_ends, "leaf-to-ce.*ce-to-leaf"),
         (put("irb.external.rejected", "203.0.113.128/25"), "irb.external.rejected: .* overlaps irb.external.approved"),
         (put("irb.external.approved", "192.168.20.0/23"), "irb.external.approved: .* overlaps irb.segment.subnet"),
         (put("irb.external.approved", "192.168.10.0/24"), "irb.external.approved: .* overlaps segment.subnet"),
         (put("irb.external.approved", "10.1.0.0/24"), r"irb.external.approved: .* overlaps reserved.subnets\[4\]"),
         (put("irb.external.approved", "0.0.0.0/0"), "irb.external.approved: .* overlaps"),
         (put("irb.external.rejected", "10.255.0.21/32"), "irb.external.rejected: .* overlaps nodes.ce1 loopback"),
+        (put("irb.external.approved", "10.255.0.14/31"), "irb.external.approved: .* overlaps .*leaf3"),
+        (put("irb.external.rejected", "10.254.0.14/32"), "irb.external.rejected: .* overlaps .*leaf3"),
         (put("irb.external.approved", "224.0.0.0/24"), "routable unicast"),
         (put("irb.external.approved", "203.0.113.1/24"), "host bits"),
     ],
@@ -590,6 +595,18 @@ def test_render_rejects_an_invalid_irb_block_before_writing(tmp_path, use_invent
     with pytest.raises(ValueError, match="already used in links"):
         render(lab, "t4", tmp_path / "out")
     assert not (tmp_path / "out").exists()
+
+
+def test_ce_host_routes_use_the_exact_address_for_policy_and_traffic(tmp_path, use_inventory):
+    data = inventory()
+    data["irb"]["external"].update(approved="203.0.113.42/32", rejected="198.51.100.7/32")
+    use_inventory(data)
+    out = tmp_path / "single"
+    external = render(CASES["external"], "t4", out)["irb"]["external"]
+    for role, ip in (("approved", "203.0.113.42"), ("rejected", "198.51.100.7")):
+        assert external[role + "_ip"] == ip
+        assert f"ip addr add {ip}/32 dev lo" in lines(out, "ce1/bootstrap.sh")
+        assert f"  network {ip}/32" in lines(out, "ce1/frr.conf")
 
 
 def test_the_ce_return_route_stays_with_hosta_when_links_are_reordered(tmp_path, use_inventory):
