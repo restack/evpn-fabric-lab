@@ -277,7 +277,7 @@ def healthy_overlay():
         responses[leaf, ("vtysh", "-c", "show evpn mac vni 10010 json")] = {
             "numMacs": 2,
             "macs": {
-                remote_mac: {"type": "remote", "remoteVtep": remote_vtep, "localSequence": 0},
+                remote_mac: {"type": "remote", "remoteVtep": remote_vtep, "localSequence": 0, "isDuplicate": False},
                 local_mac: {"type": "local", "intf": "eth3", "vlan": 10},
             },
         }
@@ -531,7 +531,28 @@ def test_zebra_must_agree_with_the_kernel(tmp_path, wire):
     checks = {(c["id"], c["node"]): c for c in overlay_checks(tmp_path, responses)}
 
     assert failed(checks.values()) == [("overlay.flood-list", "leaf1"), ("overlay.remote-mac", "leaf2")]
-    assert checks["overlay.remote-mac", "leaf2"]["observed"]["zebra"] == {"type": "local", "remoteVtep": None}
+    assert checks["overlay.remote-mac", "leaf2"]["observed"]["zebra"] == {
+        "type": "local", "remoteVtep": None, "isDuplicate": None
+    }
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda entry: entry.pop("isDuplicate"),
+        lambda entry: entry.update(isDuplicate=True),
+        lambda entry: entry.update(isDuplicate=0),
+    ],
+    ids=["unreported", "duplicate", "numeric"],
+)
+def test_a_remote_mac_must_be_reported_as_not_duplicate(tmp_path, wire, change):
+    responses = healthy_overlay()
+    change(responses["leaf2", ("vtysh", "-c", "show evpn mac vni 10010 json")]["macs"]["02:00:00:00:10:11"])
+
+    checks = {(c["id"], c["node"]): c for c in overlay_checks(tmp_path, responses)}
+
+    assert failed(checks.values()) == [("overlay.remote-mac", "leaf2")]
+    assert checks["overlay.remote-mac", "leaf2"]["expected"]["zebra"]["isDuplicate"] is False
 
 
 def test_capture_decodes_both_uplinks_and_keeps_the_pcaps(tmp_path, wire):

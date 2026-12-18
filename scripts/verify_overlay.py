@@ -196,15 +196,15 @@ def _remote_mac(session: Session, leaf: str, remote: str, host: str) -> dict:
         {**tunnel, "vlan": evpn["vlan"], "master": evpn["bridge"], "flags": ["extern_learn"]},
         {**tunnel, "dst": vtep, "src_vni": evpn["vni"], "flags": ["self", "extern_learn"]},
     ]
-    expected = {"zebra": {"type": "remote", "remoteVtep": vtep}, "fdb": _fdb(entries, mac)}
+    expected = {"zebra": {"type": "remote", "remoteVtep": vtep, "isDuplicate": False}, "fdb": _fdb(entries, mac)}
 
     def probe() -> tuple[bool, Any]:
         entry = session.vtysh(leaf, f"show evpn mac vni {evpn['vni']} json")["macs"].get(mac, {})
         observed = {
-            "zebra": {"type": entry.get("type"), "remoteVtep": entry.get("remoteVtep")},
+            "zebra": {key: entry.get(key) for key in expected["zebra"]},
             "fdb": _fdb(session.iproute_json(leaf, "bridge", "fdb", "show"), mac),
         }
-        return observed == expected, observed
+        return observed == expected and entry.get("isDuplicate") is False, observed
 
     return session.check("overlay.remote-mac", leaf, {"mac": mac, **expected}, probe)
 
