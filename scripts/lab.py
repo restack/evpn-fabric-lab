@@ -20,7 +20,7 @@ from pathlib import Path
 import yaml
 
 from scripts import preflight
-from scripts.runtime import ARTIFACTS, ROOT, SCENARIOS, Interrupted, Run, check_lab, check_run_id, docker, tail, topology_name
+from scripts.runtime import ARTIFACTS, LABS, ROOT, SCENARIOS, Interrupted, Run, check_lab, check_run_id, docker, tail, topology_name
 
 BUILD = ROOT / "build"
 ACTIVE = ("deploying", "up", "failed")
@@ -296,8 +296,17 @@ def containerlab(log: Path, *argv: str, timeout: float) -> int:
             return 124
 
 
+def vni_state(vni: int) -> tuple[tuple[str, str], ...]:
+    return (
+        (f"frr-bgp-vni-{vni}.json", f"show bgp vni {vni} json"),
+        (f"frr-bgp-evpn-vni-{vni}.json", f"show bgp l2vpn evpn vni {vni} json"),
+        (f"frr-evpn-vni-{vni}.json", f"show evpn vni {vni} json"),
+    )
+
+
 def snapshot(run: Run, dest: Path, owned: dict[str, dict]) -> list[dict]:
     frr = FRR_STATE + OVERLAY_STATE[run.manifest.get("overlay", "none")]
+    leaf = frr + vni_state(run.manifest["vni"]) if LABS[run.lab].svi else frr
     index = []
     for node, spec in run.manifest["nodes"].items():
         container = owned.get(node)
@@ -309,7 +318,8 @@ def snapshot(run: Run, dest: Path, owned: dict[str, dict]) -> list[dict]:
         if container["State"].get("Running"):
             commands += list(KERNEL_STATE)
             if spec.get("role") != "host":
-                commands += [(file, ("vtysh", "-c", command)) for file, command in frr]
+                shows = leaf if spec.get("role") == "leaf" else frr
+                commands += [(file, ("vtysh", "-c", command)) for file, command in shows]
         for file, argv in commands:
             args = ("logs", "--tail", "200", run.container(node)) if argv is None else ("exec", run.container(node), *argv)
             try:
@@ -547,8 +557,8 @@ def run_step(run: Run, step: dict, produce) -> dict:
     return event
 
 
-def verify_step(run: Run, timeout: float):
-    return lambda: importlib.import_module("scripts.verify").verify(run, timeout=timeout)
+def verify_step(run: Run, timeout: float, **options):
+    return lambda: importlib.import_module("scripts.verify").verify(run, timeout=timeout, **options)
 
 
 def not_injected():
@@ -557,12 +567,13 @@ def not_injected():
 
 def fault(run: Run, scenario: str, timeout: float) -> bool:
     step = {"command": "fault", "scenario": scenario, "attempt": stamp()}
-    events = [run_step(run, {**step, "phase": "pre"}, verify_step(run, timeout))]
+    options = {"learn": False} if LABS[run.lab].svi else {}
+    events = [run_step(run, {**step, "phase": "pre"}, verify_step(run, timeout, **options))]
     try:
         inject = (lambda: importlib.import_module("scripts.fault").fault(run, scenario)) if events[0]["passed"] else not_injected
         events.append(run_step(run, {**step, "phase": "inject"}, inject))
     finally:
-        events.append(run_step(run, {**step, "phase": "post"}, verify_step(run, timeout)))
+        events.append(run_step(run, {**step, "phase": "post"}, verify_step(run, timeout, **options)))
     return all(event["passed"] for event in events)
 
 

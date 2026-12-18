@@ -665,6 +665,31 @@ def test_fault_verifies_before_and_after_a_failed_injection(host, monkeypatch):
     assert len({e["attempt"] for e in events("demo")}) == 1 and len(verify_calls) == 2
 
 
+@pytest.mark.parametrize(("lab_name", "scenario", "options"), [
+    *(("03-evpn-l2", scenario, {"learn": False}) for scenario in LABS["03-evpn-l2"].scenarios),
+    ("00-compatibility", "overlay-peer-down", {}),
+])
+def test_only_lab03_faults_verify_without_the_svi_stage(host, monkeypatch, lab_name, scenario, options):
+    monkeypatch.setenv("LAB", lab_name)
+    assert lab.main(["up", "--run-id", "e"]) == 0
+    calls = []
+
+    def verify(run, **kwargs):
+        calls.append(kwargs)
+        return [{"id": "l2.svd", "passed": True, "node": "leaf1", "expected": 1, "observed": 1, "evidence": "verify/x.json"}]
+
+    def fault(run, name):
+        return [{"id": "fault.x", "passed": True, "node": "leaf1", "expected": 1, "observed": 1, "evidence": "f.json"}]
+
+    monkeypatch.setitem(sys.modules, "scripts.verify", types.SimpleNamespace(verify=verify))
+    monkeypatch.setitem(sys.modules, "scripts.fault", types.SimpleNamespace(fault=fault))
+    assert lab.main(["verify"]) == 0
+    assert lab.main(["fault", "--scenario", scenario, "--timeout", "30"]) == 0
+    assert lab.main(["verify", "--timeout", "9"]) == 0
+    assert calls == [{"timeout": 45}, {"timeout": 30, **options}, {"timeout": 30, **options}, {"timeout": 9}]
+    assert [e["phase"] for e in events("e", lab_name)] == ["baseline", "pre", "inject", "post", "baseline"]
+
+
 def test_fault_is_not_injected_on_a_broken_baseline(host, monkeypatch):
     assert lab.main(["up", "--run-id", "demo"]) == 0
     injected = []
@@ -738,17 +763,23 @@ FRR_COMMANDS = [
     "show ip route json",
 ]
 BGP_EVPN = ["show bgp l2vpn evpn summary json", "show bgp l2vpn evpn route detail json"]
+IBGP_EVPN = [*BGP_EVPN, "show evpn vni detail json", "show evpn mac vni all json"]
+
+
+def vni_commands(vni):
+    return [f"show bgp vni {vni} json", f"show bgp l2vpn evpn vni {vni} json", f"show evpn vni {vni} json"]
 
 
 @pytest.mark.parametrize(
-    ("lab_name", "evpn"),
+    ("lab_name", "evpn", "leaf_only"),
     [
-        ("00-compatibility", [*BGP_EVPN, "show evpn vni detail json", "show evpn mac vni all json"]),
-        ("01-l3-clos", []),
-        ("02-static-vxlan", BGP_EVPN),
+        ("00-compatibility", IBGP_EVPN, []),
+        ("01-l3-clos", [], []),
+        ("02-static-vxlan", BGP_EVPN, []),
+        ("03-evpn-l2", IBGP_EVPN, vni_commands(10010)),
     ],
 )
-def test_collect_records_kernel_forwarding_state_and_the_evpn_state_of_each_lab(host, monkeypatch, lab_name, evpn):
+def test_collect_records_kernel_forwarding_state_and_the_evpn_state_of_each_lab(host, monkeypatch, lab_name, evpn, leaf_only):
     monkeypatch.setenv("LAB", lab_name)
     assert lab.main(["up", "--run-id", "c"]) == 0
     assert lab.main(["collect"]) == 0
@@ -756,9 +787,34 @@ def test_collect_records_kernel_forwarding_state_and_the_evpn_state_of_each_lab(
     index = json.loads((dest / "index.json").read_text())
     for node, role in ROLES.items():
         execs = [e["argv"][3:] for e in index if e["node"] == node and e["argv"][1] == "exec"]
-        assert [argv[2] for argv in execs if argv[0] == "vtysh"] == ([] if role == "host" else FRR_COMMANDS + evpn)
+        expected = {"host": [], "spine": FRR_COMMANDS + evpn, "leaf": FRR_COMMANDS + evpn + leaf_only}[role]
+        assert [argv[2] for argv in execs if argv[0] == "vtysh"] == expected
         assert ["ip", "-d", "-j", "link", "show"] in execs and ["bridge", "-j", "fdb", "show"] in execs
     assert (dest / "leaf2" / "frr-evpn-routes.json").is_file() == bool(evpn)
+
+
+def test_collect_reads_lab03_leaf_vni_state_for_the_manifest_vni_without_an_arp_cache(host, monkeypatch):
+    def render(lab_name, run_id, out):
+        manifest = {**fake_render(lab_name, run_id, out), "vni": 20030}
+        (out / "manifest.json").write_text(json.dumps(manifest))
+        return manifest
+
+    monkeypatch.setitem(sys.modules, "scripts.render", types.SimpleNamespace(render=render))
+    monkeypatch.setenv("LAB", "03-evpn-l2")
+    assert lab.main(["up", "--run-id", "v"]) == 0
+    assert lab.main(["collect"]) == 0
+    [dest] = (run_dir("v", "03-evpn-l2") / "collect").iterdir()
+    index = json.loads((dest / "index.json").read_text())
+    vni = {e["file"]: e["argv"][-1] for e in index if e["argv"][-1] in vni_commands(20030)}
+    assert vni == {
+        f"{leaf}/{file}": command
+        for leaf in ("leaf1", "leaf2")
+        for file, command in zip(
+            ("frr-bgp-vni-20030.json", "frr-bgp-evpn-vni-20030.json", "frr-evpn-vni-20030.json"), vni_commands(20030)
+        )
+    }
+    assert all((dest / file).is_file() for file in vni)
+    assert not [e for e in index if "arp-cache" in " ".join(e["argv"])]
 
 
 def test_collect_surfaces_failed_commands(host, capsys):
