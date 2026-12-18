@@ -16,4 +16,8 @@ Leave access-port MAC learning enabled. Set `nolearning` on the VXLAN device and
 | Host A sends a frame | A Type 2 route carries `02:00:00:00:10:11`. The Linux FDB has an externally learned entry for that MAC with destination `10.254.0.11`. |
 | Host B replies | The outer packet travels to `10.254.0.11` over UDP 4789. The inner frame goes to host A in VNI 10010. |
 
-The [observed run](../compatibility.md) ties those checks to one packet. A per-VNI bridge and VXLAN device remains an alternative for older hosts. This release tests only the single-device model. It requires a kernel and `iproute2` with VNI filtering support.
+The [observed run](../compatibility.md) ties those checks to one packet. The EVPN setup requires a kernel and `iproute2` with VNI filtering support.
+
+## Static comparison
+
+[Lab 02](../../labs/02-static-vxlan/README.md) uses one ordinary bridge and a fixed-VNI device for VNI 10010. The bootstrap script installs one permanent all-zero entry pointing to the other VTEP. With both forms of remote learning disabled, the entry also carries unknown unicast frames. Removing it breaks forwarding while the two VTEP addresses remain reachable. This comparison uses no EVPN sessions.
