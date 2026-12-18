@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from scripts import lab, preflight
+from scripts import render
 from scripts.runtime import LABS, Interrupted, topology_name
 
 ROLES = {"spine1": "spine", "spine2": "spine", "leaf1": "leaf", "leaf2": "leaf", "hosta": "host", "hostb": "host"}
@@ -1622,6 +1623,8 @@ HELP_LABS = [
     "  04-irb-stretched: no fault scenarios",
     "  05-multi-tenancy: tenant-import-withdraw",
     "  05-multi-tenancy-stretched: no fault scenarios",
+    "  07-failure-convergence: active-uplink-down spine-down overlay-peer-down vtep-down l3rt-mismatch "
+    "vni-mismatch mtu-too-small mac-move type5-withdraw silent-link bfd-link",
 ]
 
 
@@ -1846,3 +1849,35 @@ def test_cli_resolves_tenant_receivers_independently_of_json_key_order(host, mon
     lines = verify_lines(monkeypatch, capsys, "05-multi-tenancy", [check])
     assert "to 198.51.100.12 at leaf2 eth7 in VNI 50077" in lines[0]
     assert "to 198.51.100.12 at leaf2 eth8 in VNI 50088" in lines[1]
+
+
+def test_collect_convergence_preserves_tenant_border_and_mobility_state(host, tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "scripts.render", render)
+    render.render("07-failure-convergence", "snap", tmp_path)
+    run = lab.Run(tmp_path)
+    for node in run.manifest["nodes"]:
+        host.add(run.container(node), {"containerlab": run.name, "clab-node-name": node, "clab-topo-file": str(run.topology)})
+    execute = host.docker_exec
+
+    def without_optional_tools(argv, rest):
+        if rest[1] == "tc" or rest[-1] == "show bfd peers json":
+            return host.done(argv, 127, err="unavailable")
+        return execute(argv, rest)
+
+    monkeypatch.setattr(host, "docker_exec", without_optional_tools)
+    dest, errors = lab.collect(run)
+    assert not errors
+    index = json.loads((dest / "index.json").read_text())
+    assert len(index) == len({row["file"] for row in index})
+    commands = {node: [" ".join(row["argv"][3:]) for row in index if row["node"] == node] for node in run.manifest["nodes"]}
+    for node, rows in commands.items():
+        assert any("tenant-b" in cmd for cmd in rows) == (node in ("leaf1", "leaf2"))
+        assert ("vtysh -c show evpn vni 10210 json" in rows) == (node in ("leaf1", "leaf2", "border1"))
+        assert ("vtysh -c show bfd peers json" in rows) == (node in ("leaf1", "spine1", "spine2"))
+    assert "vtysh -c show bgp vrf tenant-a ipv4 unicast neighbors 10.1.0.1 received-routes json" in commands["border1"]
+    assert "vtysh -c show bgp ipv4 unicast neighbors 10.1.0.0 advertised-routes json" in commands["ce1"]
+    for node in ("hoste", "hostf"):
+        assert "bridge -j vlan show" in commands[node]
+        assert "ip -d -j link show" in commands[node]
+    assert "tc -s -j filter show dev eth2 ingress" in commands["leaf1"]
+    assert "tc -s -j filter show dev eth1 ingress" in commands["spine2"]

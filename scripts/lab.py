@@ -386,6 +386,33 @@ def tenants_state(manifest: dict, node: str) -> list[tuple[str, tuple[str, ...]]
     return kernel + [(file, ("vtysh", "-c", command)) for file, command in shows]
 
 
+def convergence_state(manifest: dict, node: str) -> list[tuple[str, tuple[str, ...]]]:
+    external = manifest["irb"]["external"]
+    if node in (external["border"], external["ce"]):
+        commands = irb_state(manifest, node)
+    else:
+        commands = tenants_state(manifest, node)
+    if manifest["nodes"][node]["role"] == "leaf":
+        vni = manifest["convergence"]["vni"]
+        shows = (*vni_state(vni), (f"frr-evpn-mac-{vni}.json", f"show evpn mac vni {vni} json"))
+        commands += [(file, ("vtysh", "-c", command)) for file, command in shows]
+    return commands
+
+
+def optional_diagnostics(manifest: dict, node: str) -> dict[str, tuple[str, ...]]:
+    commands = {}
+    if node == "leaf1" or manifest["nodes"][node]["role"] == "spine":
+        commands["frr-bfd-peers.json"] = ("vtysh", "-c", "show bfd peers json")
+    for link in manifest["links"]:
+        if link["b"] not in ("leaf1", "leaf2") or node not in (link["a"], link["b"]):
+            continue
+        dev = link["a_if"] if node == link["a"] else link["b_if"]
+        commands[f"tc-{dev}-qdisc.json"] = ("tc", "-j", "qdisc", "show", "dev", dev)
+        for direction in ("ingress", "egress"):
+            commands[f"tc-{dev}-{direction}.json"] = ("tc", "-s", "-j", "filter", "show", "dev", dev, direction)
+    return commands
+
+
 def snapshot(run: Run, dest: Path, owned: dict[str, dict]) -> list[dict]:
     frr = FRR_STATE + OVERLAY_STATE[run.manifest.get("overlay", "none")]
     leaf = frr + vni_state(run.manifest["vni"]) if LABS[run.lab].svi else frr
@@ -398,11 +425,18 @@ def snapshot(run: Run, dest: Path, owned: dict[str, dict]) -> list[dict]:
             continue
         (dest / node).mkdir(parents=True, exist_ok=True)
         commands = [("docker-logs.txt", None)]
+        optional = {}
         if container["State"].get("Running"):
             commands += list(KERNEL_STATE)
             commands += [(file, ("vtysh", "-c", command)) for file, command in shows.get(spec.get("role"), frr)]
-            commands += irb_state(run.manifest, node) if LABS[run.lab].case else []
-            commands += tenants_state(run.manifest, node) if LABS[run.lab].tenant_case else []
+            if LABS[run.lab].convergence:
+                commands += convergence_state(run.manifest, node)
+                optional = optional_diagnostics(run.manifest, node)
+                commands += optional.items()
+            elif LABS[run.lab].case:
+                commands += irb_state(run.manifest, node)
+            elif LABS[run.lab].tenant_case:
+                commands += tenants_state(run.manifest, node)
         for file, argv in commands:
             args = ("logs", "--tail", "200", run.container(node)) if argv is None else ("exec", run.container(node), *argv)
             try:
@@ -412,6 +446,8 @@ def snapshot(run: Run, dest: Path, owned: dict[str, dict]) -> list[dict]:
                 code, text = None, f"{exc}\n"
             (dest / node / file).write_text(text)
             index.append({"node": node, "file": f"{node}/{file}", "argv": ["docker", *args], "returncode": code})
+            if file in optional:
+                index[-1]["optional"] = True
     write_json(dest / "containers.json", {
         node: {"name": c.get("Name"), "image": c.get("Image"), "state": c.get("State"), "labels": c["Config"].get("Labels")}
         for node, c in owned.items()
@@ -1013,7 +1049,8 @@ def collect(run: Run) -> tuple[Path, list[str]]:
         "not_running": missing,
     })
     index = snapshot(run, dest, owned)
-    failed = [f"{entry['file']}: `{shlex.join(entry['argv'])}` exited {entry['returncode']}" for entry in index if entry["file"] and entry["returncode"] != 0]
+    failed = [f"{entry['file']}: `{shlex.join(entry['argv'])}` exited {entry['returncode']}"
+              for entry in index if entry["file"] and entry["returncode"] != 0 and not entry.get("optional")]
     return dest, [f"{node} is not running" for node in missing] + failed
 
 
