@@ -334,6 +334,7 @@ def check_evidence(path, scenarios, verify_count):
                 lab04.check_fault(path, manifest, event)
                 fault_states.check_irb(path, manifest, event)
             elif spec.convergence:
+                assert "fault.gateway" in checks
                 selected = checks["fault.path-selection"]["observed"]
                 assert selected == checks["fault.path-confirmation"]["observed"]
                 assert selected == checks["fault.path-confirmation"]["expected"]

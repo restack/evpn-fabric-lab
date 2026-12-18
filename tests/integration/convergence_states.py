@@ -209,8 +209,21 @@ def check_states(path: Path, manifest: dict, event: dict) -> None:
         return poll("fault.state." + name, measure, earliest, latest, since, state.STATE_TIMEOUT_S)
 
     before, baseline = phase("before", start, inject, None)
+    warm_end = 0
+    if "fault.gateway" in checks:
+        hosts = []
+        pings = []
+        for tenant in manifest["tenancy"]["tenants"]:
+            for leaf in ("leaf1", "leaf2"):
+                port = tenant["access"][leaf]
+                host = port["host"]
+                hosts.append(host)
+                pings.append([host, *fault.GATEWAY_PING, "-I", manifest["nodes"][host]["ip"], port["gateway"]])
+        rows = commands(pings, 0, start)
+        check("fault.gateway", ",".join(hosts), {"exit": 0, "pings": pings}, rows)
+        warm_end = rows[-1]["end_s"]
     if scenario == "mtu-too-small":
-        commands(install, 0, start)
+        commands(install, warm_end, start)
     else:
         commands(install, start, baseline[0]["start_s"])
     check("fault.inject", routers, apply, commands(apply, inject, injected))

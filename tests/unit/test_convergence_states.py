@@ -67,6 +67,7 @@ def trial(tmp_path, monkeypatch, scenario):
     lab.save("contract.json", {"origin_monotonic_s": lab.origin, "scenario": scenario,
                                "phase_timeout_s": 20.0, "detection_timeout_s": 15.0})
     state.configs(lab, "before")
+    assert lab.warm_gateways()
     mark("start")
     lab.add("fault.path-selection", True, "leaf1", "stable forward VXLAN path", {"spine": "spine1"})
     harness = Harness(lab)
@@ -123,7 +124,7 @@ def test_late_first_positive_cannot_pass_with_a_matching_reported_deadline(bfd, 
 
 @pytest.mark.parametrize("change", ["setup", "cleanup", "order", "signal", "early", "skipped", "extra"])
 def test_exact_bfd_actions(bfd, change):
-    events = bfd.events
+    events = bfd.events[4:]
     if change == "setup":
         events[2]["argv"][-1] = "neighbor 10.0.0.2 bfd"
     elif change == "cleanup":
@@ -138,10 +139,28 @@ def test_exact_bfd_actions(bfd, change):
         events[5]["ok"] = False
     else:
         events.append(events[-1])
-    bfd.save("events.json", events)
+    bfd.save("events.json", bfd.events[:4] + events)
     for check in bfd.checks:
         if check["id"] == "fault.inject":
             bfd.save("fault.inject.json", {"expected": check["expected"], "observed": check["observed"]})
+    with pytest.raises(AssertionError):
+        replay(bfd)
+
+
+@pytest.mark.parametrize("edit", ["target", "missing", "during", "evidence", "exit"])
+def test_gateway_commands_match_both_tenants_before_measurement(bfd, edit):
+    rows = bfd.events
+    if edit == "target":
+        rows[3]["argv"][-1] = "192.168.10.1"
+    elif edit == "missing":
+        rows.pop(2)
+    elif edit == "during":
+        rows[3]["end_s"] += 1
+    elif edit == "evidence":
+        (bfd.dir / "fault.gateway.json").write_text("{}")
+    else:
+        rows[3]["ok"] = False
+    bfd.save("events.json", rows)
     with pytest.raises(AssertionError):
         replay(bfd)
 
