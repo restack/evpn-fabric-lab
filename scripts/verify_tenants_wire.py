@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from scripts import fault_probe, verify_irb_wire as irb_wire
 from scripts.fault_wire import ACCESS_BPF, edge
 from scripts.runtime import Interrupted, handle_termination
+from scripts.tenants import LEAVES
 from scripts.verify_capture import decode_access, decode_wire
 from scripts.verify_irb_wire import BROADCAST, LEGS, SEQS, UPLINK_BPF, WINDOW_S, Flow, Hop, Pin, Side, Tap, _fields
 
@@ -17,6 +18,7 @@ CHECK_ID = "tenants.wire.isolation"
 PAYLOAD_BYTES = 56
 PATTERN_BYTES = 40
 PIN_PATTERN = "ee"
+ARP = ("arp-request", "arp-reply")
 
 
 class Stream(NamedTuple):
@@ -78,6 +80,7 @@ def decode(frame: bytes, tap: Tap) -> dict | None:
 def judge(manifest: dict, seen: dict[Tap, list[dict | None]], evidence: dict) -> tuple[bool, dict]:
     win = window(manifest)
     streams, stray, pinned = _trace(win, seen)
+    stray.extend(stray_arp(manifest, seen))
     stimuli = evidence["stimuli"]
     for stream in win.streams:
         streams[stream.name]["ping"] = stimuli.get(stream.name)
@@ -112,6 +115,37 @@ def _complete(status: dict | None, packets: list) -> bool:
         and status["captured"] == status["received"] == status["frames"] == len(packets)
         and None not in packets
     )
+
+
+def stray_arp(manifest: dict, seen: dict[Tap, list]) -> list[dict]:
+    tenancy = manifest["tenancy"]
+    ports, segments = {}, {}
+    for tenant in tenancy["tenants"]:
+        for leaf, row in tenant["access"].items():
+            host = manifest["nodes"][row["host"]]
+            ports[Tap(leaf, row["port"])] = row["vni"]
+            endpoints = segments.setdefault(row["vni"], {})
+            endpoints[host["mac"]] = host["ip"]
+            endpoints[row["gateway_mac"]] = row["gateway"]
+
+    def allowed(tap: Tap, p: dict) -> bool:
+        if tap.uplink:
+            if tenancy["case"] != "stretched":
+                return False
+            if {p.get("outer_src"), p.get("outer_dst")} != {manifest["nodes"][leaf]["vtep"] for leaf in LEAVES}:
+                return False
+            vni = p.get("vni")
+        else:
+            vni = ports.get(tap)
+        endpoints = segments.get(vni, {})
+        if p["inner_vlan"] is not None or endpoints.get(p["inner_src_mac"]) != p["inner_src"]:
+            return False
+        if p["inner_dst_mac"] == BROADCAST:
+            return p["kind"] == "arp-request"
+        return endpoints.get(p["inner_dst_mac"]) == p["inner_dst"]
+
+    return [{"tap": tap.name, **p} for tap, packets in seen.items() for p in packets
+            if p and p.get("kind") in ARP and not allowed(tap, p)]
 
 
 def _echoes(stream: Stream) -> dict:
@@ -183,7 +217,7 @@ def _trace(win: Window, seen: dict[Tap, list]) -> tuple[dict, list, dict]:
                                                 "wrong_port": hop is None, "observed": wrong})
                 else:
                     found["echoes"][hop.name][leg].append(seq)
-            elif packet.get("kind") not in ("arp-request", "arp-reply") or tap.uplink and "vni" not in packet:
+            elif packet.get("kind") not in ARP:
                 stray.append({"tap": tap.name, **packet})
     for found in report.values():
         for legs in found["echoes"].values():

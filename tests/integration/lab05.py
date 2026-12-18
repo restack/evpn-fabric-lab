@@ -32,6 +32,8 @@ def captures(manifest, saved, observed, taps, traffic=False):
               for mac in (row["gateway_mac"], manifest["nodes"][row["host"]]["mac"])}
     ports = {Tap(leaf, row["port"]): tenant["vrf"] for tenant in manifest["tenancy"]["tenants"]
              for leaf, row in tenant["access"].items()}
+    tunnels = {row["vni"]: tenant["vrf"] for tenant in manifest["tenancy"]["tenants"]
+               for row in tenant["access"].values()}
     assert observed["timely"] is True and 0 <= observed["stimuli_s"] < WINDOW_S
     assert set(observed["taps"]) == {tap.name for tap in taps}
     seen = {}
@@ -43,7 +45,15 @@ def captures(manifest, saved, observed, taps, traffic=False):
         assert status["complete"] and {**status, "malformed": 0} == observed["taps"][tap.name], tap
         packets = [wire.decode(frame, tap) if traffic else decode_access(frame, with_ttl=True) for frame in frames]
         assert None not in packets and packets == json.loads(sidecar.read_text()), tap
-        if not tap.uplink:
+        if tap.uplink:
+            for packet in packets:
+                if packet.get("kind") in ("arp-request", "arp-reply"):
+                    assert manifest["tenancy"]["case"] == "stretched", tap
+                    sender = owners[packet["inner_src_mac"]]
+                    assert sender == tunnels.get(packet["vni"]), tap
+                    if packet["inner_dst_mac"] != BROADCAST:
+                        assert owners[packet["inner_dst_mac"]] == sender, tap
+        else:
             macs = {p[key] for p in packets for key in ("inner_src_mac", "inner_dst_mac")}
             assert {owners[mac] for mac in macs & owners.keys()} == {ports[tap]}, tap
         seen[tap] = packets
@@ -77,6 +87,7 @@ def replay_gateways(path, manifest, check):
              for leaf, row in tenant["access"].items()}
     saved, observed = files(path, check), check["observed"]
     seen = captures(manifest, saved, observed, ports)
+    assert not wire.stray_arp(manifest, seen)
     addresses = {row["gateway"] for row in ports.values()}
     resolution, stimuli = {}, {}
     for tap, row in ports.items():

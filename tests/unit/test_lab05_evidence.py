@@ -3,6 +3,8 @@ import json
 import pytest
 import test_tenant_gateways
 import test_verify_tenants_wire
+from test_verify_arp import arp
+from test_verify_capture import tunnel
 from test_verify_static import FakeRun
 from test_verify_tenants_routes import manifest as route_manifest, run_all
 
@@ -46,6 +48,20 @@ def test_replay_rejects_wrong_traffic_even_with_matching_sidecars(tmp_path, capt
     record()
     with pytest.raises(AssertionError):
         lab05.replay_wire(tmp_path, m, good)
+
+
+def test_captures_reject_extra_broadcast_in_other_tenant_vni(tmp_path, capture_lab):
+    m = test_verify_tenants_wire.manifest("stretched")
+    capture_lab.frames = test_verify_tenants_wire.traffic(m)
+    nodes = m["nodes"]
+    request = arp(1, nodes["hosta"], nodes["hostb"])
+    for vni in (10010, 10110):
+        capture_lab.frames[wire.Tap("leaf1", "eth1", True)].append(
+            tunnel(request, nodes["leaf1"]["vtep"], nodes["leaf2"]["vtep"], vni=vni))
+    session = Session(FakeRun(tmp_path, {}, m), 0)
+    [check] = wire.checks(session)
+    with pytest.raises(AssertionError):
+        lab05.captures(m, lab05.files(tmp_path, check), check["observed"], wire.window(m).taps, traffic=True)
 
 
 @pytest.mark.parametrize("reply", [1, 3], ids=["gateway", "host"])

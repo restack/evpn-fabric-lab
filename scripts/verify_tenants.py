@@ -79,6 +79,9 @@ def gateways(session: Session) -> dict:
     def probe():
         seen, observed = verify_irb_wire._capture(session, tuple(ports), stimulate)
         observed["resolution"] = {row["host"]: gateway_frames(seen.get(tap, []), addresses) for tap, row in ports.items()}
+        if stray := wire.stray_arp(m, seen):
+            observed["stray"] = stray
+            return False, observed
         complete = all(t["complete"] and not t["malformed"] for t in observed["taps"].values())
         passed = complete and observed["timely"] and observed["stimuli"] == pings and observed["resolution"] == resolution
         return passed, observed

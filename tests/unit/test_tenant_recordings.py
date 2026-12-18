@@ -13,8 +13,7 @@ from scripts.verify_tenants_routes import vrf_imports
 ROOT = Path(__file__).parents[1] / "fixtures" / "tenants"
 
 
-@pytest.mark.parametrize("case,lab", [("routed", "05-multi-tenancy"), ("stretched", "05-multi-tenancy-stretched")])
-def test_simultaneous_receivers(tmp_path, case, lab):
+def capture(tmp_path, case, lab):
     manifest = render(lab, "replay", tmp_path)
     directory = ROOT / case
     evidence = json.loads((directory / "evidence.json").read_text())
@@ -22,7 +21,12 @@ def test_simultaneous_receivers(tmp_path, case, lab):
     for tap in wire.window(manifest).taps:
         pcap = directory / f"{tap.node}-{tap.iface}.pcap"
         seen[tap] = [wire.decode(frame, tap) for frame in frames(pcap.read_bytes())]
+    return manifest, seen, evidence
 
+
+@pytest.mark.parametrize("case,lab", [("routed", "05-multi-tenancy"), ("stretched", "05-multi-tenancy-stretched")])
+def test_simultaneous_receivers(tmp_path, case, lab):
+    manifest, seen, evidence = capture(tmp_path, case, lab)
     passed, report = wire.judge(manifest, seen, evidence)
     assert passed, report
     for tenant, port, pattern in (("tenant-a", "eth3", "aa"), ("tenant-b", "eth4", "cc")):
@@ -40,6 +44,29 @@ def test_simultaneous_receivers(tmp_path, case, lab):
     assert not passed
     assert report["streams"]["tenant-b unicast"]["mismatched"]
     assert not report["streams"]["tenant-a unicast"]["mismatched"]
+
+
+@pytest.mark.parametrize("leak", ["receiver", "wrong-vni", "unknown-vni", "reply-destination"])
+def test_extra_arp_copy_outside_its_segment_fails(tmp_path, leak):
+    manifest, seen, evidence = capture(tmp_path, "stretched", "05-multi-tenancy-stretched")
+    uplink = Tap("leaf1", "eth1", True)
+    kind = "arp-reply" if leak == "reply-destination" else "arp-request"
+    packet = next(p.copy() for p in seen[uplink] if p["kind"] == kind and p["vni"] == 10010)
+    tap = uplink
+    if leak == "receiver":
+        tap = Tap("leaf2", "eth4")
+        packet = next(p for p in seen[Tap("leaf2", "eth3")] if p["inner_dst_mac"] == wire.BROADCAST
+                      and p["kind"] == "arp-request")
+    elif leak == "reply-destination":
+        packet["inner_dst_mac"] = manifest["nodes"]["hostc"]["mac"]
+    else:
+        packet["vni"] = 10110 if leak == "wrong-vni" else 43210
+    seen[tap].append(packet)
+    for key in ("frames", "received", "captured"):
+        evidence["taps"][tap.name][key] += 1
+    passed, report = wire.judge(manifest, seen, evidence)
+    assert not passed
+    assert report["stray"] == [{"tap": tap.name, **packet}]
 
 
 def test_non_best_foreign_import(tmp_path):

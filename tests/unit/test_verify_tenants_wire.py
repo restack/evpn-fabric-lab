@@ -5,6 +5,7 @@ import struct
 from types import SimpleNamespace
 
 import pytest
+from test_verify_arp import arp
 from test_verify_capture import echo, pcap, tunnel
 from test_verify_irb_wire import lab04, link, mac, patch
 from test_verify_static import FakeRun, tcpdump_log
@@ -103,6 +104,23 @@ def test_joint_evidence_passes_with_equal_addresses_and_equal_echo_ids(case):
     assert all(stream["echoes"] == {hop: {"request": [1, 2, 3], "reply": [] if name.endswith("broadcast")
                                          else [1, 2, 3]} for hop in stream["echoes"]}
                for name, stream in observed["streams"].items())
+
+
+@pytest.mark.parametrize("case,source,vni,allowed", [
+    ("stretched", "10.254.0.11", 10010, True), ("stretched", "10.254.0.11", 10110, False),
+    ("stretched", "10.254.0.1", 10010, False), ("routed", "10.254.0.11", 10010, False),
+    ("routed", "10.254.0.11", 50001, False),
+])
+def test_only_stretched_segments_carry_their_hosts_arp_between_vteps(case, source, vni, allowed):
+    m = manifest(case)
+    frames = traffic(m)
+    nodes = m["nodes"]
+    request = arp(1, nodes["hosta"], nodes["hostb"])
+    packet = tunnel(request, source, nodes["leaf2"]["vtep"], vni=vni)
+    frames[Tap("leaf1", "eth2", True)].append(packet)
+    passed, report = wire.judge(m, *evidence(m, frames))
+    assert passed is allowed
+    assert len(report["stray"]) == (0 if allowed else 1)
 
 
 @pytest.mark.parametrize("case", ["routed", "stretched"])

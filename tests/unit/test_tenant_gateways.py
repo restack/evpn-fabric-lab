@@ -18,7 +18,8 @@ def network(monkeypatch, tmp_path):
         for index, name in enumerate(names, 1):
             leaf, host = f"leaf{index}", f"host{name}"
             node = nodes[host] = {"ip": f"192.168.10.1{index}", "mac": f"02:00:00:00:{mac}:1{index}"}
-            access[leaf] = {"host": host, "port": port, "host_if": "eth2", "gateway": gw["ip"], "gateway_mac": gw["mac"]}
+            access[leaf] = {"host": host, "port": port, "host_if": "eth2", "gateway": gw["ip"],
+                            "gateway_mac": gw["mac"], "vni": 10010 if tenant == "a" else 10110}
             replies[host, ("ip", "neigh", "flush", "to", gw["ip"], "dev", "eth2")] = ""
             replies[host, (*PING, "-I", node["ip"], gw["ip"])] = "3 packets transmitted, 3 received"
             captures[leaf, port] = [arp(1, node, gw), arp(2, gw, node), arp(1, gw, node, node["mac"]), arp(2, node, gw)]
@@ -40,7 +41,7 @@ def network(monkeypatch, tmp_path):
             return super().exec(node, *argv, timeout=timeout)
 
     monkeypatch.setattr(verify_irb_wire, "Capture", Capture)
-    m = {"name": "demo", "nodes": nodes, "tenancy": {"tenants": tenants}}
+    m = {"name": "demo", "nodes": nodes, "tenancy": {"case": "stretched", "tenants": tenants}}
     return Session(Run(tmp_path, replies, m), 0), captures
 
 
@@ -56,7 +57,8 @@ def test_each_broadcast_gets_one_gateway_answer_on_the_same_access_port(network)
         assert list((session.dir / host / check["id"]).glob("ip-neigh-flush-to-192.168.10.1-dev-eth2.txt"))
 
 
-@pytest.mark.parametrize("fault", ["foreign", "extra", "tagged", "order", "malformed", "unicast-only", "no-arp", "no-delivery"])
+@pytest.mark.parametrize("fault", ["foreign", "extra", "foreign-nud", "tagged", "order", "malformed", "unicast-only",
+                                   "no-arp", "no-delivery"])
 def test_missing_ambiguous_or_foreign_resolution_fails(network, fault):
     session, taps = network
     frames = taps["leaf2", "eth6"]
@@ -64,6 +66,8 @@ def test_missing_ambiguous_or_foreign_resolution_fails(network, fault):
         frames[1] = taps["leaf2", "eth5"][1]
     elif fault == "extra":
         frames.append(taps["leaf2", "eth5"][1])
+    elif fault == "foreign-nud":
+        frames.extend(taps["leaf2", "eth5"][2:])
     elif fault == "tagged":
         frames[1] = tagged(frames[1])
     elif fault == "order":
