@@ -30,7 +30,7 @@ LABS = {
     "01-l3-clos": LabSpec("l1", "none", ("veth",), LINK_FAULTS),
     "02-static-vxlan": LabSpec("l2", "static", ("veth", "bridge", "vxlan"), ("flood-entry-down", "vni-mismatch", "mtu-too-small")),
     "03-evpn-l2": LabSpec(
-        "e3", "ibgp", ("veth", "bridge", "vxlan"), ("imet-withdraw", "rt-mismatch", "vtep-withdraw"),
+        "e3", "ibgp", ("veth", "bridge", "vxlan", "8021q"), ("imet-withdraw", "rt-mismatch", "vtep-withdraw"),
         ("CONFIG_BRIDGE_VLAN_FILTERING",), svi=True,
     ),
 }

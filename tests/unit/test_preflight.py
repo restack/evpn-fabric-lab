@@ -87,7 +87,7 @@ def host(monkeypatch, tmp_path):
     monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(os, "geteuid", lambda: 0)
     monkeypatch.setattr(platform, "release", lambda: "7.0.0")
-    for module in ("bridge", "vxlan"):
+    for module in ("bridge", "vxlan", "8021q"):
         (tmp_path / "sys/module" / module).mkdir()
     (tmp_path / "proc/self/ns").mkdir(parents=True)
     (tmp_path / "proc/self/ns/net").write_text("")
@@ -122,6 +122,32 @@ def test_report_fails_on_unpinned_containerlab_and_missing_kernel_feature(host, 
     report = preflight.run(lab, root, require_images=False)
     assert not report["passed"]
     assert set(failed(report)) == {"preflight.containerlab", "preflight.kernel.bridge", "preflight.kernel.vxlan"}
+
+
+VLAN_MODULE = {
+    "builtin": ("modules.builtin", "kernel/net/8021q/8021q.ko\n"),
+    "module": ("modules.dep", "kernel/net/8021q/8021q.ko.zst: kernel/net/802/garp.ko.zst kernel/net/802/mrp.ko.zst\n"),
+    "missing": ("modules.dep", "kernel/drivers/net/vxlan/vxlan.ko.zst: kernel/net/ipv4/udp_tunnel.ko.zst\n"),
+}
+
+
+@pytest.mark.parametrize("status", ["loaded", "builtin", "module", "missing"])
+def test_only_lab03_needs_the_8021q_module_for_its_vlan_interfaces(host, status):
+    _, root = host
+    if status != "loaded":
+        (root / "sys/module/8021q").rmdir()
+        listing, text = VLAN_MODULE[status]
+        (root / "lib/modules/7.0.0").mkdir(parents=True)
+        (root / "lib/modules/7.0.0" / listing).write_text(text)
+    report = preflight.run("03-evpn-l2", root, require_images=False)
+    [vlan] = [c for c in report["checks"] if c["id"] == "preflight.kernel.8021q"]
+    assert (vlan["observed"], vlan["required"]) == (status, True)
+    assert report["passed"] is (status != "missing")
+    assert failed(report) == (["preflight.kernel.8021q"] if status == "missing" else [])
+    for lab in ("00-compatibility", "01-l3-clos", "02-static-vxlan"):
+        earlier = preflight.run(lab, root, require_images=False)
+        assert earlier["passed"], failed(earlier)
+        assert "preflight.kernel.8021q" not in {c["id"] for c in earlier["checks"]}
 
 
 def test_missing_images_are_advisory_before_build_and_required_for_up(host):

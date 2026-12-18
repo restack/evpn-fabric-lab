@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from scripts.runtime import SCENARIOS, Run, check_lab, check_run_id, read_versions, topology_name
+from scripts.runtime import LABS, SCENARIOS, Run, check_lab, check_run_id, read_versions, topology_name
 
 
 def write_manifest(path, **overrides):
@@ -66,6 +66,15 @@ def test_scenarios_follow_the_contract():
         "01-l3-clos": ("active-uplink-down", "both-uplinks-down", "spine-down"),
         "02-static-vxlan": ("flood-entry-down", "vni-mismatch", "mtu-too-small"),
         "03-evpn-l2": ("imet-withdraw", "rt-mismatch", "vtep-withdraw"),
+    }
+
+
+def test_kernel_prerequisites_follow_the_contract():
+    assert {lab: (spec.kernel_modules, spec.kernel_options) for lab, spec in LABS.items()} == {
+        "00-compatibility": (("veth", "bridge", "vxlan"), ("CONFIG_BRIDGE_VLAN_FILTERING",)),
+        "01-l3-clos": (("veth",), ()),
+        "02-static-vxlan": (("veth", "bridge", "vxlan"), ()),
+        "03-evpn-l2": (("veth", "bridge", "vxlan", "8021q"), ("CONFIG_BRIDGE_VLAN_FILTERING",)),
     }
 
 
