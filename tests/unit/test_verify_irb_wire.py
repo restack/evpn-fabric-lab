@@ -1,5 +1,6 @@
 import copy
 import json
+import signal
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -386,14 +387,16 @@ def test_a_gap_in_any_capture_fails_and_a_deaf_tap_stops_before_any_probe(lab, t
     assert len(lab.pings) == 1
 
 
-def test_probes_that_end_after_the_window_closes_fail(lab, tmp_path, monkeypatch):
-    clock = iter([100.0, 100.0 + verify_irb_wire.WINDOW_S + 0.5])
+@pytest.mark.parametrize("elapsed", [7.9998, 8.0, 8.0002, 8.5])
+def test_probes_must_end_inside_the_window_before_rounding(lab, tmp_path, monkeypatch, elapsed):
+    clock = iter([100.0, 100.0 + elapsed])
     monkeypatch.setattr(verify_irb_wire, "time", SimpleNamespace(monotonic=lambda: next(clock)))
     feed(lab, ROUTED)
 
     (check,) = run(tmp_path, lab04("routed"))
 
-    assert not check["passed"] and check["observed"]["timely"] is False and check["observed"]["stimuli_s"] == 8.5
+    assert check["passed"] is check["observed"]["timely"] is (elapsed < verify_irb_wire.WINDOW_S)
+    assert check["observed"]["stimuli_s"] == pytest.approx(elapsed)
     assert check["observed"]["flows"]["192.168.10.11 to 192.168.20.12"]["mismatched"] == []
 
 
@@ -436,8 +439,50 @@ def test_an_interrupt_keeps_finished_checks_and_closes_and_saves_every_started_t
 
     assert [check["id"] for check in raised.value.checks] == [HOSTS]
     window = [tap for tap, _, _ in lab.started[4:]]
-    assert lab.finished[4:] == window == ["leaf1 eth3", "leaf1 eth1", "leaf1 eth2", "border1 eth3", "ce1 eth1"]
+    assert window == ["leaf1 eth3", "leaf1 eth1", "leaf1 eth2", "border1 eth3", "ce1 eth1"]
+    assert sorted(lab.finished[4:]) == sorted(window)
     assert len(list(tmp_path.glob(f"verify/*/*/{EXTERNAL}/*.pcap"))) == 5
+
+
+@pytest.mark.parametrize("stage", ["start", "finish"])
+def test_signals_during_capture_setup_or_cleanup_preserve_every_started_tap(lab, tmp_path, monkeypatch, stage):
+    feed(lab, ROUTED)
+    capture = verify_irb_wire.Capture
+
+    class Signaled(capture):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            if stage == "start":
+                signal.raise_signal(signal.SIGTERM)
+
+        def finish(self):
+            if stage == "finish" and not lab.finished:
+                signal.raise_signal(signal.SIGTERM)
+            return super().finish()
+
+    monkeypatch.setattr(verify_irb_wire, "Capture", Signaled)
+    with pytest.raises(Interrupted):
+        run(tmp_path, lab04("routed"))
+    assert len(lab.started) == (1 if stage == "start" else 4)
+    assert bool(lab.pings) == (stage == "finish")
+    assert sorted(lab.finished) == sorted(tap for tap, _, _ in lab.started)
+    assert len(list(tmp_path.glob(f"verify/*/*/{HOSTS}/*.pcap"))) == len(lab.started)
+
+
+def test_a_failed_capture_write_still_drains_the_other_taps(lab, tmp_path, monkeypatch):
+    feed(lab, ROUTED)
+    save = Session.save
+
+    def fail(session, node, name, data):
+        if name == "eth1.pcap":
+            raise OSError("disk full")
+        return save(session, node, name, data)
+
+    monkeypatch.setattr(Session, "save", fail)
+    (check,) = run(tmp_path, lab04("routed"))
+    assert not check["passed"] and "disk full" in check["error"]
+    assert sorted(lab.finished) == sorted(tap for tap, _, _ in lab.started)
+    assert len(list(tmp_path.glob(f"verify/*/*/{HOSTS}/*.pcap"))) == 3
 
 
 def test_names_sizes_and_ports_come_from_the_manifest(lab, tmp_path):

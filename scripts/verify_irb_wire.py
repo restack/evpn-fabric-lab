@@ -6,6 +6,7 @@ import signal
 import time
 from collections import Counter
 from collections.abc import Callable
+from contextlib import ExitStack
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from scripts import fault_probe
@@ -305,32 +306,37 @@ def _probe(session: Session, window: Window, expected: dict) -> tuple[bool, Any]
 
 def _capture(session: Session, taps: tuple[Tap, ...],
              stimulate: Callable[[], dict[str, dict]]) -> tuple[dict[Tap, list], dict]:
-    captures: dict[Tap, Capture] = {}
+    seen, statuses = {}, {}
+
+    def save(tap: Tap, capture: Capture) -> None:
+        pcap, log = capture.finish()
+        session.save(tap.node, f"{tap.iface}.pcap", pcap)
+        session.save(tap.node, f"{tap.iface}.log", log)
+        records, status = capture_frames_and_status(capture.listening, pcap, log)
+        decode = decode_wire if tap.uplink else decode_access
+        seen[tap] = [decode(record, with_ttl=True) for record in records]
+        session.save(tap.node, f"{tap.iface}.json", json.dumps(seen[tap], indent=2) + "\n")
+        statuses[tap.name] = {**status, "malformed": seen[tap].count(None)}
+
     stimuli: dict[str, dict] = {}
+    deferred: list[int] = []
     opened = time.monotonic()
-    done = None
-    try:
+    stimuli_s = None
+    with handling(lambda signum, frame: deferred.append(signum), signal.SIGINT, signal.SIGTERM), ExitStack() as stack:
         for tap in taps:
-            captures[tap] = Capture(session.run.container(tap.node), tap.iface, WINDOW_S,
-                                    bpf=UPLINK_BPF if tap.uplink else ACCESS_BPF)
-            if not captures[tap].listening:
+            capture = Capture(session.run.container(tap.node), tap.iface, WINDOW_S,
+                              bpf=UPLINK_BPF if tap.uplink else ACCESS_BPF)
+            stack.callback(save, tap, capture)
+            if deferred or not capture.listening:
                 break
-        if len(captures) == len(taps) and all(capture.listening for capture in captures.values()):
-            stimuli = stimulate()
-            done = time.monotonic()
-    finally:
-        seen, statuses = {}, {}
-        for tap, capture in captures.items():
-            pcap, log = capture.finish()
-            session.save(tap.node, f"{tap.iface}.pcap", pcap)
-            session.save(tap.node, f"{tap.iface}.log", log)
-            records, status = capture_frames_and_status(capture.listening, pcap, log)
-            seen[tap] = [(decode_wire if tap.uplink else decode_access)(record, with_ttl=True) for record in records]
-            session.save(tap.node, f"{tap.iface}.json", json.dumps(seen[tap], indent=2) + "\n")
-            statuses[tap.name] = {**status, "malformed": seen[tap].count(None)}
-    stimuli_s = None if done is None else round(done - opened, 3)
+        else:
+            with handling(interrupt, signal.SIGINT, signal.SIGTERM):
+                stimuli = stimulate()
+                stimuli_s = time.monotonic() - opened
+    if deferred:
+        signal.raise_signal(deferred[0])
     observed = {"taps": statuses, "stimuli": stimuli, "stimuli_s": stimuli_s,
-                "timely": stimuli_s is not None and stimuli_s <= WINDOW_S}
+                "timely": stimuli_s is not None and stimuli_s < WINDOW_S}
     return seen, observed
 
 
