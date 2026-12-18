@@ -5,6 +5,7 @@ import threading
 import time
 from ipaddress import ip_network
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -386,6 +387,34 @@ def test_each_fault_moves_the_measured_state_and_back_to_identical_configs(make,
     assert json.loads((folder / "observed.json").read_text()) == json.loads((folder / "expected.json").read_text())
     for node, text in fabric.baseline.items():
         assert (folder / node / "show-running-config.txt").read_text() == text
+
+
+def test_withdrawal_evidence_dates_the_first_read_separately_from_the_first_match(make, monkeypatch):
+    scenario = "type5-withdraw"
+    fabric, lab = fresh(make, scenario)
+    lab.origin, lab.since = 40.0, 42.1
+    now = 42.1
+    fetch = fault_irb.fetch
+
+    def read(run, commands):
+        nonlocal now
+        now += 0.04
+        return fetch(run, commands)
+
+    def advance(interval):
+        nonlocal now
+        now += interval
+        inject(fabric, scenario)
+
+    monkeypatch.setattr(fault_irb, "fetch", read)
+    monkeypatch.setattr(fault, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance))
+    assert fault_irb.check_state(lab, tenant(fabric.manifest, scenario), "during", 1)
+    check = lab.checks[-1]
+    saved = json.loads((fabric.path / check["evidence"]).read_text())
+    assert saved["observed"] == check["observed"] == {
+        "value": {"mismatch": {}, "view": lab.rel("fault.state.during/observed.json")},
+        "attempts": 2, "first_at_s": 2.14, "at_s": 2.19, "after_s": 0.09,
+    }
 
 
 @pytest.mark.parametrize("scenario", ROUTED + EXTERNAL)

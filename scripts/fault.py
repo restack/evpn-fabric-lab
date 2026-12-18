@@ -183,17 +183,23 @@ class FaultRun:
         ok = ok or (lambda seen: seen == expected)
         deadline = CONVERGENCE_TIMEOUT_S if deadline is None else deadline
         start = time.monotonic()
+        attempts = 0
         while True:
+            attempts += 1
             try:
                 seen = observe()
             except (RuntimeError, ValueError) as exc:
                 seen = {"error": str(exc)}
             passed, now = ok(seen), time.monotonic()
+            if attempts == 1:
+                first = now
             if passed or now - start >= deadline:
                 break
             time.sleep(POLL_S)
-        return self.add(check_id, passed, node, expected,
-                        {"value": seen, "at_s": round(now - self.origin, 3), "after_s": round(now - self.since, 3)})
+        return self.add(check_id, passed, node, expected, {
+            "value": seen, "attempts": attempts, "first_at_s": round(first - self.origin, 3),
+            "at_s": round(now - self.origin, 3), "after_s": round(now - self.since, 3),
+        })
 
     def nexthops(self) -> dict:
         prefix = f"{self.remote}/32"
