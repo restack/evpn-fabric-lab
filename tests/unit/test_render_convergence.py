@@ -82,6 +82,30 @@ def inventory(tmp_path, monkeypatch):
     return data
 
 
+@pytest.mark.parametrize("old,new", [("border1", "edge1"), ("ce1", "wan1")])
+def test_unsupported_border_or_ce_rejected_before_writing_files(inventory, tmp_path, old, new):
+    render.INVENTORY.write_text(yaml.safe_dump(inventory).replace(old, new))
+    with pytest.raises(ValueError, match="border1 and ce1"):
+        render.render(LAB, "rename", tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("network,first,second", [
+    ("126.0.0.0/7", "126.1.1.11", "127.1.1.12"),
+    ("224.0.0.0/3", "224.1.1.11", "224.1.1.12"),
+    ("224.0.0.0/3", "240.1.1.11", "240.1.1.12"),
+    ("169.254.0.0/15", "169.254.1.11", "169.255.1.12"),
+])
+def test_mobility_addresses_must_be_unicast_even_in_a_mixed_prefix(inventory, tmp_path, network, first, second):
+    segment = inventory["convergence"]
+    segment["subnet"] = network
+    segment["hosts"]["hoste"]["ip"] = first
+    segment["hosts"]["hostf"]["ip"] = second
+    render.INVENTORY.write_text(yaml.safe_dump(inventory))
+    with pytest.raises(ValueError, match=r"convergence\.hosts\.host[ef]\.ip"):
+        render.render(LAB, "address", tmp_path / "out")
+
+
 def test_overrides_follow_inventory_and_link_endpoints(inventory, tmp_path):
     inventory["overlay"]["asn"] = 65400
     inventory["mtu"] = {"access": 1400, "fabric": 1550}

@@ -70,6 +70,8 @@ def _hosts(data: dict, subnet: IPv4Network, fabric: Fabric, irb: Irb, tenancy: T
             raise ValueError(f"{where}: already a reserved node")
         spec = _fields(specs[name], where, ("ip", "mac"))
         ip = _ip(spec["ip"], f"{where}.ip")
+        if ip.is_multicast or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
+            raise ValueError(f"{where}.ip: {ip} is not a routable unicast address")
         if ip not in subnet or ip in unavailable:
             raise ValueError(f"{where}.ip: {ip} must be a unique usable address of {subnet}")
         mac = _text(spec["mac"], f"{where}.mac", MAC)
@@ -83,6 +85,8 @@ def _hosts(data: dict, subnet: IPv4Network, fabric: Fabric, irb: Irb, tenancy: T
 
 def plan(data: dict, fabric: Fabric) -> tuple[Fabric, Plan]:
     irb = render_irb.parse(data, fabric)
+    if (irb.border.name, irb.ce.name) != ("border1", "ce1"):
+        raise ValueError("convergence requires border1 and ce1")
     tenancy = render_tenants.parse(data, fabric, irb)
     fabric, external = render_irb.build_plan("external", fabric, irb)
     fabric, routed = render_tenants.build_plan("routed", fabric, external, tenancy)
