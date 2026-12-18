@@ -195,8 +195,13 @@ def assess(probes: list[Probe], marks: Marks, expect: Outcome) -> dict[str, tupl
     rule = {**params, "outcome": expect, "tail_streak_min": SUSTAINED_REPLIES, "lossless": lossless}
     fault = window(done, marks["inject"], marks["repair"], start)
     if expect == "outage":
-        dark = window(done, marks.get("injected", marks["repair"]) + SETTLE_S, marks["repair"], start)
-        ok = dark["probes"] >= MIN_OUTAGE_PROBES and dark["replied"] == 0
+        lo = marks.get("injected", marks["repair"]) + SETTLE_S
+        dark = window(done, lo, marks["repair"], start)
+        leaked = sum(lo <= p.sent_monotonic and p.rtt_s is not None and not p.ok and p.sent_monotonic + p.rtt_s < marks["repair"]
+                     for p in done)
+        if dark["late"]:
+            dark["late_before_repair"] = leaked
+        ok = dark["probes"] >= MIN_OUTAGE_PROBES and dark["replied"] == 0 and not leaked
         out["fault"] = (ok, {**params, "outcome": "no reply while the fault holds", "settle_s": SETTLE_S},
                         {**fault, "dark": dark, "marks_s": rel})
     else:

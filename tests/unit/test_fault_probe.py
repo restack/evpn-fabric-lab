@@ -145,7 +145,22 @@ def test_outage_needs_silence_until_repair_then_recovery_measured_from_repair():
 
     leaky = parse_ping(ping_log(140, lost=[s for s in range(31, 86) if s != 60]), DST, 0.0)
     ok, _, observed = assess(leaky, at, "outage")["fault"]
-    assert not ok and observed["dark"]["replied"] == 1
+    assert not ok and observed["dark"]["replied"] == 1 and "late_before_repair" not in observed["dark"]
+
+
+def test_outage_fails_on_a_late_reply_received_before_repair_but_not_after():
+    at = marks(start=0.0, inject=2.95, injected=3.02, repair=7.95, stop=14.05)
+
+    def fault(late):
+        log = ping_log(140, lost=[s for s in range(31, 86) if s not in late], late=late)
+        ok, _, observed = assess(parse_ping(log, DST, 0.0), at, "outage")["fault"]
+        return ok, observed["dark"]
+
+    ok, dark = fault(late=(64,))
+    assert not ok and dark["replied"] == 0 and dark["late"] == dark["late_before_repair"] == 1
+    ok, dark = fault(late=(10, 66, 77, 78, 79, 80))
+    assert ok and dark["late"] == 5 and dark["late_before_repair"] == 0
+    assert dark["replied"] == 0 and dark["lost"] == 39 and dark["lost_seqs"] == [[42, 80]]
 
 
 def test_outage_keeps_the_restore_bound_after_repair():
