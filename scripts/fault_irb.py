@@ -319,10 +319,11 @@ def _rib(data: dict, t: Tenant, node: str) -> dict:
         rows = []
         for path in paths:
             hop, = path["nexthops"]
-            rows.append([path["peerId"], hop["ip"], path.get("valid", False)])
+            rows.append([path["peerId"], hop["ip"], path.get("valid") is True])
         routes[prefix] = sorted(rows)
     found = (len(routes), sum(map(len, routes.values())))
-    if (data["totalRoutes"], data["totalPaths"]) != found:
+    counts = data["totalRoutes"], data["totalPaths"]
+    if any(type(value) is not int for value in counts) or counts != found:
         raise ValueError(f"totalRoutes {data['totalRoutes']} and totalPaths {data['totalPaths']} disagree with "
                          f"{found[0]} routes and {found[1]} paths")
     return {"vrf": data["vrfName"], "router_id": data["routerId"], "routes": routes}

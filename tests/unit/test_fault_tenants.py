@@ -285,6 +285,8 @@ def test_both_global_routes_remain_valid_during_the_withdrawal(make, vrf):
 
 @pytest.mark.parametrize("argv,change", [
     (RIB, lambda data: data.update(totalPaths=1)),
+    (RIB, lambda data: data.update(totalRoutes=True)),
+    (RIB, lambda data: data["routes"]["192.168.20.12/32"][0].update(valid=1)),
     (RIB, lambda data: data.update(vrfName="tenant-b")),
     (DETAIL, lambda data: data.update(pathCount=1)),
     (DETAIL, lambda data: data.update(prefix="198.51.100.9/32")),
@@ -295,6 +297,14 @@ def test_malformed_counts_identities_and_unusable_paths_fail_closed(make, argv, 
     rewrite(run, "leaf1", argv, change)
     lab = fault.FaultRun(run, SCENARIO)
     assert not measure(lab, "before")
+
+
+def test_boolean_counters_do_not_prove_an_empty_vrf(make):
+    run = make()
+    lab = fault.FaultRun(run, SCENARIO)
+    apply(run)
+    rewrite(run, "leaf1", RIB, lambda data: data.update(totalRoutes=False, totalPaths=False))
+    assert not measure(lab, "during")
 
 
 def test_an_ignored_mutation_fails_the_route_state_and_outage(make):
