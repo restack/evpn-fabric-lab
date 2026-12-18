@@ -359,6 +359,12 @@ def _build(
             attachment = mh["attachments"].get(node.name) if mh else None
             context = {"node": node, "evpn": evpn, "segment": segments.get(node.name), "tenant": tenant,
                        "mh": mh, "attachment": attachment}
+            if mh and node.role == "leaf" and mh["dataplane"] == "linux-assist":
+                context["mh_sync"] = True
+                files[f"{node.name}/mh_sync.py"] = Path(__file__).with_name("mh_sync.py").read_text()
+                if attachment:
+                    peer = next(other for other in mh["attachments"] if other != node.name)
+                    context["es_peer"] = fabric.nodes[peer].vtep
             if tenant and spec.tenant_case:
                 segments_here = [item["access"] for item in tenant["tenants"] if item["access"]]
                 if spec.convergence:

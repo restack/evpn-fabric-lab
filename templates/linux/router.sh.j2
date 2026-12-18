@@ -35,6 +35,11 @@ ip link set {{ port }} up
 {% endfor %}
 {% endfor %}
 {% block bridge_up %}
+{% if es_peer is defined %}
+bridge link set dev {{ mh.bond }} flood off bcast_flood off mcast_flood off
+tc qdisc add dev {{ evpn.vxlan }} clsact
+tc filter add dev {{ evpn.vxlan }} ingress pref 6 protocol all flower enc_src_ip {{ es_peer }}/32 enc_key_id {{ evpn.vni }} action drop
+{% endif %}
 ip link set {{ evpn.bridge }} up
 {% endblock %}
 ip link set {{ evpn.vxlan }} up
@@ -65,3 +70,7 @@ if [ -x /usr/lib/frr/bfdd ]; then
 fi
 {% endif %}
 /usr/lib/frr/frrinit.sh start
+{% if mh_sync | default(false) %}
+python3 -u /efl/mh_sync.py {{ mh.esi }} {{ evpn.vni }} {{ evpn.vlan }} {{ evpn.vxlan }} {{ evpn.bridge }}{{ " " ~ mh.bond if attachment else "" }} </dev/null >/tmp/mh-sync.log 2>&1 &
+echo $! >/tmp/mh-sync.pid
+{% endif %}

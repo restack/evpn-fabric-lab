@@ -205,3 +205,29 @@ def test_alternate_bond_ports_mtu_and_vni(tmp_path, monkeypatch):
     assert "0a:00:00:00:00:bb" in (out / "leaf2/bootstrap.sh").read_text()
     assert "evpn mh es-df-pref 80" in (out / "leaf2/frr.conf").read_text()
     assert "rd 10.255.0.14:5027" in (out / "leaf3/frr.conf").read_text()
+
+
+def test_linux_assistance_is_local_to_each_leaf_and_bound_to_the_segment(tmp_path, monkeypatch):
+    data = inventory()
+    data["segment"].update(vlan=82, vni=1810)
+    data["reserved"]["nodes"]["leaf3"]["vtep"] = "10.254.6.20"
+    data["nodes"]["leaf1"]["vtep"] = "10.254.6.21"
+    data["nodes"]["leaf2"]["vtep"] = "10.254.6.22"
+    m, out = generate(tmp_path, monkeypatch, data)
+    assert m["multihoming"]["dataplane"] == "linux-assist"
+    scripts = sorted(out.glob("*/mh_sync.py"))
+    assert [file.parent.name for file in scripts] == ["leaf1", "leaf2", "leaf3"]
+    for file in scripts:
+        assert file.read_bytes() == render.ROOT.joinpath("scripts/mh_sync.py").read_bytes()
+        shell = file.with_name("bootstrap.sh").read_text()
+        command = f"python3 -u /efl/mh_sync.py {m['multihoming']['esi']} 1810 82 vx0 br0"
+        if file.parent.name != "leaf3":
+            command += " bond0"
+            peer = "10.254.6.22" if file.parent.name == "leaf1" else "10.254.6.21"
+            assert f"flower enc_src_ip {peer}/32 enc_key_id 1810 action drop" in shell
+            assert "bridge link set dev bond0 flood off bcast_flood off mcast_flood off" in shell
+            assert shell.index("tc filter") < shell.index("ip link set vx0 up")
+        else:
+            assert "tc filter" not in shell
+        assert shell.index("frrinit.sh start") < shell.index(command + " </dev/null")
+        assert "bridge fdb" not in shell and "ip nexthop" not in shell
