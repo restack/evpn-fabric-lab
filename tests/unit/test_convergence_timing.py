@@ -9,7 +9,8 @@ PROBE = Flow("hosta", "192.168.10.11", "hostb", "192.168.20.12", "aa", "recover"
 
 
 def records(missing=()):
-    out, paths = [], []
+    out = ["PATTERN: 0xaa", "PING 192.168.20.12 (192.168.20.12) from 192.168.10.11 : 120(148) bytes of data."]
+    paths = []
     for seq in range(1, 181):
         sent = 100 + seq / 10
         path = {"seq": seq, "sent_s": sent, "replies_s": []}
@@ -91,3 +92,26 @@ def test_nothing_can_remove_or_retime_a_probe_without_failing_a_check(damage):
             timing["marks"]["injected"] = 115
     results, problems = assess(text, deepcopy(paths), timing, PROBE, "active-uplink-down")
     assert problems or not all(r[0] for r in results.values())
+
+
+@pytest.mark.parametrize("original,replacement", [
+    ("time=1.3", "time=1500.0"), ("128 bytes", "1480 bytes"),
+    ("PATTERN: 0xaa", "PATTERN: 0xcc"), ("120(148)", "1472(1500)"),
+    ("from 192.168.10.11", "from 192.168.10.10"),
+])
+def test_flow_description_and_sends_must_also_match_the_wire(original, replacement):
+    text, paths, marks = records()
+    _, problems = assess(text.replace(original, replacement), paths, marks, PROBE, "active-uplink-down")
+    assert problems
+
+
+def test_streak_must_arrive_before_the_repair_command():
+    text, paths, timing = records([32])
+    timing["marks"].update(repair=105.21, repaired=105.3)
+    paths[51]["replies_s"] = [105.26]
+    text = text.replace("[1005.202000] 128 bytes from 192.168.20.12: icmp_seq=52 ttl=62 time=1.3",
+                        "[1005.261000] 128 bytes from 192.168.20.12: icmp_seq=52 ttl=62 time=60.0")
+    result, issues = assess(text, paths, timing, PROBE, "active-uplink-down")
+    assert not issues
+    assert not result["fault"][0]
+    assert result["fault"][2]["tail_streak"] == 19
