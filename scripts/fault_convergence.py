@@ -14,7 +14,7 @@ from scripts.convergence_tc import Harness
 from scripts.runtime import OPTIONAL_CONVERGENCE, Interrupted, Run, handle_termination
 
 
-def _start(lab: fault.FaultRun, streams: dict, flows: dict) -> None:
+def _start(lab: fault.FaultRun, streams: dict, flows: dict) -> bool:
     for name, flow in flows.items():
         if flow.launch_delay_s:
             time.sleep(flow.launch_delay_s)
@@ -24,7 +24,9 @@ def _start(lab: fault.FaultRun, streams: dict, flows: dict) -> None:
     start = streams["probe"].marks["start"]
     for name, stream in streams.items():
         if not stream.wait_streak(start, ping.SUSTAINED_REPLIES, start + fault.BASELINE_DEADLINE_S):
-            raise TimeoutError(f"{name} did not establish a stable baseline")
+            state.baseline_timeout(lab, name, flows[name])
+            return False
+    return True
 
 
 def _stop(lab: fault.FaultRun, streams: dict) -> None:
@@ -101,7 +103,8 @@ def run(client: Run, scenario: str) -> list[dict]:
                     tc.prepare("")
                 with cap:
                     try:
-                        _start(lab, streams, flows)
+                        if not _start(lab, streams, flows):
+                            return lab.checks
                         flow = flows["probe"]
                         spine = paths.active(m, lab.dir / "wire", flow)
                         lab.add("fault.path-selection", True, "leaf1", "stable forward VXLAN path", {"spine": spine})

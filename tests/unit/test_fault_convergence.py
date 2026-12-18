@@ -209,6 +209,67 @@ def test_no_cut_without_two_stable_streams_active_path_and_state(trial, fail, mo
     assert len(trial.streams) == 2 and all(s.closed for s in trial.streams)
 
 
+@pytest.mark.parametrize("name, host", [("probe", "hosta"), ("control", "hostc")])
+def test_stalled_baseline_preserves_transient_forwarding_state(trial, name, host):
+    trial.fail = host
+    execute = trial.exec
+
+    def read(node, *cmd, timeout=10):
+        if cmd[0] in ("bridge", "ip") or "detail type" in cmd[-1]:
+            assert 0 < timeout <= fault.BASELINE_DEADLINE_S
+            if node == "leaf2" and cmd[0] == "bridge":
+                raise RuntimeError("bridge read refused")
+            return json.dumps([node, *cmd])
+        return execute(node, *cmd)
+
+    trial.exec = read
+    fault.fault(trial, "active-uplink-down")
+    _, checks = loaded(trial)
+    check = checks[f"fault.{name}.baseline.timeout"]
+    assert check["node"] == host and not check["passed"]
+    assert check["expected"]["deadline_s"] == fault.BASELINE_DEADLINE_S
+    assert check["expected"]["replies"] == runner.ping.SUSTAINED_REPLIES
+    assert check["observed"]["read_errors"] == ["bridge read refused"]
+    commands = json.loads((trial.path / check["observed"]["snapshot"]).read_text())
+    assert {(c["node"], tuple(c["argv"])) for c in commands} == {
+        (node, cmd) for node in ("leaf1", "leaf2", "border1") for cmd in (
+            ("ip", "-j", "neigh", "show"), ("ip", "-j", "route", "show", "table", "all"),
+            ("bridge", "-j", "fdb", "show"),
+            ("vtysh", "-c", "show bgp l2vpn evpn route detail type 2 json"),
+            ("vtysh", "-c", "show bgp l2vpn evpn route detail type 5 json"),
+        )
+    }
+    for cmd in commands:
+        raw = (trial.path / cmd["file"]).read_text()
+        if cmd["node"] == "leaf2" and cmd["argv"][0] == "bridge":
+            assert "bridge read refused" in raw and cmd["file"].endswith(".err")
+        else:
+            assert json.loads(raw) == [cmd["node"], *cmd["argv"]]
+    assert all(s.closed for s in trial.streams) and checks["fault.config.restored"]["passed"]
+    assert "fault.inject" not in checks and "fault.path-selection" not in checks
+
+
+def test_baseline_snapshot_shares_one_read_budget(trial, monkeypatch):
+    trial.fail = "hosta"
+    clock = SimpleNamespace(monotonic=lambda: clock.now, now=1.0)
+    monkeypatch.setattr(runner.state, "time", clock)
+    original = trial.exec
+
+    def slow(node, *cmd, timeout=10):
+        if cmd[0] == "ip":
+            clock.now += timeout
+            raise RuntimeError("read timed out")
+        return original(node, *cmd)
+
+    trial.exec = slow
+    fault.fault(trial, "active-uplink-down")
+    _, checks = loaded(trial)
+    result = checks["fault.probe.baseline.timeout"]["observed"]
+    assert len(json.loads((trial.path / result["snapshot"]).read_bytes())) == 1
+    assert clock.now == 1 + fault.BASELINE_DEADLINE_S
+    assert checks["fault.config.restored"]["passed"]
+
+
 def test_earlier_fault_name_cannot_select_the_legacy_plan(trial):
     del trial.manifest["convergence"]
     with pytest.raises(ValueError):

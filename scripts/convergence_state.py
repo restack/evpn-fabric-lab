@@ -6,7 +6,8 @@ from pathlib import Path
 from typing import Literal
 
 from scripts import fault
-from scripts.convergence import matches
+from scripts.convergence import Flow, matches
+from scripts.fault_probe import SUSTAINED_REPLIES
 from scripts.verify import PROBE_ERRORS, Session
 from scripts.verify_underlay import nodes
 
@@ -34,6 +35,28 @@ class Sample(Session):
             entry["end_s"] = time.monotonic() - self.origin
             if len(self._evidence) == len(self.commands):
                 entry["file"] = self._evidence[-1]
+
+
+def baseline_timeout(lab: fault.FaultRun, name: str, flow: Flow) -> None:
+    key = f"fault.{name}.baseline.timeout"
+    deadline = time.monotonic() + fault.BASELINE_DEADLINE_S
+    sample = Sample(lab, lab.dir / key, deadline)
+    errors = []
+    for node in nodes(lab.run.manifest, "leaf"):
+        for command in (
+            ("ip", "-j", "neigh", "show"),
+            ("ip", "-j", "route", "show", "table", "all"),
+            ("bridge", "-j", "fdb", "show"),
+            ("vtysh", "-c", "show bgp l2vpn evpn route detail type 2 json"),
+            ("vtysh", "-c", "show bgp l2vpn evpn route detail type 5 json"),
+        ):
+            try:
+                sample.exec(node, *command)
+            except PROBE_ERRORS as exc:
+                errors.append(str(exc))
+    lab.add(key, False, flow.node, {"deadline_s": fault.BASELINE_DEADLINE_S, "replies": SUSTAINED_REPLIES},
+            {"error": f"{name} did not establish a stable baseline to {flow.dst}", "read_errors": errors,
+             "snapshot": lab.save(key + "/commands.json", sample.commands)})
 
 
 def _observe(lab: fault.FaultRun, check_id: str, measure: Observation, history: list, deadline: float):

@@ -263,6 +263,7 @@ Each run has its own `artifacts/<lab>/<run-id>/` directory outside Git.
 | `faults/<scenario>/<attempt>/` | Probe logs, loss and recovery windows, uplink traces, injection and repair commands |
 | `faults/<scenario>/<attempt>/fault.state.<phase>/` | Labs 03 through 05 save the raw command output and compare `observed.json` with `expected.json` before, during and after the change. |
 | `faults/<scenario>/<attempt>/contract.json` | Lab 07 records both flows, reply deadlines, recovery bounds and poll budgets before the change. |
+| `faults/<scenario>/<attempt>/fault.<flow>.baseline.timeout/commands.json` | If the probe or control cannot establish 20 consecutive replies, Lab 07 skips injection and records the three VTEPs' neighbors, routes, FDB and Type 2 and 5 tables. The reads share a ten-second budget. They show the state after the timeout, before verification can refresh it. |
 | `faults/<scenario>/<attempt>/wire/` | Lab 07 captures 14 lab interfaces. Match frame numbers in `probe.paths.json` and `control.paths.json` to the request and reply pcaps. |
 | `faults/<scenario>/<attempt>/fault.detect.*.json` | Each applicable Lab 07 timer records every poll and the command evidence for that poll. |
 | `faults/<scenario>/<attempt>/fault.state.<phase>/<poll>/` | Lab 07 retains the scenario-specific FRR and kernel replies, expected and observed views. Compare the six router configurations in `fault.config.before/` and `fault.config.restored/`. |
