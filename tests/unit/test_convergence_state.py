@@ -104,3 +104,20 @@ def test_all_six_router_configurations_must_match_raw_bytes(lab, drift):
 def test_no_empty_baseline_or_cross_router_replies(lab):
     lab.run.exec = lambda *a, **kw: "hostname leaf1\nrouter bgp 65000\nend\n"
     assert not state.configs(lab, "before")
+
+
+def test_route_detection_does_not_wait_for_an_unrelated_slow_peer(lab):
+    reads = []
+
+    def query(node, *argv, timeout):
+        goal = argv[-1]
+        reads.append(goal)
+        return json.dumps({"down": goal == "route" or reads.count(goal) == 3})
+
+    lab.run.exec = query
+    checks = {goal: (lambda s, name=goal: ({"down": True}, s.vtysh("leaf1", name))) for goal in ("peer", "route")}
+    result = state.poll_many(lab, checks, since=10.0, deadline=11.0)
+    assert reads == ["peer", "route", "peer", "peer"]
+    assert result == {"peer": {"down": True}, "route": {"down": True}}
+    durations = {c["id"]: c["observed"]["after_s"] for c in lab.checks}
+    assert durations["route"] < durations["peer"]

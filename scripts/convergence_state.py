@@ -36,54 +36,72 @@ class Sample(Session):
                 entry["file"] = self._evidence[-1]
 
 
-def poll(lab: fault.FaultRun, check_id: str, measure: Observation, *, since: float, deadline: float,
-         repair: Repair | None = None) -> dict | None:
-    history: list[dict] = []
-    folder = lab.dir / check_id
-    folder.mkdir()
-    while True:
-        name = f"{check_id}/{len(history) + 1}"
-        sample = Sample(lab, lab.dir / name, deadline)
-        entry = {"commands": sample.commands, "start_s": time.monotonic() - lab.origin, "passed": False}
-        history.append(entry)
-        try:
-            expected, observed = measure(sample)
-            entry["expected"] = lab.save(name + "/expected.json", expected)
-            entry["view"] = lab.save(name + "/observed.json", observed)
-            entry["passed"] = bool(sample.commands and expected) and matches(expected, observed)
-            if not entry["passed"]:
-                entry["mismatch"] = sorted(k for k in expected.keys() | observed.keys()
-                                           if k not in expected or k not in observed or not matches(expected[k], observed[k]))
-        except PROBE_ERRORS as exc:
-            entry["error"] = f"{type(exc).__name__}: {exc}"
-        finally:
-            now = time.monotonic()
-            entry["end_s"] = now - lab.origin
-            entry["passed"] &= now <= deadline
-            evidence = lab.save(check_id + ".json", history)
-        if entry["passed"] or now >= deadline:
-            break
-        if repair and "mismatch" in entry:
-            cmd = repair(expected, observed)
-            if cmd is not None:
-                repair = None
-                try:
-                    lab.act(*cmd)
-                except RuntimeError as exc:
-                    entry["error"] = str(exc)
-                    lab.save(check_id + ".json", history)
-                    break
-        remaining = deadline - time.monotonic()
-        if remaining <= fault.POLL_S:
+def _observe(lab: fault.FaultRun, check_id: str, measure: Observation, history: list, deadline: float):
+    name = f"{check_id}/{len(history) + 1}"
+    sample = Sample(lab, lab.dir / name, deadline)
+    entry = {"commands": sample.commands, "start_s": time.monotonic() - lab.origin, "passed": False}
+    history.append(entry)
+    try:
+        expected, observed = measure(sample)
+        entry["expected"] = lab.save(name + "/expected.json", expected)
+        entry["view"] = lab.save(name + "/observed.json", observed)
+        entry["passed"] = bool(sample.commands and expected) and matches(expected, observed)
+        if not entry["passed"]:
+            entry["mismatch"] = sorted(k for k in expected.keys() | observed.keys()
+                                       if k not in expected or k not in observed or not matches(expected[k], observed[k]))
+        return expected, observed
+    except PROBE_ERRORS as exc:
+        entry["error"] = f"{type(exc).__name__}: {exc}"
+        return None, None
+    finally:
+        now = time.monotonic()
+        entry["end_s"] = now - lab.origin
+        entry["passed"] &= now <= deadline
+        lab.save(check_id + ".json", history)
+
+
+def poll_many(lab: fault.FaultRun, checks: dict[str, Observation], *, since: float, deadline: float,
+              repair: Repair | None = None) -> dict:
+    history: dict[str, list] = {}
+    for key in checks:
+        (lab.dir / key).mkdir()
+        history[key] = []
+    completed = {}
+    while len(completed) < len(checks):
+        for key, measure in checks.items():
+            if key in completed:
+                continue
+            expected, observed = _observe(lab, key, measure, history[key], deadline)
+            entry = history[key][-1]
+            if entry["passed"]:
+                completed[key] = observed
+            elif repair and expected and time.monotonic() < deadline:
+                cmd = repair(expected, observed)
+                if cmd is not None:
+                    repair = None
+                    try:
+                        lab.act(*cmd)
+                    except RuntimeError as exc:
+                        entry["error"] = str(exc)
+                        lab.save(key + ".json", history[key])
+                        completed[key] = None
+        if len(completed) == len(checks) or deadline - time.monotonic() <= fault.POLL_S:
             break
         time.sleep(fault.POLL_S)
-    routers = sorted({cmd["node"] for poll in history for cmd in poll["commands"]})
-    expected_state = {"deadline_s": deadline - since, "view": entry.get("expected"), "mismatch": []}
-    result = {"value": {k: entry[k] for k in ("view", "mismatch", "error") if k in entry},
-              "attempts": len(history), "first_at_s": history[0]["end_s"],
-              "at_s": entry["end_s"], "after_s": now - since}
-    lab.add(check_id, entry["passed"], ",".join(routers) or "leaf1", expected_state, result, evidence)
-    return observed if entry["passed"] else None
+    for key, samples in history.items():
+        entry = samples[-1]
+        routers = sorted({cmd["node"] for attempt in samples for cmd in attempt["commands"]})
+        rule = {"deadline_s": deadline - since, "view": entry.get("expected"), "mismatch": []}
+        result = {"value": {k: entry[k] for k in ("view", "mismatch", "error") if k in entry},
+                  "attempts": len(samples), "first_at_s": samples[0]["end_s"],
+                  "at_s": entry["end_s"], "after_s": entry["end_s"] - (since - lab.origin)}
+        lab.add(key, entry["passed"], ",".join(routers) or "leaf1", rule, result, lab.rel(key + ".json"))
+    return completed
+
+
+def poll(lab: fault.FaultRun, check_id: str, measure: Observation, *, since: float, deadline: float,
+         repair: Repair | None = None) -> dict | None:
+    return poll_many(lab, {check_id: measure}, since=since, deadline=deadline, repair=repair).get(check_id)
 
 
 def configs(lab: fault.FaultRun, phase: Literal["before", "restored"]) -> bool:
