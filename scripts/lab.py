@@ -65,6 +65,7 @@ ARP_EXCHANGES = {
     "arp.svi-exchange": ("ARP", " with the temporary SVIs up"),
     "arp.suppressed-exchange": ("ARP", " with ARP suppression on"),
 }
+ROUTE_KINDS = {"overlay.type2-paths": "MAC-only Type 2", "svi.macip-paths": "MAC/IP Type 2", "overlay.type3-paths": "IMET Type 3"}
 
 
 def now() -> str:
@@ -454,6 +455,8 @@ def echo_legs(echoes: dict) -> str | None:
 
 def observation(check: dict, lab: str, scenario: str | None) -> str | None:
     node = check["node"]
+    if check["id"] in ("overlay.type3-paths", "overlay.flood-list") and node != "leaf1":
+        return None
     match check["id"], check["expected"], check["observed"]:
         case "underlay.kernel-ecmp", _, {"nexthops": hops}:
             paths = ", ".join(f"{ip} on {dev}" for ip, dev in hops)
@@ -538,14 +541,26 @@ def observation(check: dict, lab: str, scenario: str | None) -> str | None:
                 f"in VNI {vni} on the uplinks {asked_vni}/{answered_vni}), then paired {len(paired)} echoes "
                 f"with {size}-byte payloads (requests/replies {legs})"
             )
-        case "overlay.type2-paths" | "svi.macip-paths", {"rd": rd, "prefix": prefix}, {"paths": [_, *_] as paths} if (
-            LABS[lab].svi and all(isinstance(path, dict) and isinstance(path.get("rts"), list) for path in paths)
+        case "overlay.type2-paths" | "svi.macip-paths" | "overlay.type3-paths", {"rd": str(rd), "prefix": str(prefix)}, {
+            "paths": [_, *_] as paths
+        } if LABS[lab].svi and all(
+            isinstance(path, dict) and isinstance(path.get("rts"), list) and path["rts"]
+            and all(isinstance(value, str) for value in (path.get("nexthop"), path.get("peer"), *path["rts"])) for path in paths
         ):
-            kind = "MAC/IP" if check["id"] == "svi.macip-paths" else "MAC-only"
-            rts = ", ".join(sorted({str(rt) for path in paths for rt in path["rts"]}))
-            vteps = ", ".join(sorted({str(path.get("nexthop")) for path in paths}))
-            peers = ", ".join(str(path.get("peer")) for path in paths)
-            return f"{node} received {kind} Type 2 route {prefix} with RD {rd}, RT {rts} and VTEP {vteps}, reflected by {peers}"
+            rts = ", ".join(sorted({rt for path in paths for rt in path["rts"]}))
+            vteps = ", ".join(sorted({path["nexthop"] for path in paths}))
+            peers = ", ".join(path["peer"] for path in paths)
+            return f"{node} received {ROUTE_KINDS[check['id']]} route {prefix} with RD {rd}, RT {rts} and VTEP {vteps}, reflected by {peers}"
+        case "overlay.flood-list", _, {
+            "zebra": [{"ip": str(dst), "flood": "HER"}], "fdb": [{"dst": fdb_dst, "ifname": str(dev), "src_vni": int(vni)}]
+        } if LABS[lab].svi and fdb_dst == dst:
+            return f"{node} has a HER flood entry to {dst} for VNI {vni} on {dev}"
+        case "fault.state.during", _, {"value": {"view": str(view)}} if LABS[lab].svi and view.startswith(f"faults/{scenario}/"):
+            return f"{node} state during the fault is saved in {view}"
+        case "svi.restore", _, {"events": [*events]} if LABS[lab].svi and (ran := sum(
+            isinstance(event, dict) and event.get("ok") is True and "skipped" not in event for event in events
+        )):
+            return f"{node} ran {ran} commands to undo the SVI experiment"
         case "fault.imet-broadcast", {
             "broadcasts": {"tap": tap, "inner_src": src, "inner_dst": dst}, "crossed": {"taps": [*taps]},
             "echo_pairs": {"vni": vni},

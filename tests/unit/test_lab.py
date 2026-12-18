@@ -723,8 +723,81 @@ def test_cli_names_the_rd_rt_and_vtep_of_each_lab03_type2_route(host, monkeypatc
     ]
 
 
-def test_cli_keeps_phase0_type2_checks_silent(host, monkeypatch, capsys):
-    assert verify_lines(monkeypatch, capsys, "00-compatibility", TYPE2) == []
+IMET = "[3]:[0]:[32]:[10.254.7.42]"
+
+
+def flood(zebra=None, **row):
+    fdb = [{"dst": "10.254.7.42", "extern_learn": False, "ifname": "vx7", "master": None, "src_vni": 12027, "vlan": None, **row}]
+    observed = {"zebra": zebra or [{"flood": "HER", "ip": "10.254.7.42"}], "fdb": fdb}
+    return {"id": "overlay.flood-list", "passed": True, "node": "leaf1", "evidence": "verify/leaf1/flood.json",
+            "expected": observed, "observed": observed}
+
+
+LEAF1_FLOOD = [type2("overlay.type3-paths", IMET, "10.255.7.42:12027", "65000:12027", "10.254.7.42"), flood()]
+
+
+def test_cli_names_the_type3_route_and_her_flood_entry_of_leaf1_only(host, monkeypatch, capsys):
+    leaf2 = [{**check, "node": "leaf2"} for check in LEAF1_FLOOD]
+    assert verify_lines(monkeypatch, capsys, "03-evpn-l2", LEAF1_FLOOD + leaf2) == [
+        f"leaf1 received IMET Type 3 route {IMET} with RD 10.255.7.42:12027, RT 65000:12027 and VTEP 10.254.7.42, "
+        "reflected by 10.255.0.1, 10.255.0.2",
+        "leaf1 has a HER flood entry to 10.254.7.42 for VNI 12027 on vx7",
+    ]
+
+
+@pytest.mark.parametrize("check_id", ["overlay.type2-paths", "svi.macip-paths", "overlay.type3-paths"])
+@pytest.mark.parametrize("damage", [
+    lambda check: check["observed"]["paths"][1].pop("peer"),
+    lambda check: check["observed"]["paths"][1].pop("nexthop"),
+    lambda check: check["observed"]["paths"][1].update(rts=[]),
+    lambda check: check["expected"].update(rd=None),
+    lambda check: check["expected"].update(prefix=None),
+], ids=["peer", "nexthop", "rts", "rd", "prefix"])
+def test_cli_prints_no_route_line_from_an_incomplete_record(host, monkeypatch, capsys, check_id, damage):
+    check = type2(check_id, IMET)
+    damage(check)
+    assert verify_lines(monkeypatch, capsys, "03-evpn-l2", [check]) == []
+
+
+@pytest.mark.parametrize("check", [
+    flood(dst="10.254.7.43"),
+    flood(zebra=[{"flood": "unknown", "ip": "10.254.7.42"}]),
+    flood(ifname=None),
+])
+def test_cli_prints_no_flood_line_from_an_incomplete_record(host, monkeypatch, capsys, check):
+    assert verify_lines(monkeypatch, capsys, "03-evpn-l2", [check]) == []
+
+
+def test_cli_keeps_phase0_route_and_flood_checks_silent(host, monkeypatch, capsys):
+    assert verify_lines(monkeypatch, capsys, "00-compatibility", TYPE2 + LEAF1_FLOOD) == []
+
+
+def svi_restore(skipped):
+    steps = (["ip", "link", "del", "dev", "vlan10"], ["bridge", "vlan", "del", "dev", "br0", "vid", "10", "self"])
+    events = [{"node": node, "argv": argv, "ok": True} for node in ("leaf2", "leaf1") for argv in steps]
+    for event in events[:skipped]:
+        event["skipped"] = "gone"
+    return {"id": "svi.restore", "passed": True, "node": "leaf1,leaf2", "evidence": "verify/u/svi.restore.json",
+            "expected": {"undone": [[event["node"], *event["argv"]] for event in events]}, "observed": {"events": events}}
+
+
+@pytest.mark.parametrize(("skipped", "lines"), [
+    (1, ["leaf1,leaf2 ran 3 commands to undo the SVI experiment"]), (4, []),
+])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_cli_counts_the_commands_that_undid_the_svi_experiment(host, monkeypatch, capsys, skipped, lines, interrupted):
+    monkeypatch.setenv("LAB", "03-evpn-l2")
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    checks = [svi_restore(skipped)]
+
+    def verify(run, timeout):
+        if interrupted:
+            raise Interrupted(checks)
+        return checks
+
+    monkeypatch.setitem(sys.modules, "scripts.verify", types.SimpleNamespace(verify=verify))
+    assert lab.main(["verify"]) == (130 if interrupted else 0)
+    assert [line[2:] for line in capsys.readouterr().out.splitlines() if line.startswith("  ")] == lines
 
 
 def imet_check(unicast, replies):
@@ -772,6 +845,25 @@ def test_cli_counts_broadcast_arp_that_stayed_local_during_imet_withdrawal(host,
         f"leaf1 captured 3 broadcast ARP requests from {A} for {B} on eth3 and 0 in VXLAN on eth1, eth2. "
         f"34 echo pairs of the running probe crossed VNI 10010 in the same window{tail}"
     ]
+
+
+def state_check(phase, view):
+    return {"id": f"fault.state.{phase}", "passed": True, "node": "leaf1,leaf2", "evidence": f"fault.state.{phase}.json",
+            "expected": {"mismatch": {}}, "observed": {"after_s": 0.4, "at_s": 2.6, "value": {"mismatch": {}, "view": view}}}
+
+
+@pytest.mark.parametrize("scenario", LABS["03-evpn-l2"].scenarios)
+def test_cli_points_at_the_state_observed_during_each_lab03_fault(host, monkeypatch, capsys, scenario):
+    folder = f"faults/{scenario}/20261218T034832Z-baf4"
+    checks = [state_check(phase, f"{folder}/fault.state.{phase}/observed.json") for phase in ("before", "during", "after")]
+    assert l2_fault_lines(monkeypatch, capsys, scenario, checks) == [
+        f"leaf1,leaf2 state during the fault is saved in {folder}/fault.state.during/observed.json"
+    ]
+
+
+@pytest.mark.parametrize("view", [None, "faults/rt-mismatch/u/fault.state.during/observed.json"])
+def test_cli_prints_no_state_pointer_outside_the_scenario_folder(host, monkeypatch, capsys, view):
+    assert l2_fault_lines(monkeypatch, capsys, "imet-withdraw", [state_check("during", view)]) == []
 
 
 def test_cli_prints_no_imet_line_from_an_incomplete_record(host, monkeypatch, capsys):
