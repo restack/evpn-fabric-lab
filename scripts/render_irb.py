@@ -3,7 +3,7 @@ from __future__ import annotations
 import itertools
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from ipaddress import IPv4Address, IPv4Network
 from typing import Any
 
@@ -12,9 +12,9 @@ from scripts.render import (
     FIELDS,
     MAC,
     RD_ASSIGNED_MAX,
+    UNDERLAY,
     VXLAN,
     Fabric,
-    Host,
     Link,
     Router,
     _fields,
@@ -39,6 +39,14 @@ class Segment:
     @property
     def gateway(self) -> IPv4Address:
         return next(self.subnet.hosts())
+
+
+@dataclass(frozen=True)
+class Plan:
+    segments: dict[str, dict]
+    contexts: dict[str, dict]
+    nodes: dict[str, dict]
+    manifest: dict
 
 
 @dataclass(frozen=True)
@@ -111,7 +119,7 @@ def parse(data: dict, fabric: Fabric) -> Irb:
     ):
         if value in taken:
             raise ValueError(f"{where}: {value} is already used by another segment")
-    hosts = [node for node in fabric.nodes.values() if isinstance(node, Host)]
+    hosts = [node for node in fabric.nodes.values() if node.role == "host"]
     host = spec["host"]
     if host not in [node.name for node in hosts]:
         raise ValueError(f"irb.segment.host: expected one of the hosts, got {host!r}")
@@ -126,7 +134,7 @@ def parse(data: dict, fabric: Fabric) -> Irb:
     external = _fields(top["external"], "irb.external", ("border", "ce", "approved", "rejected", "border_mac", "ce_mac"))
     border = _reserved(data, external["border"], "irb.external.border", vtep=True)
     ce = _reserved(data, external["ce"], "irb.external.ce", vtep=False)
-    routers = [node for node in fabric.nodes.values() if isinstance(node, Router)]
+    routers = [node for node in fabric.nodes.values() if node.role in UNDERLAY]
     taken = {router.asn for router in routers} | {fabric.overlay_asn}
     for router, others in ((border, taken), (ce, taken | {border.asn})):
         if router.asn in others:
@@ -175,3 +183,81 @@ def parse(data: dict, fabric: Fabric) -> Irb:
     return Irb(
         name, table, l3vni, l3vlan, rmacs, anycast_mac, segment, host, ip, border, ce, links, approved, rejected, border_mac, ce_mac
     )
+
+
+def _handoff(fabric: Fabric, node: str, peer: Router, mac: str) -> dict:
+    port = next(port for port in fabric.ports(node) if port.peer == peer.name)
+    return {"port": port.name, "mac": mac, "address": f"{port.ip}/{port.prefixlen}", "peer": str(port.peer_ip), "peer_asn": peer.asn}
+
+
+def plan(case: str, data: dict, fabric: Fabric) -> tuple[Fabric, Plan]:
+    irb = parse(data, fabric)
+    stretched = case == "stretched"
+    access_links = [link for link in fabric.links if link.subnet is None]
+    base = Segment(fabric.vlan, fabric.vni, fabric.subnet)
+    nodes, links = dict(fabric.nodes), fabric.links
+    if not stretched:
+        nodes[irb.host] = replace(nodes[irb.host], ip=irb.ip)
+    if case == "external":
+        nodes |= {irb.border.name: irb.border, irb.ce.name: irb.ce}
+        links += irb.links
+    fabric = replace(fabric, nodes=nodes, links=links)
+
+    l3 = {
+        "vrf": irb.vrf,
+        "table": irb.table,
+        "l3vni": irb.l3vni,
+        "l3vlan": irb.l3vlan,
+        "l3svi": f"vlan{irb.l3vlan}",
+        "l3rt": f"{fabric.overlay_asn}:{irb.l3vni}",
+    }
+    vteps = [node for node in nodes.values() if node.role == "leaf"]
+    extras = {vtep.name: {"rmac": irb.rmacs[vtep.name], "l3rd": f"{vtep.router_id}:{irb.l3vni}"} for vtep in vteps}
+    contexts = {vtep.name: {**l3, **extras[vtep.name], "access": None, "external": None} for vtep in vteps}
+    access, segments = {}, {}
+    for link in access_links:
+        leaf, host = nodes[link.a], nodes[link.b]
+        segment = irb.segment if not stretched and host.name == irb.host else base
+        rt, svi = f"{fabric.overlay_asn}:{segment.vni}", f"vlan{segment.vlan}"
+        access[leaf.name] = {
+            "host": host.name,
+            "vlan": segment.vlan,
+            "vni": segment.vni,
+            "rt": rt,
+            "svi": svi,
+            "subnet": str(segment.subnet),
+            "gateway": str(segment.gateway),
+            "gateway_mac": irb.anycast_mac if stretched else irb.rmacs[leaf.name],
+            "gw_if": f"gw{segment.vlan}" if stretched else svi,
+        }
+        segments[leaf.name] = {"vlan": segment.vlan, "vni": segment.vni, "rt": rt, "rd": f"{leaf.router_id}:{segment.vni}"}
+        contexts[leaf.name]["access"] = {**access[leaf.name], "address": f"{segment.gateway}/{segment.subnet.prefixlen}"}
+        contexts[host.name] = {"address": f"{host.ip}/{segment.subnet.prefixlen}", "gateway": str(segment.gateway)}
+
+    manifest = {"case": case, **l3, "access": access, "external": None}
+    if case == "external":
+        (base_host,) = [link.b for link in access_links if link.b != irb.host]
+        returned = f"{nodes[base_host].ip}/32"
+        manifest["external"] = {
+            "border": irb.border.name,
+            "ce": irb.ce.name,
+            "approved": str(irb.approved),
+            "rejected": str(irb.rejected),
+            "approved_ip": str(next(irb.approved.hosts())),
+            "rejected_ip": str(next(irb.rejected.hosts())),
+            "return_prefix": returned,
+            "border_mac": irb.border_mac,
+            "ce_mac": irb.ce_mac,
+        }
+        contexts[irb.border.name]["external"] = {
+            **_handoff(fabric, irb.border.name, irb.ce, irb.border_mac),
+            "approved": str(irb.approved),
+            "return": returned,
+        }
+        contexts[irb.ce.name] = {
+            **_handoff(fabric, irb.ce.name, irb.border, irb.ce_mac),
+            "prefixes": [str(irb.approved), str(irb.rejected)],
+            "targets": [f"{next(prefix.hosts())}/{prefix.prefixlen}" for prefix in (irb.approved, irb.rejected)],
+            "return": returned,
+        }
+    return fabric, Plan(segments, contexts, extras, manifest)

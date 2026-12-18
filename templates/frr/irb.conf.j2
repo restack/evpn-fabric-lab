@@ -1,0 +1,37 @@
+{% extends "frr/frr.conf.j2" %}
+{% block vrf %}
+vrf {{ tenant.vrf }}
+ vni {{ tenant.l3vni }}
+exit-vrf
+{% if tenant.external %}
+ip prefix-list APPROVED seq 10 permit {{ tenant.external.approved }}
+ip prefix-list RETURN seq 10 permit {{ tenant.external.return }}
+route-map APPROVED-ONLY permit 10
+ match ip address prefix-list APPROVED
+exit
+{% endif %}
+{% endblock %}
+{% block tenant %}
+router bgp {{ node.asn }} vrf {{ tenant.vrf }}
+ bgp router-id {{ node.router_id }}
+ no bgp default ipv4-unicast
+{% if tenant.external %}
+ timers bgp 3 9
+ neighbor {{ tenant.external.peer }} remote-as {{ tenant.external.peer_asn }}
+ address-family ipv4 unicast
+  neighbor {{ tenant.external.peer }} activate
+  neighbor {{ tenant.external.peer }} soft-reconfiguration inbound
+  neighbor {{ tenant.external.peer }} prefix-list APPROVED in
+  neighbor {{ tenant.external.peer }} prefix-list RETURN out
+ exit-address-family
+{% endif %}
+ address-family l2vpn evpn
+  rd {{ tenant.l3rd }}
+  route-target import {{ tenant.l3rt }}
+  route-target export {{ tenant.l3rt }}
+{% if tenant.external %}
+  advertise ipv4 unicast route-map APPROVED-ONLY
+{% endif %}
+ exit-address-family
+exit
+{% endblock %}

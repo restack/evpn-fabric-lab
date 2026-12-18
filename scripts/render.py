@@ -9,12 +9,15 @@ from collections import Counter
 from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import jinja2
 import yaml
 
 from scripts.runtime import LABS, ROOT, VERSIONS, read_versions, topology_name
+
+if TYPE_CHECKING:
+    from scripts.render_irb import Plan
 
 INVENTORY = ROOT / "inventory" / "fabric.yaml"
 RD_ASSIGNED_MAX = 65535
@@ -38,6 +41,7 @@ TEMPLATES = jinja2.Environment(
 SHAPE = {"spine1": "spine", "spine2": "spine", "leaf1": "leaf", "leaf2": "leaf", "hosta": "host", "hostb": "host"}
 ACCESS = [("leaf1", "hosta"), ("leaf2", "hostb")]
 BRIDGE, VXLAN = "br0", "vx0"
+UNDERLAY = ("spine", "leaf")
 
 
 @dataclass(frozen=True)
@@ -307,10 +311,12 @@ def _svi(fabric: Fabric) -> dict:
     }
 
 
-def _build(lab: str, run_id: str, name: str, fabric: Fabric, images: dict[str, str]) -> tuple[dict, dict[str, str]]:
+def _build(
+    lab: str, run_id: str, name: str, fabric: Fabric, images: dict[str, str], plan: Plan | None = None
+) -> tuple[dict, dict[str, str]]:
     spec = LABS[lab]
     svi = _svi(fabric) if spec.svi else None
-    routers = [node for node in fabric.nodes.values() if isinstance(node, Router)]
+    routers = [node for node in fabric.nodes.values() if node.role in UNDERLAY]
     loopbacks = [ip for router in routers for ip in router.loopbacks]
     evpn = None
     if spec.overlay == "ibgp":
@@ -327,23 +333,33 @@ def _build(lab: str, run_id: str, name: str, fabric: Fabric, images: dict[str, s
     if spec.overlay == "static":
         static = {"bridge": f"br{fabric.vlan}", "vxlan": f"vxlan{fabric.vni}", "port": VXLAN_PORT, "df": "set"}
     addressed = spec.overlay != "none"
-    rds = {router.name: f"{router.router_id}:{fabric.vni}" for router in routers if evpn and router.role == "leaf"}
+    segments = plan.segments if plan else {
+        router.name: {"vlan": fabric.vlan, "vni": fabric.vni, "rt": evpn["rt"], "rd": f"{router.router_id}:{fabric.vni}"}
+        for router in routers
+        if evpn and router.role == "leaf"
+    }
+    rds = {router: segment["rd"] for router, segment in segments.items()}
+    contexts = plan.contexts if plan else {}
     files: dict[str, str] = {}
     topology_nodes = {}
     for node in fabric.nodes.values():
         ports = fabric.ports(node.name)
-        if isinstance(node, Router):
-            fabric_ports = [port for port in ports if port.ip is not None]
-            context = {"node": node, "evpn": evpn, "rd": rds.get(node.name)}
+        tenant = contexts.get(node.name)
+        if node.role == "ce":
+            files[f"{node.name}/frr.conf"] = _render("frr/ce.conf.j2", node=node, tenant=tenant)
+            files[f"{node.name}/bootstrap.sh"] = _render("linux/ce.sh.j2", node=node, tenant=tenant)
+        elif node.role in UNDERLAY:
+            fabric_ports = [port for port in ports if port.ip is not None and fabric.nodes[port.peer].role in UNDERLAY]
+            context = {"node": node, "evpn": evpn, "segment": segments.get(node.name), "tenant": tenant}
             files[f"{node.name}/frr.conf"] = _render(
-                "frr/frr.conf.j2",
+                "frr/irb.conf.j2" if tenant else "frr/frr.conf.j2",
                 **context,
                 underlay=[{"ip": port.peer_ip, "asn": fabric.nodes[port.peer].asn} for port in fabric_ports],
                 overlay=[router.router_id for router in routers if evpn and router.role != node.role],
                 fabric_loopbacks=loopbacks,
             )
             files[f"{node.name}/bootstrap.sh"] = _render(
-                "linux/router.sh.j2",
+                "linux/irb-router.sh.j2" if tenant else "linux/router.sh.j2",
                 **context,
                 fabric_ports=fabric_ports,
                 access_ports=[port.name for port in ports if port.ip is None],
@@ -357,7 +373,7 @@ def _build(lab: str, run_id: str, name: str, fabric: Fabric, images: dict[str, s
                 "linux/host.sh.j2",
                 port=ports[0].name,
                 mac=node.mac,
-                address=f"{node.ip}/{fabric.subnet.prefixlen}" if addressed else None,
+                **(tenant or {"address": f"{node.ip}/{fabric.subnet.prefixlen}" if addressed else None, "gateway": None}),
             )
         topology_nodes[node.name] = {
             "image": images["host" if isinstance(node, Host) else "router"],
@@ -383,7 +399,10 @@ def _build(lab: str, run_id: str, name: str, fabric: Fabric, images: dict[str, s
         "name": name,
         "overlay": spec.overlay,
         "vni": fabric.vni,
-        "nodes": {node.name: _manifest_node(node, addressed, rds) for node in fabric.nodes.values()},
+        "nodes": {
+            node.name: _manifest_node(node, addressed, rds) | (plan.nodes.get(node.name, {}) if plan else {})
+            for node in fabric.nodes.values()
+        },
         "links": [
             {
                 "a": link.a,
@@ -403,6 +422,8 @@ def _build(lab: str, run_id: str, name: str, fabric: Fabric, images: dict[str, s
         manifest["static"] = static
     if svi:
         manifest["svi"] = svi
+    if plan:
+        manifest["irb"] = plan.manifest
     files["topology.clab.yml"] = yaml.safe_dump(topology, sort_keys=False)
     files["manifest.json"] = json.dumps(manifest, indent=2) + "\n"
     return manifest, files
@@ -410,8 +431,14 @@ def _build(lab: str, run_id: str, name: str, fabric: Fabric, images: dict[str, s
 
 def render(lab: str, run_id: str, out: Path) -> dict:
     name = topology_name(lab, run_id)
-    fabric = parse_inventory(yaml.safe_load(INVENTORY.read_text()))
-    manifest, files = _build(lab, run_id, name, fabric, load_images())
+    data = yaml.safe_load(INVENTORY.read_text())
+    fabric = parse_inventory(data)
+    plan = None
+    if LABS[lab].case:
+        from scripts import render_irb
+
+        fabric, plan = render_irb.plan(LABS[lab].case, data, fabric)
+    manifest, files = _build(lab, run_id, name, fabric, load_images(), plan)
     for relative, text in files.items():
         path = Path(out) / relative
         path.parent.mkdir(parents=True, exist_ok=True)

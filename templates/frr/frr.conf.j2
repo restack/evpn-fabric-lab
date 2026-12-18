@@ -1,6 +1,7 @@
 frr defaults traditional
 hostname {{ node.name }}
 log file /tmp/frr.log informational
+{% block config %}
 !
 {% for prefix in fabric_loopbacks %}
 ip prefix-list FABRIC-LOOPBACKS seq {{ loop.index * 10 }} permit {{ prefix }}/32
@@ -17,6 +18,7 @@ route-map EVPN-OUT permit 10
 exit
 !
 {% endif %}
+{% block vrf %}{% endblock %}
 router bgp {{ node.asn }}
  bgp router-id {{ node.router_id }}
  no bgp default ipv4-unicast
@@ -56,13 +58,17 @@ router bgp {{ node.asn }}
 {% endfor %}
 {% if node.role == "leaf" %}
   advertise-all-vni
-  vni {{ evpn.vni }}
-   rd {{ rd }}
-   route-target import {{ evpn.rt }}
-   route-target export {{ evpn.rt }}
+{% if segment %}
+  vni {{ segment.vni }}
+   rd {{ segment.rd }}
+   route-target import {{ segment.rt }}
+   route-target export {{ segment.rt }}
   exit-vni
+{% endif %}
 {% endif %}
  exit-address-family
 {% endif %}
 exit
 !
+{% block tenant %}{% endblock %}
+{% endblock %}

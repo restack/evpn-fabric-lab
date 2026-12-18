@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eux
+{% block system %}
 sysctl -w net.ipv4.ip_forward=1
 ip link set lo up
 {% for prefix in node.loopbacks %}
@@ -10,20 +11,27 @@ ip address add {{ port.ip }}/{{ port.prefixlen }} dev {{ port.name }}
 ip link set {{ port.name }} up
 {% endfor %}
 {% if evpn and node.vtep %}
+{% block bridge %}
 ip link add {{ evpn.bridge }} type bridge vlan_filtering 1 vlan_default_pvid 0
+{% endblock %}
 ip link add {{ evpn.vxlan }} type vxlan local {{ node.vtep }} dstport 4789 nolearning external vnifilter
 ip link set {{ evpn.vxlan }} mtu {{ mtu }} master {{ evpn.bridge }}
 bridge link set dev {{ evpn.vxlan }} learning off vlan_tunnel on
-bridge vlan add dev {{ evpn.vxlan }} vid {{ evpn.vlan }}
-bridge vlan add dev {{ evpn.vxlan }} vid {{ evpn.vlan }} tunnel_info id {{ evpn.vni }}
-bridge vni add dev {{ evpn.vxlan }} vni {{ evpn.vni }}
+{% if segment %}
+bridge vlan add dev {{ evpn.vxlan }} vid {{ segment.vlan }}
+bridge vlan add dev {{ evpn.vxlan }} vid {{ segment.vlan }} tunnel_info id {{ segment.vni }}
+bridge vni add dev {{ evpn.vxlan }} vni {{ segment.vni }}
+{% endif %}
 {% for port in access_ports %}
 ip link set {{ port }} master {{ evpn.bridge }}
-bridge vlan add dev {{ port }} vid {{ evpn.vlan }} pvid untagged
+bridge vlan add dev {{ port }} vid {{ segment.vlan }} pvid untagged
 ip link set {{ port }} up
 {% endfor %}
+{% block bridge_up %}
 ip link set {{ evpn.bridge }} up
+{% endblock %}
 ip link set {{ evpn.vxlan }} up
+{% block tenant %}{% endblock %}
 {% endif %}
 {% if static and node.vtep %}
 ip link add {{ static.bridge }} type bridge
@@ -40,6 +48,7 @@ ip link set {{ static.bridge }} mtu {{ mtu }} up
 bridge fdb append 00:00:00:00:00:00 dev {{ static.vxlan }} dst {{ vtep }}
 {% endfor %}
 {% endif %}
+{% endblock %}
 cp /efl/frr.conf /etc/frr/frr.conf
 chown frr:frr /etc/frr/frr.conf
 vtysh -C -f /etc/frr/frr.conf

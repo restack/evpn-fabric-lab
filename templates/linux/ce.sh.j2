@@ -1,0 +1,13 @@
+{% extends "linux/router.sh.j2" %}
+{% block system %}
+ip link set lo up
+{% for prefix in node.loopbacks %}
+ip addr add {{ prefix }}/32 dev lo
+{% endfor %}
+{% for address in tenant.targets %}
+ip addr add {{ address }} dev lo
+{% endfor %}
+ip link set {{ tenant.port }} address {{ tenant.mac }}
+ip addr add {{ tenant.address }} dev {{ tenant.port }}
+ip link set {{ tenant.port }} up
+{% endblock %}

@@ -1,0 +1,19 @@
+{% extends "frr/frr.conf.j2" %}
+{% block config %}
+{% for prefix in tenant.prefixes %}
+ip prefix-list SEND seq {{ loop.index * 10 }} permit {{ prefix }}
+{% endfor %}
+ip prefix-list RETURN seq 10 permit {{ tenant.return }}
+router bgp {{ node.asn }}
+ bgp router-id {{ node.router_id }}
+ timers bgp 3 9
+ neighbor {{ tenant.peer }} remote-as {{ tenant.peer_asn }}
+ address-family ipv4 unicast
+{% for prefix in tenant.prefixes %}
+  network {{ prefix }}
+{% endfor %}
+  neighbor {{ tenant.peer }} prefix-list SEND out
+  neighbor {{ tenant.peer }} prefix-list RETURN in
+ exit-address-family
+exit
+{% endblock %}

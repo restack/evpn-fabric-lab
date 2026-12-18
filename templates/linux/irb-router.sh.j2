@@ -1,0 +1,44 @@
+{% extends "linux/router.sh.j2" %}
+{% block bridge %}
+ip link add {{ evpn.bridge }} address {{ tenant.rmac }} type bridge vlan_filtering 1 vlan_default_pvid 0
+{% endblock %}
+{% block bridge_up %}
+ip link set {{ evpn.bridge }} mtu {{ mtu }} up
+{% endblock %}
+{% block tenant %}
+sysctl -w net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
+ip link add {{ tenant.vrf }} type vrf table {{ tenant.table }}
+ip link set {{ tenant.vrf }} up
+ip route add table {{ tenant.table }} unreachable default metric 4278198272
+bridge vlan add dev {{ evpn.vxlan }} vid {{ tenant.l3vlan }}
+bridge vlan add dev {{ evpn.vxlan }} vid {{ tenant.l3vlan }} tunnel_info id {{ tenant.l3vni }}
+bridge vni add dev {{ evpn.vxlan }} vni {{ tenant.l3vni }}
+bridge vlan add dev {{ evpn.bridge }} vid {{ tenant.l3vlan }} self
+ip link add link {{ evpn.bridge }} name {{ tenant.l3svi }} address {{ tenant.rmac }} type vlan id {{ tenant.l3vlan }}
+ip link set {{ tenant.l3svi }} master {{ tenant.vrf }} addrgenmode none
+ip link set {{ tenant.l3svi }} up
+{% if tenant.access %}
+bridge vlan add dev {{ evpn.bridge }} vid {{ tenant.access.vlan }} self
+ip link add link {{ evpn.bridge }} name {{ tenant.access.svi }} address {{ tenant.rmac }} type vlan id {{ tenant.access.vlan }}
+ip link set {{ tenant.access.svi }} master {{ tenant.vrf }} addrgenmode none
+ip link set {{ tenant.access.svi }} up
+{% if tenant.access.gw_if == tenant.access.svi %}
+ip addr add {{ tenant.access.address }} dev {{ tenant.access.gw_if }}
+{% else %}
+ip link add link {{ tenant.access.svi }} name {{ tenant.access.gw_if }} address {{ tenant.access.gateway_mac }} type macvlan mode private
+ip link set {{ tenant.access.gw_if }} master {{ tenant.vrf }} addrgenmode none
+ip addr add {{ tenant.access.address }} dev {{ tenant.access.gw_if }}
+bridge fdb add {{ tenant.access.gateway_mac }} dev {{ evpn.bridge }} self local vlan {{ tenant.access.vlan }}
+ip link set {{ tenant.access.gw_if }} up
+sysctl -w net.ipv4.conf.{{ tenant.access.svi }}.arp_ignore=1
+bridge link set dev {{ evpn.vxlan }} neigh_suppress on
+{% endif %}
+{% endif %}
+{% if tenant.external %}
+ip link set {{ tenant.external.port }} address {{ tenant.external.mac }}
+ip link set {{ tenant.external.port }} master {{ tenant.vrf }}
+ip addr add {{ tenant.external.address }} dev {{ tenant.external.port }}
+ip link set {{ tenant.external.port }} up
+{% endif %}
+for x in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 > "$x"; done
+{% endblock %}

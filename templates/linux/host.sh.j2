@@ -7,3 +7,6 @@ ip link set {{ port }} address {{ mac }}
 ip address add {{ address }} dev {{ port }}
 {% endif %}
 ip link set {{ port }} up
+{% if gateway %}
+ip route add default via {{ gateway }} dev {{ port }}
+{% endif %}
