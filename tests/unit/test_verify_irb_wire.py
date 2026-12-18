@@ -20,6 +20,7 @@ ROUTED_B = {**B, "ip": "192.168.20.12"}
 GATEWAY, APPROVED, REJECTED = "192.168.10.1", "203.0.113.1", "198.51.100.1"
 UPLINK_MAC = {"mac": "aa:c1:ab:00:00:01"}
 HOSTS, EXTERNAL = "irb.wire.hosts", "irb.wire.external"
+FLUSH = ("ip", "neigh", "flush", "to", GATEWAY, "dev", "eth1")
 INNER = 50
 
 
@@ -94,6 +95,10 @@ def touches(*ips):
     return lambda packet: bool({packet.get("inner_src"), packet.get("inner_dst")} & set(ips))
 
 
+def between_hosts(packet):
+    return packet["kind"].startswith("icmp-echo") and {packet["inner_src"], packet["inner_dst"]} == {A["ip"], B["ip"]}
+
+
 def pin(src, dst):
     return echo({**UPLINK_MAC, "ip": src}, {**UPLINK_MAC, "ip": dst}, size=56, flags=0)
 
@@ -117,6 +122,14 @@ B_EXTERNAL = replay("b4", touches(ROUTED_B["ip"]),
                     ["leaf1 eth3", "leaf1 eth1", "leaf1 eth2", "border1 eth3", "ce1 eth1"])
 for iface in ("eth1", "eth2"):
     B_EXTERNAL[f"leaf1 {iface}"].append(pin(LEAF1, BORDER))
+
+
+def gateway_window(scenario):
+    found = replay(scenario, between_hosts)
+    for leaf, src, dst in (("leaf1", LEAF1, LEAF2), ("leaf2", LEAF2, LEAF1)):
+        for iface in ("eth1", "eth2"):
+            found[f"{leaf} {iface}"].append(pin(src, dst))
+    return found
 
 
 @pytest.fixture
@@ -158,8 +171,9 @@ def feed(lab, *windows):
             lab.traffic.setdefault(tap, []).append(frames)
 
 
-def run(tmp_path, manifest):
-    return verify_irb_wire.checks(Session(FakeRun(tmp_path, {}, manifest), 0))
+def run(tmp_path, manifest, api=verify_irb_wire.checks):
+    replies = {(host, FLUSH): "" for host in ("hosta", "hostb")}
+    return api(Session(FakeRun(tmp_path, replies, manifest), 0))
 
 
 def by_id(results):
@@ -215,6 +229,49 @@ def test_stretched_replay_bridges_in_the_l2_vni_even_when_host_arp_crosses_it(la
     assert {hops[hop]["request"]["inner_ttl"] for hop in hops} == {64}
     assert {hops[hop]["request"]["inner_dst_mac"] for hop in hops} == {B["mac"]}
     assert flooded["passed"] and flooded["observed"]["taps"]["leaf1 eth2"]["frames"] == 10
+
+
+def test_every_stretched_host_resolves_the_local_anycast_gateway(lab, tmp_path):
+    feed(lab, gateway_window("c5"))
+
+    (gateway,) = run(tmp_path, lab04("stretched"), verify_irb_wire.gateways)
+
+    assert gateway["passed"] and gateway["node"] == "leaf1,leaf2"
+    assert gateway["observed"]["gateway_macs"] == {"leaf1": ["02:00:00:00:00:0a"], "leaf2": ["02:00:00:00:00:0a"]}
+    assert gateway["observed"]["through_vxlan"] == [] and gateway["observed"]["unpinned"] == []
+    assert lab.pings[2] == ("leaf1", ["ping", "-n", "-c", "1", "-W", "1", "-I", "eth1", "-I", LEAF1, LEAF2])
+
+
+def test_each_gateway_ping_follows_a_flush_that_runs_after_every_tap_listens(lab, tmp_path, monkeypatch):
+    def flush(run, node, *argv, timeout=10):
+        lab.pings.append((node, [*argv, len(lab.started)]))
+        return ""
+
+    monkeypatch.setattr(FakeRun, "exec", flush)
+    feed(lab, gateway_window("c5"))
+
+    run(tmp_path, lab04("stretched"), verify_irb_wire.gateways)
+
+    assert [(node, argv[-1]) for node, argv in lab.pings[:4]] == [
+        ("hosta", 6), ("hosta", GATEWAY), ("hostb", 6), ("hostb", GATEWAY)]
+    assert lab.pings[0][1][:-1] == list(FLUSH)
+
+
+@pytest.mark.parametrize(("scenario", "failure"), [
+    ("c-no-suppress", {"through_vxlan": 8, "replies": {"hosta": 3, "hostb": 3}}),
+    ("c-no-ignore", {"through_vxlan": 0, "replies": {"hosta": 1, "hostb": 2}}),
+])
+def test_recorded_gateway_arp_faults_fail_even_though_every_gateway_ping_answered(lab, tmp_path, scenario, failure):
+    feed(lab, gateway_window(scenario))
+
+    (check,) = run(tmp_path, lab04("stretched"), verify_irb_wire.gateways)
+
+    observed = check["observed"]
+    assert not check["passed"]
+    assert len(observed["through_vxlan"]) == failure["through_vxlan"]
+    assert {host: len(seen["replies"]) for host, seen in observed["resolution"].items()} == failure["replies"]
+    if scenario == "c-no-ignore":
+        assert observed["gateway_macs"]["leaf2"] == ["02:00:00:00:00:0a", "02:00:00:00:04:02"]
 
 
 def mutate(traffic, tap, index, change):
@@ -303,6 +360,17 @@ def test_ping_counts_must_agree_with_the_wire(lab, tmp_path):
     assert check["observed"]["flows"]["192.168.10.11 to 192.168.20.12"]["mismatched"] == []
 
 
+def test_a_failed_gateway_flush_fails_the_gateway_check(lab, tmp_path):
+    feed(lab, gateway_window("c5"))
+    session = Session(FakeRun(tmp_path, {("hosta", FLUSH): ""}, lab04("stretched")), 0)
+
+    (check,) = verify_irb_wire.gateways(session)
+
+    assert not check["passed"]
+    assert check["observed"]["stimuli"]["hostb flush 192.168.10.1"]["ran"] is False
+    assert check["observed"]["resolution"] == check["expected"]["resolution"]
+
+
 def test_a_gap_in_any_capture_fails_and_a_deaf_tap_stops_before_any_probe(lab, tmp_path):
     feed(lab, ROUTED)
     lab.logs["leaf2 eth3"] = tcpdump_log("eth3", 8, dropped=1)
@@ -387,6 +455,13 @@ def test_names_sizes_and_ports_come_from_the_manifest(lab, tmp_path):
     assert hops["leaf1 eth1+eth2"]["request"]["outer_len"] == 1450
     mismatched = check["observed"]["flows"]["192.168.10.11 to 192.168.20.12"]["mismatched"]
     assert not check["passed"] and {m["observed"]["inner_len"] for m in mismatched} == {1500}
+
+
+@pytest.mark.parametrize("case", ["routed", "external"])
+def test_only_the_stretched_case_has_an_anycast_gateway_check(lab, tmp_path, case):
+    with pytest.raises(ValueError, match="stretched"):
+        run(tmp_path, lab04(case), verify_irb_wire.gateways)
+    assert lab.started == []
 
 
 def test_a_manifest_without_an_irb_case_is_rejected_before_any_capture(lab, tmp_path):

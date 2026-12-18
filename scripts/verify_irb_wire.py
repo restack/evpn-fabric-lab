@@ -24,6 +24,7 @@ SEQS = list(range(1, ECHOES + 1))
 TTL = 64
 CASES = ("routed", "external", "stretched")
 UPLINK_BPF = f"ip and (udp port {VXLAN_PORT} or icmp or ip[6:2] & 0x3fff != 0)"
+BROADCAST = "ff:ff:ff:ff:ff:ff"
 LEGS = {"request": "icmp-echo-request", "reply": "icmp-echo-reply"}
 BENIGN = ("arp-request", "arp-reply", "ethertype-0x86dd")
 ADDRESSES = ("inner_src", "inner_dst", "outer_src", "outer_dst")
@@ -76,6 +77,7 @@ class Flow(NamedTuple):
     hops: tuple[Hop, ...]
     answered: bool = True
     errors_from: str | None = None
+    flush: str | None = None
 
     @property
     def name(self) -> str:
@@ -109,6 +111,11 @@ def checks(session: Session) -> list[dict]:
     if manifest["irb"]["case"] == "external":
         windows.append(_external(manifest, a))
     return _run(session, windows)
+
+
+def gateways(session: Session) -> list[dict]:
+    manifest = session.manifest
+    return _run(session, [_gateways(manifest, _sides(manifest))])
 
 
 def _run(session: Session, windows: list[Window]) -> list[dict]:
@@ -187,6 +194,43 @@ def _external(manifest: dict, a: Side) -> Window:
     pins = tuple(Pin(tap, a.edge.vtep, vtep) for tap in a.uplinks)
     expected = {"vnis": [irb["l3vni"]], "leaks": []}
     return Window("irb.wire.external", a.edge.leaf, (approved, blocked), pins, expected, extra)
+
+
+def _gateways(manifest: dict, sides: tuple[Side, Side]) -> Window:
+    if manifest["irb"]["case"] != "stretched":
+        raise ValueError(f"the anycast gateway check needs the stretched case, not {manifest['irb']['case']}")
+    if len({(side.gateway, side.gateway_mac) for side in sides}) != 1:
+        raise ValueError("the stretched case needs one gateway address and MAC on every access leaf")
+    gateway, mac = sides[0].gateway, sides[0].gateway_mac
+    flows = tuple(Flow(side.edge.host, side.edge.ip, gateway, side.edge.mtu,
+                       (Hop((side.access,), (side.edge.mac, mac), (TTL, TTL)),), flush=side.edge.host_if)
+                  for side in sides)
+    pins = tuple(Pin(tap, side.edge.vtep, other.edge.vtep)
+                 for side, other in zip(sides, sides[::-1], strict=True) for tap in side.uplinks)
+
+    def extra(seen: dict[Tap, list]) -> dict:
+        resolution, macs, through = {}, {}, []
+        for side in sides:
+            packets = [packet for packet in seen.get(side.access, []) if packet]
+            asked = (side.edge.ip, gateway)
+            resolution[side.edge.host] = {
+                "requests": [[p["inner_src_mac"], p["inner_dst_mac"]] for p in packets
+                             if p["kind"] == "arp-request" and (p["inner_src"], p["inner_dst"]) == asked],
+                "replies": [[p["inner_src_mac"], p["inner_dst_mac"]] for p in packets
+                            if p["kind"] == "arp-reply" and p["inner_src"] == gateway],
+            }
+            macs[side.edge.leaf] = sorted({p["inner_src_mac"] for p in packets if p["inner_src"] == gateway})
+            through += [_summary(tap, p) for tap in side.uplinks for p in seen.get(tap, [])
+                        if p and {gateway, mac} & {p.get(key) for key in (*ADDRESSES, "inner_src_mac", "inner_dst_mac")}]
+        return {"resolution": resolution, "gateway_macs": macs, "through_vxlan": through}
+
+    expected = {
+        "resolution": {side.edge.host: {"requests": [[side.edge.mac, BROADCAST]], "replies": [[mac, side.edge.mac]]}
+                       for side in sides},
+        "gateway_macs": {side.edge.leaf: [mac] for side in sides},
+        "through_vxlan": [],
+    }
+    return Window("irb.wire.gateways", ",".join(side.edge.leaf for side in sides), flows, pins, expected, extra)
 
 
 def _fields(flow: Flow, hop: Hop, leg: str) -> dict:
@@ -293,6 +337,8 @@ def _capture(session: Session, taps: tuple[Tap, ...],
 def _stimulate(session: Session, window: Window) -> dict[str, dict]:
     ran = {}
     for flow in window.flows:
+        if flow.flush:
+            ran[f"{flow.host} flush {flow.dst}"] = _flush(session, flow.host, flow.dst, flow.flush)
         size = str(flow.length - ICMP_IPV4_HEADERS)
         argv = ["ping", "-n", "-c", str(ECHOES), "-i", "0.2", "-W", "1", "-M", "do", "-s", size,
                 "-I", flow.src, flow.dst]
@@ -301,6 +347,14 @@ def _stimulate(session: Session, window: Window) -> dict[str, dict]:
         argv = ["ping", "-n", "-c", "1", "-W", "1", "-I", pin.tap.iface, "-I", pin.src, pin.dst]
         ran[f"{pin.tap.name} pin"] = _ping(session, pin.tap.node, f"pin-{pin.tap.iface}", argv, 1)
     return ran
+
+
+def _flush(session: Session, host: str, dst: str, dev: str) -> dict:
+    try:
+        session.exec(host, "ip", "neigh", "flush", "to", dst, "dev", dev)
+    except RuntimeError as exc:
+        return {"ran": False, "error": str(exc)}
+    return {"ran": True}
 
 
 def _ping(session: Session, node: str, name: str, argv: list[str], count: int) -> dict:
