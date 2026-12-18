@@ -130,6 +130,10 @@ In eight follow-up trials with longer independent captures (run `e3041540`), we 
 
 All three captures must be ready before the ping starts. The ping must finish within the window, and the saved frame counts must match both tcpdump counters with zero drops. The IMET fault uses its own eight-second observation.
 
+The shorter window can still produce an incomplete capture. After a separate cleanup experiment in run `e3042641`, tcpdump on `eth2` reported one frame received and none saved. The other ports showed the ARP exchange and all five ping pairs. Verification failed because the missing frame could not be identified. Three full checks on a fresh deployment (`e3043100`) passed.
+
+If this happens, inspect the per-port `.log` and `.pcap` files under `verify/<timestamp>/leaf1/arp.*`. Run `make collect` before teardown. A repeat of `make verify` preserves the old files and starts a new ARP exchange. To observe the state before any host traffic, use a fresh deployment.
+
 ### Duplicate MAC observation
 
 In a separate disposable deployment at `618f2fd`, run `e3030939`, both hosts used MAC `02:00:00:00:ee:03` with their distinct IP addresses. Each sent 12 broadcast ARP requests for an unused address. The streams started half a second apart and overlapped. Both leaves reported `isDuplicate: true` and `detectionCount: 5` in `show evpn mac vni 10010 json`. The original host MACs were restored before teardown.
