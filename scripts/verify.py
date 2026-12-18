@@ -25,6 +25,7 @@ class Session:
         self.dir.mkdir(parents=True)
         self._check_id = "adhoc"
         self._evidence: list[str] = []
+        self._cleanup_errors: list[str] | None = None
 
     def save(self, node: str, name: str, data: str | bytes) -> str:
         path = self.dir / node / self._check_id / name
@@ -38,15 +39,34 @@ class Session:
             self._evidence.append(rel)
         return rel
 
+    def cleanup(self, check_id: str, node: str, expected: Any, probe: Probe) -> dict:
+        self._cleanup_errors = []
+        try:
+            result = self.check(check_id, node, expected, probe, retry=False)
+            if self._cleanup_errors:
+                result["passed"] = False
+                result["error"] = "\n".join(filter(None, [result.get("error"), *self._cleanup_errors]))
+            return result
+        finally:
+            self._cleanup_errors = None
+
+    def _save_command(self, node: str, name: str, data: str) -> None:
+        try:
+            self.save(node, name, data)
+        except OSError as exc:
+            if self._cleanup_errors is None:
+                raise
+            self._cleanup_errors.append(f"Could not save {node}/{name}: {exc}")
+
     def exec(self, node: str, *argv: str, timeout: float = 10) -> str:
         words = argv[2:] if argv[:2] == ("vtysh", "-c") else argv
         name = re.sub(r"[^A-Za-z0-9.]+", "-", " ".join(words)).strip("-")[:120]
         try:
             out = self.run.exec(node, *argv, timeout=timeout)
         except RuntimeError as exc:
-            self.save(node, name + ".err", f"{exc}\n")
+            self._save_command(node, name + ".err", f"{exc}\n")
             raise
-        self.save(node, name + (".json" if "json" in words[-1].split() or "-j" in words else ".txt"), out)
+        self._save_command(node, name + (".json" if "json" in words[-1].split() or "-j" in words else ".txt"), out)
         return out
 
     def vtysh(self, node: str, command: str) -> Any:

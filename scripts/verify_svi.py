@@ -302,7 +302,7 @@ class Stage:
                     event["error"] = f"{type(exc).__name__}: {exc}"
             return all(event["ok"] for event in events), {"events": events}
 
-        self.once("svi.restore", touched, {"undone": expected}, probe)
+        self.results.append(self.session.cleanup("svi.restore", touched, {"undone": expected}, probe))
 
     def after(self) -> None:
         for leaf in self.leaves:

@@ -4,6 +4,7 @@ import signal
 import sys
 import time
 import types
+from pathlib import Path
 
 import pytest
 
@@ -703,6 +704,72 @@ def test_a_failed_undo_does_not_stop_the_rest_of_the_rollback(tmp_path, arp):
     assert [e["ok"] for e in events] == [True, True, False, True, True, True]
     assert "Device or resource busy" in events[2]["error"]
     assert fabric.leaf["leaf1"].links == {} and fabric.leaf["leaf2"].self_vlans == set()
+
+
+def no_space_under(monkeypatch, check_id):
+    write_text = Path.write_text
+
+    def write(path, *args, **kwargs):
+        if check_id in path.parts:
+            raise OSError(28, "No space left on device", str(path))
+        return write_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", write)
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_rollback_still_undoes_what_it_owns_when_its_evidence_cannot_be_written(tmp_path, arp, monkeypatch, foreign):
+    fabric = Fabric(tmp_path)
+    clean = state(fabric)
+    if foreign:
+        arp[1]["with_svi"] = foreign_svi
+    no_space_under(monkeypatch, "svi.restore")
+    checks = run(fabric)
+    restore = {(c["id"], c["node"]): c for c in checks}["svi.restore", "leaf1,leaf2"]
+    events = restore["observed"]["events"]
+
+    assert not restore["passed"] and len(events) == 6
+    assert all(not leaf.suppress and leaf.self_vlans == set() for leaf in fabric.leaf.values())
+    if foreign:
+        assert fabric.leaf["leaf2"].links["vlan10"]["alias"] == "owned-elsewhere"
+        assert fabric.leaf["leaf1"].links == {}
+        assert ("leaf2", ("ip", "link", "del", "dev", "vlan10")) not in fabric.calls
+        assert len([e for e in events if e.get("skipped")]) == 1
+    else:
+        assert state(fabric) == clean
+        assert all(e["ok"] for e in events)
+        assert failed(checks) == [("svi.restore", "leaf1,leaf2")]
+    assert "No space left on device" in restore["error"]
+
+
+def test_a_failed_ownership_read_blocks_its_undo_when_its_error_cannot_be_written(tmp_path, arp, monkeypatch):
+    fabric = Fabric(tmp_path)
+    link_show = ("ip", "-j", "-d", "link", "show")
+    arp[1]["suppressed"] = lambda f: f.fail.update({("leaf2", link_show): "Error response from daemon: container is restarting"})
+    no_space_under(monkeypatch, "svi.restore")
+    checks = run(fabric)
+    restore = {(c["id"], c["node"]): c for c in checks}["svi.restore", "leaf1,leaf2"]
+    events = restore["observed"]["events"]
+
+    assert not restore["passed"]
+    assert [(e["node"], e["ok"]) for e in events] == [
+        ("leaf2", False), ("leaf1", True), ("leaf2", False), ("leaf2", True), ("leaf1", True), ("leaf1", True)]
+    assert all(e["error"].startswith("RuntimeError: ") and "container is restarting" in e["error"] for e in events if not e["ok"])
+    assert ("leaf2", ("ip", "link", "del", "dev", "vlan10")) not in fabric.calls
+    assert fabric.leaf["leaf2"].suppress and "vlan10" in fabric.leaf["leaf2"].links
+    assert fabric.leaf["leaf1"].links == {} and not fabric.leaf["leaf1"].suppress
+    assert all(leaf.self_vlans == set() for leaf in fabric.leaf.values())
+    assert "No space left on device" in restore["error"]
+
+
+def test_evidence_that_cannot_be_written_outside_rollback_still_fails_its_check(tmp_path, arp, monkeypatch):
+    fabric = Fabric(tmp_path)
+    no_space_under(monkeypatch, "svi.state-before")
+    checks = run(fabric)
+
+    assert failed(checks) == [("svi.state-before", "leaf1"), ("svi.state-before", "leaf2")]
+    assert all(c["error"].startswith("OSError: ") and "No space left on device" in c["error"] for c in checks if not c["passed"])
+    assert writes(fabric) == [] and arp[0] == []
 
 
 def test_a_macip_route_that_outlives_the_svis_fails_within_the_bound(tmp_path, arp):
