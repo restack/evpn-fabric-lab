@@ -10,8 +10,9 @@ import pytest
 from scripts.fault import PHASES
 from scripts.fault_probe import assess, parse_ping
 from scripts.lab import check_identity, digest, input_files, now, open_run, require_running, write_json
+from scripts.runtime import LABS
 from scripts.verify_capture import frames
-from tests.integration import lab03
+from tests.integration import lab03, lab04
 
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.skipif(
@@ -29,6 +30,7 @@ CYCLES = [
     ("04-irb-external", "i4b", ("type5-withdraw",)),
     ("04-irb-stretched", "i4c", ()),
 ]
+NODES = {"04-irb-external": 8}
 VETHS = ("ip", "-j", "link", "show", "type", "veth")
 FDB = ("bridge", "-j", "fdb", "show")
 ZERO_MAC = "00:00:00:00:00:00"
@@ -271,9 +273,11 @@ def check_evidence(path, scenarios, verify_count):
     manifest = json.loads((path / "manifest.json").read_text())
     assert [event["command"] for event in events[:verify_count]] == ["verify"] * verify_count
     assert all(event["passed"] and event["checks"] for event in events)
-    evpn = manifest["lab"] == lab03.LAB
+    evpn, irb = manifest["lab"] == lab03.LAB, LABS[manifest["lab"]].case
     if evpn:
         lab03.check_cold(path, manifest, events[0])
+    if irb:
+        lab04.check_case(manifest)
     assert [(event["scenario"], event["phase"]) for event in events[verify_count:]] == [
         (scenario, phase) for scenario in scenarios for phase in ("pre", "inject", "post")
     ]
@@ -282,23 +286,30 @@ def check_evidence(path, scenarios, verify_count):
             assert check["passed"], check
             assert check["evidence"] and all((path / item).is_file() for item in check["evidence"].split())
         if event["phase"] == "inject":
-            assert {"fault.inject", "fault.restore"} <= {check["id"] for check in event["checks"]}, event["scenario"]
+            checks = {check["id"]: check for check in event["checks"]}
+            assert {"fault.inject", "fault.restore"} <= checks.keys(), event["scenario"]
             if manifest["overlay"] == "static":
                 check_static_fault(path, manifest, event)
             elif evpn:
-                replay_streams(path, {c["id"]: c for c in event["checks"]}, targets(manifest, lab03.streams(event["scenario"])))
+                replay_streams(path, checks, targets(manifest, lab03.streams(event["scenario"])))
                 lab03.check_fault(path, manifest, event)
+            elif irb:
+                streams = lab04.streams(manifest, event["scenario"])
+                replay_streams(path, checks, {flow: (dst, outcome) for flow, (_, _, dst, outcome) in streams.items()})
+                lab04.check_fault(path, manifest, event)
         elif manifest["overlay"] == "static":
             check_static_verify(path, manifest, event)
         elif evpn:
             lab03.check_verify(path, manifest, event, learn=event["command"] == "verify")
+        elif irb:
+            lab04.check_verify(path, manifest, event)
     if evpn:
         lab03.check_repeats(events)
     [snapshot] = (path / "collect").iterdir()
     metadata = json.loads((snapshot / "metadata.json").read_text())
     assert metadata["input_hash"] == metadata["input_hash_now"]
     assert not metadata["inputs_changed"] and not metadata["not_running"]
-    assert len(metadata["nodes"]) == 6
+    assert sorted(metadata["nodes"]) == sorted(manifest["nodes"]) and len(manifest["nodes"]) == NODES.get(manifest["lab"], 6)
     commands = json.loads((snapshot / "index.json").read_text())
     assert commands and all(c["returncode"] == 0 for c in commands)
     for command in commands:
@@ -310,7 +321,7 @@ def check_evidence(path, scenarios, verify_count):
 @pytest.mark.parametrize("lab,slug,scenarios", CYCLES)
 def test_deploy_faults_and_clean_redeploy(lab, slug, scenarios):
     cycles = []
-    for faults in (scenarios, ()):
+    for index, faults in enumerate((scenarios, ())):
         run_id = "it" + secrets.token_hex(5)
         name = f"efl-{slug}-{run_id}"
         path = ROOT / "artifacts" / lab / run_id
@@ -330,14 +341,14 @@ def test_deploy_faults_and_clean_redeploy(lab, slug, scenarios):
             make("up")
             assert digest(input_files(ROOT / "build" / lab)) == json.loads((path / "run.json").read_text())["input_hash"]
             nodes, networks, _ = resources(name)
-            assert len(nodes) == 6 and not networks
+            assert len(nodes) == NODES.get(lab, 6) and not networks
             make("up", reject=True)
             assert resources(name)[0] == nodes
-            origin_trial = lab == "00-compatibility" and not faults
-            repeat = lab == lab03.LAB and not faults
+            origin_trial = lab == "00-compatibility" and index == 1
+            repeat = index == 1 and (lab == lab03.LAB or LABS[lab].case is not None)
             if origin_trial:
                 check_origin_withdrawal(path, make)
-            elif lab == "02-static-vxlan" and not faults:
+            elif lab == "02-static-vxlan" and index == 1:
                 check_static_fdb(path, make)
             else:
                 if lab == lab03.LAB:
