@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from scripts.verify_overlay import _fdb, _path, reflected_paths
 from scripts.verify_underlay import node_links, nodes
+from scripts.verify_vrf import UNREACHABLE_DEFAULT
 
 if TYPE_CHECKING:
     from scripts.verify import Session
@@ -206,6 +207,9 @@ def _vrf_fib(session: Session, vtep: str, imports: dict[str, Import]) -> dict:
 
     def probe() -> tuple[bool, Any]:
         table = session.vtysh(vtep, f"show ip route vrf {irb['vrf']} json")
+        defaults = table.get("0.0.0.0/0", [])
+        if not _rejects_default(defaults, irb["table"]):
+            raise ValueError(f"Expected only the unreachable default in {irb['vrf']}, got {defaults}")
         observed = {
             prefix: [_fib_route(route) for route in routes if route.get("protocol") not in CONNECTED]
             for prefix, routes in table.items()
@@ -215,6 +219,18 @@ def _vrf_fib(session: Session, vtep: str, imports: dict[str, Import]) -> dict:
         return observed == expected, observed
 
     return session.check("irb.vrf-fib", vtep, expected, probe)
+
+
+def _rejects_default(routes: list, table: int) -> bool:
+    if len(routes) != 1:
+        return False
+    route = routes[0]
+    hops = route["nexthops"]
+    return (
+        route["protocol"] == "kernel" and route["table"] == table
+        and route["installed"] is True and route["selected"] is True
+        and len(hops) == 1 and hops[0].get("unreachable") is True and hops[0].get("fib") is True
+    )
 
 
 def _fib_route(route: dict) -> dict:
@@ -238,7 +254,11 @@ def _vrf_kernel(session: Session, vtep: str, imports: dict[str, Import]) -> dict
 
     def probe() -> tuple[bool, Any]:
         observed: dict[str, list[dict]] = {}
-        for route in session.iproute_json(vtep, "ip", "route", "show", "vrf", vrf):
+        routes = session.iproute_json(vtep, "ip", "route", "show", "vrf", vrf)
+        defaults = [route for route in routes if route["dst"] == "default"]
+        if defaults != [UNREACHABLE_DEFAULT]:
+            raise ValueError(f"Expected only the unreachable default in {vrf}, got {defaults}")
+        for route in routes:
             if route["dst"] != "default" and route.get("protocol") != "kernel":
                 found = {key: route.get(key) for key in ("gateway", "dev", "protocol")}
                 observed.setdefault(str(ip_network(route["dst"])), []).append({**found, "flags": sorted(route["flags"])})

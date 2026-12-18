@@ -188,7 +188,7 @@ def tenant(manifest, vtep, imports):
         neighbors = [{"dst": "10.1.0.1", "dev": dev, "lladdr": "02:00:00:00:04:05", "state": ["REACHABLE"]}]
     fib = {
         "0.0.0.0/0": [{"protocol": "kernel", "selected": True, "installed": True, "table": 1001,
-                       "nexthops": [{"flags": 3, "fib": True, "active": True, "weight": 1}]}],
+                       "nexthops": [{"flags": 3, "fib": True, "active": True, "weight": 1, "unreachable": True, "reject": True}]}],
         connected: [{"protocol": "connected", "selected": True, "installed": True, "table": 1001,
                      "nexthops": [{"flags": 3, "fib": True, "interfaceName": dev, "active": True}]}],
         local: [{"protocol": "local", "selected": True, "installed": True, "table": 1001,
@@ -499,6 +499,15 @@ TENANT_FAULTS = {
     "bgp-ce-through-fabric": ("irb.vrf-bgp", "border1",
                               lambda state: state["bgp"]["routes"]["203.0.113.0/24"][0].update(peerId="10.255.0.1")),
     "fib-missing": ("irb.vrf-fib", "leaf1", lambda state: state["fib"].pop("192.168.20.12/32")),
+    "fib-bgp-default": ("irb.vrf-fib", "leaf1", lambda state: state["fib"].update({"0.0.0.0/0": state["fib"]["203.0.113.0/24"]})),
+    "fib-missing-default": ("irb.vrf-fib", "leaf2", lambda state: state["fib"].pop("0.0.0.0/0")),
+    "fib-forwarding-default": ("irb.vrf-fib", "border1", lambda state: state["fib"]["0.0.0.0/0"][0].update(
+        nexthops=[{"ip": "10.1.0.1", "interfaceName": "eth3", "fib": True}])),
+    "kernel-second-default": ("irb.vrf-kernel", "leaf1", lambda state: state["kernel"].append(
+        {"dst": "default", "dev": "vlan4001", "protocol": "bgp", "gateway": "10.254.0.13", "flags": ["onlink"]})),
+    "kernel-missing-default": ("irb.vrf-kernel", "leaf1", lambda state: state["kernel"].pop(0)),
+    "kernel-forwarding-default": ("irb.vrf-kernel", "border1",
+                                  lambda state: state["kernel"][0].update(type="unicast", gateway="10.1.0.1", dev="eth3")),
     "fib-not-installed": ("irb.vrf-fib", "leaf1", lambda state: state["fib"]["192.168.20.12/32"][0].update(installed=False)),
     "fib-not-selected": ("irb.vrf-fib", "leaf1", lambda state: state["fib"]["203.0.113.0/24"][0].update(selected=False)),
     "fib-other-table": ("irb.vrf-fib", "leaf1", lambda state: state["fib"]["203.0.113.0/24"][0].update(table=254)),
@@ -568,14 +577,13 @@ IGNORED = {
                              "192.168.30.1/32": [{"protocol": "local", "installed": True, "nexthops": []}]}),
         state["kernel"].append({"dst": "192.168.30.0/24", "dev": "vlan30", "protocol": "kernel", "scope": "link", "flags": []}),
     ),
-    "default": lambda state: state["fib"]["0.0.0.0/0"][0].update(protocol="static"),
     "access-neighbor": lambda state: neighbor(state, "192.168.10.11").update(state=["STALE"]),
     "same-mac-elsewhere": same_mac_elsewhere,
 }
 
 
 @pytest.mark.parametrize("change", IGNORED)
-def test_tenant_checks_leave_connected_default_and_l2_state_to_other_checks(tmp_path, change):
+def test_tenant_checks_leave_connected_and_l2_state_to_other_checks(tmp_path, change):
     responses = healthy(EXTERNAL)
     IGNORED[change](tenant_state(responses, "leaf1"))
     assert failed(run_checks(tmp_path, EXTERNAL, responses)) == []

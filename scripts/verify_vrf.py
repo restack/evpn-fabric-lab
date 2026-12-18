@@ -13,7 +13,7 @@ from scripts.verify_underlay import nodes
 if TYPE_CHECKING:
     from scripts.verify import Session
 
-UNREACHABLE_METRIC = 4278198272
+UNREACHABLE_DEFAULT = {"type": "unreachable", "dst": "default", "metric": 4278198272, "flags": []}
 VRF_RULES = [
     {"priority": 0, "src": "all", "table": "local"},
     {"priority": 1000, "src": "all", "l3mdev": None},
@@ -218,7 +218,7 @@ def _isolation(session: Session, leaf: str, port: dict) -> dict:
     expected = {
         "sysctls": sysctls, "rules": VRF_RULES,
         "routes": [
-            {"type": "unreachable", "dst": "default", "metric": UNREACHABLE_METRIC, "flags": []},
+            UNREACHABLE_DEFAULT,
             {"dst": prefix, "dev": dev, "protocol": "kernel", "scope": "link", "prefsrc": src, "flags": []},
         ],
         "unreachable": target,
