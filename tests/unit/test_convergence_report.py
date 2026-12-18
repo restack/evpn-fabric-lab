@@ -139,6 +139,36 @@ def test_wrong_lab(tmp_path):
         report.main([save(tmp_path, [], "05-tenants")])
 
 
+def test_failed_and_aborted_deployments_stay_visible_beside_complete_trials(tmp_path, capsys):
+    events = [event for s in CORE_CONVERGENCE for i in range(3) for event in trial(f"{s}{i}", s)]
+    failure = {"command": "verify", "passed": False, "error": "timeout", "checks": []}
+    full = save(tmp_path / "full", [failure, *events])
+    baseline = save(tmp_path / "baseline", [dict(failure, error=None, checks=[{"id": "irb.vni", "passed": False}])])
+    empty = save(tmp_path / "empty", [{"command": "verify", "passed": True}])
+    args = [full, baseline, empty, baseline, "--require-complete"]
+    assert report.main([*args, "--json"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert not result["complete"]
+    assert len(result["attempts"]) == 27
+    assert all(row["passed"] for row in result["attempts"])
+    assert result["run_issues"] == {
+        "baseline": ["verify 1 failed (irb.vni)", "no fault attempts"],
+        "empty": ["no fault attempts"],
+        "full": ["verify 1 failed (timeout)"],
+    }
+    assert report.main(args) == 1
+    text = capsys.readouterr().out
+    assert "verify 1 failed (timeout)" in text and "irb.vni" in text and "no fault attempts" in text
+
+
+def test_deployment_without_results_has_no_invented_attempt(tmp_path, capsys):
+    (tmp_path / "run.json").write_text(json.dumps({"lab": report.LAB, "run_id": "aborted"}))
+    assert report.main([str(tmp_path), "--require-complete", "--json"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["attempts"] == []
+    assert result["run_issues"] == {"aborted": ["missing results.json"]}
+
+
 def test_missing_control_and_failed_poll_do_not_count(tmp_path, capsys):
     events = trial("b") + trial("a")
     checks = events[1]["checks"]

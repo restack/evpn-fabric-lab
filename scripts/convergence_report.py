@@ -207,21 +207,39 @@ def attempt(run_id, stamp, events):
 
 def read_runs(paths):
     grouped = defaultdict(dict)
-    for path in paths:
-        run = json.loads((path / "results.json").read_text())
+    issues = {}
+    for path in dict.fromkeys(paths):
+        results = path / "results.json"
+        source = results if results.exists() else path / "run.json"
+        run = json.loads(source.read_text())
         if run["lab"] != LAB:
             raise ValueError(f"{path} requires {LAB} results")
+        run_id = run["run_id"]
+        if source != results:
+            issues[run_id] = ["missing results.json"]
+            continue
+        errors = []
+        verifications = (e for e in run["events"] if e["command"] == "verify")
+        for index, event in enumerate(verifications, 1):
+            if event.get("passed") is False:
+                failed = [c["id"] for c in event.get("checks", []) if c.get("passed") is not True]
+                reason = event.get("error") or ", ".join(failed) or "no checks"
+                errors.append(f"verify {index} failed ({reason})")
+        if not any(e["command"] == "fault" for e in run["events"]):
+            errors.append("no fault attempts")
+        if errors:
+            issues[run_id] = errors
         for event in run["events"]:
             if event["command"] != "fault":
                 continue
-            key = run["run_id"], event["attempt"]
+            key = run_id, event["attempt"]
             phases = grouped[key]
             phase = event["phase"]
             if event["scenario"] not in CORE_CONVERGENCE + OPTIONAL_CONVERGENCE or phase not in PHASES:
                 raise ValueError(f"unknown scenario or phase for {key}")
             if phases.setdefault(phase, event) != event or any(e["scenario"] != event["scenario"] for e in phases.values()):
                 raise ValueError(f"conflicting results for {key} {phase}")
-    return [attempt(*key, grouped[key]) for key in sorted(grouped)]
+    return [attempt(*key, grouped[key]) for key in sorted(grouped)], issues
 
 
 def summarize(rows):
@@ -274,7 +292,7 @@ def describe(win):
     return ", ".join(details)
 
 
-def markdown(rows, summary):
+def markdown(rows, summary, issues):
     print("# Lab 07 convergence")
     print("\nPoll times are upper bounds from injection. The vtep-down peer poll runs on leaf2.")
     print("Other detection polls run on leaf1. State covers the nodes checked for each scenario.")
@@ -283,6 +301,12 @@ def markdown(rows, summary):
     print("A dash means no measurement. Dup counts duplicate replies.")
     print("For deliberate outages, recovery starts at repair even if every subsequent probe succeeds.")
     print("Without a gap, only the bound appears. Only complete passing attempts contribute to summaries.")
+    if issues:
+        print("\n## Run issues")
+        table("Run", "Issue")
+        for run_id, errors in sorted(issues.items()):
+            for error in errors:
+                line(run_id, error)
     print("\n## Attempts")
     table("ID", "Run", "Attempt", "Scenario", "Spine", "Pre / inject / post", "Result")
     for i, row in enumerate(rows, 1):
@@ -315,7 +339,7 @@ def main(argv=None):
     parser.add_argument("--require-complete", action="store_true", help="require three passes per core scenario and no exclusions")
     args = parser.parse_args(argv)
     try:
-        rows = read_runs(args.runs)
+        rows, issues = read_runs(args.runs)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.error(str(exc))
     summary = {}
@@ -323,11 +347,11 @@ def main(argv=None):
         trials = [r for r in rows if r["scenario"] == scenario]
         if trials or scenario in CORE_CONVERGENCE:
             summary[scenario] = summarize(trials)
-    complete = all(summary[s]["n"] >= 3 for s in CORE_CONVERGENCE) and all(r["passed"] for r in rows)
+    complete = not issues and all(summary[s]["n"] >= 3 for s in CORE_CONVERGENCE) and all(r["passed"] for r in rows)
     if args.json:
-        print(json.dumps(dict(attempts=rows, summary=summary, complete=complete), indent=2))
+        print(json.dumps(dict(attempts=rows, summary=summary, complete=complete, run_issues=issues), indent=2))
     else:
-        markdown(rows, summary)
+        markdown(rows, summary, issues)
     return int(args.require_complete and not complete)
 
 

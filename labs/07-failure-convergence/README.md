@@ -116,4 +116,4 @@ Copy the distinct `RUN_ID=it...` values from this invocation's printed Make comm
 }
 ```
 
-The report requires three passes per core scenario and no excluded attempts. Compare the individual attempts, medians, and ranges with the [measured results](./measurements.md).
+The report requires three passes per core scenario and no excluded attempts. A failed standalone verification, a run with no attempts or a deployment with no `results.json` also makes `--require-complete` return 1. These appear under **Run issues**. Compare the individual attempts, medians, and ranges with the [measured results](./measurements.md).
