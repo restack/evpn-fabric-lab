@@ -335,6 +335,8 @@ Ce1 originates and sends both `203.0.113.0/24` and `198.51.100.0/24`, so the rej
 
 Ce1 accepts only the `RETURN` prefix in. Leaf1 and leaf2 have no `advertise ipv4 unicast` statement, so border1 is the only Type 5 origin.
 
+These steps keep both filters in place. To see how the export filter protects leaf1 when the ingress policy changes, read the [separate integration experiment](../../docs/compatibility.md#what-does-the-second-ce-filter-stop).
+
 ### Verify both filters and the return route
 
 ```bash

@@ -169,9 +169,23 @@ The poll time includes reading several routers. It bounds when the runner observ
 
 In a separate case B deployment (`i4b101621cd` at `200525d`), ce1 first sent three full-size requests from `203.0.113.1` to A. All three returned. Allowing both /24s into border1's VRF still left just `203.0.113.0/24` in leaf1's Type 5 and tenant forwarding tables. Removing the export filter on `advertise ipv4 unicast` put both /24s in both tables. Restoring that filter removed the second route while the inbound policy still allowed both. After restoring the original inbound policy, all 113 checks passed again.
 
+`make test-integration` repeats the [filter comparison](../tests/integration/irb_export.py) between two successful verifications on the second case B deployment. The test reads routing tables during the policy changes. It sends no tenant probes while both filters are open.
+
+| Stage | Prefixes accepted from ce1 | CE prefixes in leaf1's Type 5 and forwarding tables |
+| --- | ---: | ---: |
+| Initial policy | 1 | 1 |
+| Accept both on ingress | 2 | 1 |
+| Remove the export filter | 2 | 2 |
+| Restore the export filter | 2 | 1 |
+| Restore the ingress filter | 1 | 1 |
+
+The test polls until the expected counts hold for two seconds. A path marked for removal can still appear in FRR without a valid flag. That sample cannot establish withdrawal. The test also requires the second route to reach leaf1 within the two-second observation window when both filters are open. A slower result would leave too little evidence that the filter prevented export in the preceding stage. After the last change the entire border configuration must match the initial copy.
+
 ### Why capture for eight seconds?
 
-The timer starts before opening the first tap. The last stimulus must finish before eight seconds elapse. The longest A-to-B test on four taps took 0.621 seconds. The external test on five taps took up to 3.243 seconds, including the unanswered pings and two VTEP probes. The gateway test on six taps took 3.443 seconds. The remaining time allows for slower tap startup and scheduling. Each check requires complete captures. In the external and gateway tests a pinned VTEP request must also appear on every monitored uplink. ECMP can return the reply on a different port.
+The timer starts before opening the first tap. The last stimulus must finish before eight seconds elapse. In the walkthrough runs above, the longest A-to-B test on four taps took 0.621 seconds. The external test on five taps took up to 3.243 seconds, including the unanswered pings and two VTEP probes. The gateway test on six taps took 3.443 seconds. The remaining time allows for slower tap startup and scheduling. Each check requires complete captures. In the external and gateway tests a pinned VTEP request must also appear on every monitored uplink. ECMP can return the reply on a different port.
+
+In an alternate case B deployment with a 9,000-byte access MTU (`i4b11240672`), all three host requests and replies crossed leaf1's `eth6`. On `eth7`, tcpdump counted one packet received by the filter, zero saved and zero kernel drops. The missing packet could not be identified. The verifier failed `irb.wire.hosts`. If this happens, compare the port's `.log` and `.pcap` under the failed check. Keep that attempt when repeating the verification.
 
 ## Does a successful gateway ping prove the gateway is local?
 
@@ -225,6 +239,7 @@ Each run has its own `artifacts/<lab>/<run-id>/` directory outside Git.
 | `verify/<timestamp>/` | FRR and kernel output, pings and captures. In Lab 03, compare `leaf1/arp.first-exchange/`, `leaf1/arp.svi-exchange/` and `leaf1/arp.suppressed-exchange/`. |
 | `cold-imet.json` | Lab 03 integration checks both leaves before the first tenant packet. |
 | `join.json` | The separate third-VTEP test records VNI membership and points to the checks for each phase. |
+| `export-filter/` | Case B's second integration deployment saves the four policy edits and five snapshots of the CE routes, Type 5 paths, tenant routes and border configuration. |
 | `fdb/` | Lab 02's second integration deployment records the FDB on both leaves before the first host ping and after verification. |
 | `origin/` | On the second Phase 0 integration deployment, the two reflectors and leaf2 before traffic, after MAC learning, after withdrawal and after relearning |
 | `host-veths.json` | Host veth interface indexes before and after each integration deployment. A new link can also come from an unrelated concurrent workload. |
