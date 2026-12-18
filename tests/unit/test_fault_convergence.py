@@ -41,8 +41,8 @@ def trial(tmp_path, monkeypatch):
             self.marks[key] = len(self.marks) + 1
             return self.marks[key]
 
-        def wait_streak(self, *args):
-            return self.node != run.fail
+        def wait_streak(self, since, need, deadline):
+            return self.node != run.fail and (self.node, since) != getattr(run, "timeout", None)
 
         def stop(self):
             self.mark("stop")
@@ -85,6 +85,19 @@ def trial(tmp_path, monkeypatch):
 def loaded(run):
     directory, = (run.path / "faults" / "active-uplink-down").iterdir()
     return directory, {r["id"]: r for r in json.loads((directory / "checks.json").read_text())}
+
+
+@pytest.mark.parametrize("stream, host", [("probe", "hosta"), ("control", "hostc")])
+@pytest.mark.parametrize("phase, since", [("fault", 3), ("repair", 4)])
+def test_deadline_expiry_is_not_erased_by_subsequent_forwarding(trial, stream, host, phase, since):
+    trial.timeout = host, since
+    checks = fault.fault(trial, "active-uplink-down")
+    _, by_id = loaded(trial)
+    failed, = [item for item in checks if not item["passed"]]
+    assert failed["id"] == f"fault.{stream}.{phase}.timeout"
+    assert "TimeoutError" in failed["observed"]
+    assert all(by_id[key]["passed"] for key in ("fault.restore", "fault.state.after", "fault.config.restored"))
+    assert all(s.closed for s in trial.streams)
 
 
 def test_real_dispatch_orders_evidence_around_the_selected_link(trial):

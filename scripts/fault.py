@@ -566,6 +566,13 @@ SCENARIOS: dict[str, Callable[[FaultRun], Plan | None]] = {
 }
 
 
+def _await_streaks(lab: FaultRun, streams: dict[str, probe.Stream], phase: str, since: float, deadline: float) -> None:
+    for name, stream in streams.items():
+        if not stream.wait_streak(since, probe.SUSTAINED_REPLIES, deadline) and lab.convergence:
+            lab.error(TimeoutError(f"{name} did not sustain {probe.SUSTAINED_REPLIES} replies during {phase}"),
+                      f"fault.{name}.{phase}.timeout")
+
+
 def _inject(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan, *, recovery_bound_s: float | None = None) -> None:
     stream = streams["probe"]
     stopped = [name for name, s in streams.items() if s.proc.poll() is not None]
@@ -591,8 +598,7 @@ def _inject(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan, *, reco
             bound = probe.RECOVERY_BOUND_S if recovery_bound_s is None else recovery_bound_s
             deadline = (stream.marks["inject"] + bound
                         + (probe.SUSTAINED_REPLIES + 1) * probe.INTERVAL_S + probe.REPLY_DEADLINE_S)
-            for s in streams.values():
-                s.wait_streak(stream.marks["injected"], probe.SUSTAINED_REPLIES, deadline)
+            _await_streaks(lab, streams, "fault", stream.marks["injected"], deadline)
     except Exception as exc:
         if not applied or (lab.scenario not in STATEFUL and not lab.convergence):
             raise
@@ -629,8 +635,7 @@ def _inject(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan, *, reco
         plan.after()
     repair = stream.marks["repair"]
     deadline = repair + probe.RESTORE_BOUND_S + (probe.SUSTAINED_REPLIES + 1) * probe.INTERVAL_S + probe.REPLY_DEADLINE_S
-    for s in streams.values():
-        s.wait_streak(repair, probe.SUSTAINED_REPLIES, deadline)
+    _await_streaks(lab, streams, "repair", repair, deadline)
 
 
 def _record(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan | None) -> None:
