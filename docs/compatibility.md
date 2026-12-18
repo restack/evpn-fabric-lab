@@ -142,6 +142,8 @@ We checked 303 saved ARP exchanges from 51 deployments on this host. Each exchan
 
 The four-second mismatch followed a cleanup experiment in run `e3042641`. On `eth2`, tcpdump reported one frame received and none saved. The other ports showed the ARP exchange and all five ping pairs. Verification failed because the missing frame could not be identified. Three full checks on a fresh deployment (`e3043100`) passed.
 
+The Lab 05 regression at `a1428bc` encountered another incomplete Lab 03 capture in `itc87120c061`. The idle uplink reported two packets received and none saved. The other 84 checks passed, including SVI restoration. The same raw capture failed under the previous `78d3cf0` code. Without changing the verifier, two fresh deployments passed all 641 Lab 03 checks and three fault scenarios. The original failed attempt was retained.
+
 If this happens, inspect the per-port `.log` and `.pcap` files under `verify/<timestamp>/leaf1/arp.*`. Run `make collect` before teardown. A repeat of `make verify` preserves the old files and starts a new ARP exchange. To observe the state before any host traffic, use a fresh deployment.
 
 ### Duplicate MAC observation
