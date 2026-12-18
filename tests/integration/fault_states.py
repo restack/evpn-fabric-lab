@@ -2,7 +2,7 @@ import json
 from collections import Counter
 from typing import NamedTuple
 
-from scripts import fault_irb
+from scripts import fault_irb, fault_tenants
 from scripts.fault import GATEWAY_PING, LEAF, REMOTE, undo, vtyconf
 from scripts.fault_evpn import diff, response_file
 
@@ -108,6 +108,53 @@ def check_irb(path, manifest, event):
     checks = {check["id"]: check for check in event["checks"]}
     want, folder = check_states(path, t, checks)
     check_events(folder, checks, want, [t.local, t.remote])
+
+
+def check_tenants(path, manifest, event):
+    assert event["scenario"] == fault_tenants.SCENARIO
+    fabric = fault_tenants.Fabric.from_manifest(manifest)
+    a, b = fabric.tenants
+    checks = {c["id"]: c for c in event["checks"]}
+    windows = ("clock", "baseline", "fault", "repair")
+    required = {"fault.gateway", "fault.inject", "fault.restore", "fault.config.before", "fault.config.restored",
+                *(f"fault.state.{p}" for p in PHASES),
+                *(f"fault.{s}.{w}" for s in ("probe", "control") for w in windows)}
+    assert checks.keys() == required and len(event["checks"]) == len(required)
+    views, folders = replay(path, checks, lambda phase: fault_tenants.expect(fabric, phase),
+                            lambda view: fault_tenants.commands_for(fabric),
+                            lambda raw, commands: fault_tenants.observe(raw, fabric, commands))
+    folder = folders["before"].parent
+    vrf, prefix = a.vrf, f"{a.remote.ip}/32"
+    want = Change(LEAF, (f"router bgp {a.local.leaf.asn} vrf {vrf}", "address-family l2vpn evpn"),
+                  [f"route-target import {a.alternate}", f"no route-target import {a.l3rt}"],
+                  {f"{LEAF}/vni/{vrf}/import/{a.l3rt}", f"{LEAF}/config/{vrf}/evpn/route-target import {a.l3rt}",
+                   f"{LEAF}/{vrf}.rib/routes/{prefix}", f"{LEAF}/{vrf}.fib/{prefix}"},
+                  {f"{LEAF}/vni/{vrf}/import/{a.alternate}", f"{LEAF}/config/{vrf}/evpn/route-target import {a.alternate}"},
+                  {f"{LEAF}/{vrf}.paths"})
+    check_change(views, folders, want)
+    assert views["during"][LEAF][f"{vrf}.paths"] == []
+    check_events(folder, checks, want, [a.local, a.remote, b.local, b.remote])
+    for phase in ("before", "restored"):
+        name = f"fault.config.{phase}"
+        files = [folder / name / leaf / CONFIG for leaf in (LEAF, REMOTE)]
+        assert {path / item for item in checks[name]["evidence"].split()} == set(files)
+        for file in files:
+            assert file.read_bytes() == (folders["before"] / file.parent.name / CONFIG).read_bytes()
+
+    targets = {}
+    for flow, tenant, marker, outcome in (("probe", a, "aa", "outage"), ("control", b, "cc", "uninterrupted")):
+        targets[flow] = tenant.remote.ip, outcome
+        source = folder / f"{flow}.json"
+        for window in windows:
+            check = checks[f"fault.{flow}.{window}"]
+            assert check["node"] == tenant.local.host and path / check["evidence"] == source
+        stream = json.loads(source.read_text())
+        log = path / stream["log"]
+        assert log == folder / f"{flow}.log"
+        header = log.read_text().splitlines()
+        assert header[1] == f"PATTERN: 0x{marker}"
+        assert header[2].startswith(f"PING {tenant.remote.ip} ({tenant.remote.ip}) from {tenant.local.ip} ")
+    return targets
 
 
 def check_events(folder, checks, want, access):
