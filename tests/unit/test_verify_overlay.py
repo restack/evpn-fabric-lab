@@ -513,6 +513,20 @@ def test_verify_runs_overlay_checks_for_phase0(tmp_path, wire):
     assert "underlay.no-overlay" not in ids
 
 
+def test_flood_list_reads_a_zebra_vni_without_remote_vteps(tmp_path, wire):
+    responses = healthy_overlay()
+    zebra = responses["leaf1", ("vtysh", "-c", "show evpn vni 10010 json")]
+    zebra.update(numRemoteVteps=0)
+    del zebra["remoteVteps"]
+    responses["leaf2", ("vtysh", "-c", "show evpn vni 10010 json")].pop("remoteVteps")
+
+    checks = {(c["id"], c["node"]): c for c in overlay_checks(tmp_path, responses)}
+
+    assert checks["overlay.flood-list", "leaf1"]["observed"]["zebra"] == []
+    assert checks["overlay.flood-list", "leaf2"]["error"] == "KeyError: 'remoteVteps'"
+    assert failed(checks.values()) == [("overlay.flood-list", "leaf1"), ("overlay.flood-list", "leaf2")]
+
+
 @pytest.mark.parametrize("overlay", ["ebgp", "mpls"])
 def test_only_the_rendered_ibgp_overlay_is_verified(tmp_path, wire, overlay):
     with pytest.raises(ValueError, match=f"overlay model '{overlay}' is not verified"):

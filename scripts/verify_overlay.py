@@ -128,7 +128,9 @@ def _flood(session: Session, leaf: str) -> dict:
     expected = {"zebra": [{"ip": vtep, "flood": "HER"} for vtep in vteps], "fdb": _fdb(entries, ZERO_MAC)}
 
     def probe() -> tuple[bool, Any]:
-        remote_vteps = session.vtysh(leaf, f"show evpn vni {evpn['vni']} json")["remoteVteps"]
+        reply = session.vtysh(leaf, f"show evpn vni {evpn['vni']} json")
+        # FRR drops remoteVteps once numRemoteVteps reaches 0.
+        remote_vteps = reply["remoteVteps"] if reply["numRemoteVteps"] else reply.get("remoteVteps", [])
         observed = {
             "zebra": sorted(({"ip": v.get("ip"), "flood": v.get("flood")} for v in remote_vteps), key=json.dumps),
             "fdb": _fdb(session.iproute_json(leaf, "bridge", "fdb", "show"), ZERO_MAC),
