@@ -437,6 +437,15 @@ def observation(check: dict) -> str | None:
             vni = check["expected"]["flows"][0]["vni"]
             totals = ", ".join(f"{count} on {dev}" for dev, count in counts.items())
             return f"{node} captured VXLAN traffic for VNI {vni} ({totals})"
+        case "static.vxlan-capture", {
+            "ping": {"src": src, "dst": dst, "size": size}, "paired": paired, "vnis": [vni], "fragments": [], "echoes": echoes
+        }:
+            outer = check["expected"]["request"]
+            legs = ", ".join(f"{dev} {len(seen['request'])}/{len(seen['reply'])}" for dev, seen in echoes.items())
+            return (
+                f"{node} paired {len(paired)} {size}-byte echoes from {src} to {dst} in VNI {vni} on UDP {outer['dport']}, "
+                f"unfragmented {outer['outer_len']}-byte outer packets (requests/replies {legs})"
+            )
         case "fault.uplink.in-use", {"carrier": dev}:
             return f"{node} sent requests on {dev} before injection"
         case "fault.uplink.survivor", {"carrier": dev}:

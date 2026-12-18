@@ -497,6 +497,40 @@ def test_cli_distinguishes_loss_during_failure_from_loss_after_repair(host, monk
     assert "1.272 s" in output and "0.000 s" not in output
 
 
+def test_cli_summarizes_the_matched_static_vxlan_capture(host, monkeypatch, capsys):
+    monkeypatch.setenv("LAB", "02-static-vxlan")
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    seqs = [1, 2, 3, 4, 5]
+    check = {
+        "id": "static.vxlan-capture",
+        "passed": True,
+        "node": "leaf1",
+        "evidence": "verify/leaf1/decoded.json",
+        "expected": {"request": {"dport": 4789, "outer_len": 1550, "vni": 10010}, "paired": seqs},
+        "observed": {
+            "captures": {dev: {"complete": True} for dev in ("eth3", "eth1", "eth2")},
+            "ping": {"src": "192.168.10.11", "dst": "192.168.10.12", "size": 1472, "transmitted": 5, "received": 5},
+            "echo_id": 77,
+            "echoes": {
+                "eth3": {"request": seqs, "reply": seqs},
+                "eth1": {"request": seqs, "reply": []},
+                "eth2": {"request": [], "reply": seqs},
+            },
+            "paired": seqs,
+            "vnis": [10010],
+            "fragments": [],
+            "mismatched": [],
+            "malformed": [],
+        },
+    }
+    use_modules(monkeypatch, checks=lambda _: [check])
+    assert lab.main(["verify"]) == 0
+    assert (
+        "  leaf1 paired 5 1472-byte echoes from 192.168.10.11 to 192.168.10.12 in VNI 10010 on UDP 4789, "
+        "unfragmented 1550-byte outer packets (requests/replies eth3 5/5, eth1 5/0, eth2 0/5)\n"
+    ) in capsys.readouterr().out
+
+
 def test_verify_refuses_a_run_whose_containers_are_gone(host, monkeypatch, capsys):
     assert lab.main(["up", "--run-id", "demo"]) == 0
     calls = use_modules(monkeypatch)
