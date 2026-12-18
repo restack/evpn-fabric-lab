@@ -22,6 +22,7 @@ class Capture:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            process_group=0,
         )
         with selectors.DefaultSelector() as selector:
             selector.register(self.proc.stderr, selectors.EVENT_READ)

@@ -1,6 +1,7 @@
 import copy
 import ipaddress
 import json
+import os
 import stat
 import struct
 import sys
@@ -173,7 +174,7 @@ def fake_docker(tmp_path, monkeypatch):
         'printf "1 packet captured\\n" >&2\n'
     )
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
-    monkeypatch.setenv("PATH", f"{bin_dir}:" + __import__("os").environ["PATH"])
+    monkeypatch.setenv("PATH", f"{bin_dir}:" + os.environ["PATH"])
     monkeypatch.setenv("FAKE_ARGS", str(tmp_path / "args"))
     monkeypatch.setenv("FAKE_PCAP", str(tmp_path / "in.pcap"))
     return tmp_path
@@ -193,8 +194,10 @@ def test_capture_runs_a_bounded_tcpdump_and_returns_its_pcap(fake_docker, monkey
     monkeypatch.setenv("FAKE_BANNER", "tcpdump: listening on eth2, link-type EN10MB (Ethernet), snapshot length 256 bytes")
 
     capture = Capture("clab-efl-p0-t0-leaf1", "eth2", 4, **options)
+    capture_group = os.getpgid(capture.proc.pid)
     out, log = capture.finish()
 
+    assert capture_group != os.getpgrp()
     assert capture.listening
     assert out == data
     assert log.endswith("1 packet captured\n")
