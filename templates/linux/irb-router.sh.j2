@@ -7,6 +7,7 @@ ip link set {{ evpn.bridge }} mtu {{ mtu }} up
 {% endblock %}
 {% block tenant %}
 sysctl -w net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
+{% for tenant in tenants | default([tenant]) %}
 ip link add {{ tenant.vrf }} type vrf table {{ tenant.table }}
 ip link set {{ tenant.vrf }} up
 ip route add table {{ tenant.table }} unreachable default metric 4278198272
@@ -19,7 +20,7 @@ ip link set {{ tenant.l3svi }} master {{ tenant.vrf }} addrgenmode none
 ip link set {{ tenant.l3svi }} up
 {% if tenant.access %}
 bridge vlan add dev {{ evpn.bridge }} vid {{ tenant.access.vlan }} self
-ip link add link {{ evpn.bridge }} name {{ tenant.access.svi }} address {{ tenant.rmac }} type vlan id {{ tenant.access.vlan }}
+ip link add link {{ evpn.bridge }} name {{ tenant.access.svi }} address {{ tenant.access.gateway_mac if tenant.access.gw_if == tenant.access.svi else tenant.rmac }} type vlan id {{ tenant.access.vlan }}
 ip link set {{ tenant.access.svi }} master {{ tenant.vrf }} addrgenmode none
 ip link set {{ tenant.access.svi }} up
 {% if tenant.access.gw_if == tenant.access.svi %}
@@ -40,5 +41,6 @@ ip link set {{ tenant.external.port }} master {{ tenant.vrf }}
 ip addr add {{ tenant.external.address }} dev {{ tenant.external.port }}
 ip link set {{ tenant.external.port }} up
 {% endif %}
+{% endfor %}
 for x in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 > "$x"; done
 {% endblock %}

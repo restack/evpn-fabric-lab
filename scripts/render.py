@@ -332,6 +332,8 @@ def _build(
     static = None
     if spec.overlay == "static":
         static = {"bridge": f"br{fabric.vlan}", "vxlan": f"vxlan{fabric.vni}", "port": VXLAN_PORT, "df": "set"}
+    if spec.tenant_case:
+        evpn = {key: value for key, value in evpn.items() if key not in ("rt", "vlan", "vni")}
     addressed = spec.overlay != "none"
     segments = plan.segments if plan else {
         router.name: {"vlan": fabric.vlan, "vni": fabric.vni, "rt": evpn["rt"], "rd": f"{router.router_id}:{fabric.vni}"}
@@ -351,6 +353,12 @@ def _build(
         elif node.role in UNDERLAY:
             fabric_ports = [port for port in ports if port.ip is not None and fabric.nodes[port.peer].role in UNDERLAY]
             context = {"node": node, "evpn": evpn, "segment": segments.get(node.name), "tenant": tenant}
+            if tenant and spec.tenant_case:
+                context.update(
+                    tenants=tenant["tenants"],
+                    segments=[item["access"] for item in tenant["tenants"]],
+                    access_segments=[(item["access"], [item["access"]["port"]]) for item in tenant["tenants"]],
+                )
             files[f"{node.name}/frr.conf"] = _render(
                 "frr/irb.conf.j2" if tenant else "frr/frr.conf.j2",
                 **context,
@@ -423,7 +431,9 @@ def _build(
     if svi:
         manifest["svi"] = svi
     if plan:
-        manifest["irb"] = plan.manifest
+        manifest["tenancy" if spec.tenant_case else "irb"] = plan.manifest
+    if spec.tenant_case:
+        del manifest["vni"]
     files["topology.clab.yml"] = yaml.safe_dump(topology, sort_keys=False)
     files["manifest.json"] = json.dumps(manifest, indent=2) + "\n"
     return manifest, files
@@ -434,7 +444,11 @@ def render(lab: str, run_id: str, out: Path) -> dict:
     data = yaml.safe_load(INVENTORY.read_text())
     fabric = parse_inventory(data)
     plan = None
-    if LABS[lab].case:
+    if LABS[lab].tenant_case:
+        from scripts import render_tenants
+
+        fabric, plan = render_tenants.plan(LABS[lab].tenant_case, data, fabric)
+    elif LABS[lab].case:
         from scripts import render_irb
 
         fabric, plan = render_irb.plan(LABS[lab].case, data, fabric)

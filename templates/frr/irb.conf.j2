@@ -1,5 +1,6 @@
 {% extends "frr/frr.conf.j2" %}
 {% block vrf %}
+{% for tenant in tenants | default([tenant]) %}
 vrf {{ tenant.vrf }}
  vni {{ tenant.l3vni }}
 exit-vrf
@@ -10,8 +11,10 @@ route-map APPROVED-ONLY permit 10
  match ip address prefix-list APPROVED
 exit
 {% endif %}
+{% endfor %}
 {% endblock %}
 {% block tenant %}
+{% for tenant in tenants | default([tenant]) %}
 router bgp {{ node.asn }} vrf {{ tenant.vrf }}
  bgp router-id {{ node.router_id }}
  no bgp default ipv4-unicast
@@ -34,4 +37,5 @@ router bgp {{ node.asn }} vrf {{ tenant.vrf }}
 {% endif %}
  exit-address-family
 exit
+{% endfor %}
 {% endblock %}

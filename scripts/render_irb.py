@@ -204,7 +204,10 @@ def _handoff(fabric: Fabric, node: str, peer: Router, mac: str) -> dict:
 
 
 def plan(case: str, data: dict, fabric: Fabric) -> tuple[Fabric, Plan]:
-    irb = parse(data, fabric)
+    return build_plan(case, fabric, parse(data, fabric))
+
+
+def build_plan(case: str, fabric: Fabric, irb: Irb) -> tuple[Fabric, Plan]:
     stretched = case == "stretched"
     access_links = [link for link in fabric.links if link.subnet is None]
     base = Segment(fabric.vlan, fabric.vni, fabric.subnet)

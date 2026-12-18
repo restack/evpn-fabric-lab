@@ -58,6 +58,7 @@ router bgp {{ node.asn }}
 {% endfor %}
 {% if node.role == "leaf" %}
   advertise-all-vni
+{% for segment in segments | default([segment]) %}
 {% if segment %}
   vni {{ segment.vni }}
    rd {{ segment.rd }}
@@ -65,6 +66,7 @@ router bgp {{ node.asn }}
    route-target export {{ segment.rt }}
   exit-vni
 {% endif %}
+{% endfor %}
 {% endif %}
  exit-address-family
 {% endif %}

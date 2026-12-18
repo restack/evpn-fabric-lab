@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+from scripts import render_irb
 from scripts.render import ACCESS, MAC, RD_ASSIGNED_MAX, Fabric, Host, Link, _fields, _int, _links, _text
-from scripts.render_irb import Irb, _mac, _vrf
+from scripts.render_irb import Irb, Plan, _mac, _vrf
 
 HOSTS = ("hostc", "hostd")
 ATTACHMENTS = tuple((leaf, host) for (leaf, _), host in zip(ACCESS, HOSTS))
@@ -84,3 +85,63 @@ def parse(data: dict, fabric: Fabric, irb: Irb) -> Tenancy:
             if (node, port) in used:
                 raise ValueError(f"tenancy.links: {node} {port} is already used")
     return Tenancy(name, table, l3vni, l3vlan, anycast_mac, gateway_mac, segments, hosts, links)
+
+
+def plan(case: str, data: dict, fabric: Fabric) -> tuple[Fabric, Plan]:
+    irb = render_irb.parse(data, fabric)
+    tenancy = parse(data, fabric, irb)
+    fabric, base = render_irb.build_plan(case, fabric, irb)
+    nodes = fabric.nodes | {
+        host: Host(host, fabric.nodes[source].ip, tenancy.hosts[host])
+        for (_, source), host in zip(ACCESS, HOSTS)
+    }
+    fabric = replace(fabric, nodes=nodes, links=fabric.links + tenancy.links)
+    tenants = [
+        {key: value for key, value in base.manifest.items() if key not in ("case", "external", "access")},
+        {
+            "vrf": tenancy.vrf,
+            "table": tenancy.table,
+            "l3vni": tenancy.l3vni,
+            "l3vlan": tenancy.l3vlan,
+            "l3svi": f"vlan{tenancy.l3vlan}",
+            "l3rt": f"{fabric.overlay_asn}:{tenancy.l3vni}",
+        },
+    ]
+    contexts = {leaf: {"rmac": irb.rmacs[leaf], "tenants": []} for leaf, _ in ACCESS}
+    for index, (tenant, pattern) in enumerate(zip(tenants, ("aa", "cc"))):
+        tenant.update(access={}, pattern=pattern, l3rds={})
+        for position, (leaf, source) in enumerate(ACCESS):
+            host = HOSTS[position] if index else source
+            segment = base.segments[leaf]
+            gateway_mac = base.manifest["access"][leaf]["gateway_mac"]
+            if index:
+                segment = tenancy.segments[HOSTS[0] if case == "stretched" else host]
+                gateway_mac = tenancy.anycast_mac if case == "stretched" else tenancy.gateway_mac[leaf]
+            vlan, vni = segment["vlan"], segment["vni"]
+            link = next(link for link in fabric.links if link.b == host)
+            svi = f"vlan{vlan}"
+            access = {
+                **base.manifest["access"][leaf],
+                "host": host,
+                "vlan": vlan,
+                "vni": vni,
+                "rt": f"{fabric.overlay_asn}:{vni}",
+                "svi": svi,
+                "gateway_mac": gateway_mac,
+                "gw_if": f"gw{vlan}" if case == "stretched" else svi,
+                "rd": f"{nodes[leaf].router_id}:{vni}",
+                "port": link.a_if,
+                "host_if": link.b_if,
+            }
+            tenant["access"][leaf] = access
+            tenant["l3rds"][leaf] = f"{nodes[leaf].router_id}:{tenant['l3vni']}"
+            contexts[leaf]["tenants"].append({
+                **tenant,
+                "rmac": irb.rmacs[leaf],
+                "l3rd": tenant["l3rds"][leaf],
+                "access": {**access, "address": base.contexts[leaf]["access"]["address"]},
+                "external": None,
+            })
+            contexts[host] = base.contexts[source]
+    extras = {leaf: {"rmac": irb.rmacs[leaf]} for leaf, _ in ACCESS}
+    return fabric, Plan({}, contexts, extras, {"case": case, "tenants": tenants})
