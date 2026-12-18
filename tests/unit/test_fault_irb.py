@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from scripts import fault, fault_irb, fault_probe
+from scripts.fault import fault as run_fault
 
 ROOT = Path(__file__).resolve().parents[1]
 RRS = {"spine1": "10.255.0.1", "spine2": "10.255.0.2"}
@@ -73,7 +74,7 @@ class Irb:
         self.imports = {r.name: [self.t.l3rt] for r in self.t.routers()}
         self.networks = [self.ext.approved, self.ext.rejected] if self.ext else []
         self.calls, self.streams, self.fail, self.garble, self.ignore = [], {}, {}, {}, set()
-        self.signal_on, self.reach = None, {}
+        self.signal_on, self.reach, self.during_fail, self.during_signal = None, {}, None, None
         self.baseline = {node: self.config(node) for node in self.configs()}
 
     def container(self, node):
@@ -114,7 +115,7 @@ class Irb:
             x, t5 = self.ext, self.ext.type5
             out[x.border.l3rd] = {}
             if x.approved in self.networks:
-                rows = [[path(p, x.border.vtep, [f"RT:{self.t.l3rt}", "ET:8", f"Rmac:{x.border.rmac}"], "50001")]
+                rows = [[path(p, x.border.vtep, [f"RT:{self.t.l3rt}", "ET:8", f"Rmac:{x.border.rmac}"], str(self.t.l3vni))]
                         for p in RRS.values()]
                 out[x.border.l3rd] = {"rd": x.border.l3rd, t5: {"prefix": t5, "paths": rows}, "numRoutes": 1}
         prefixes = [r for t in out.values() for k, r in t.items() if k.startswith("[")]
@@ -190,11 +191,24 @@ class Irb:
                 self.bound[node] = not negate
             case ((router, "address-family l2vpn evpn"), ["route-target", "import", rt]) \
                     if router == f"router bgp {asn} vrf {self.t.vrf}":
-                (self.imports[node].remove if negate else self.imports[node].append)(rt)
+                self.toggle(self.imports[node], rt, not negate)
             case ((router, "address-family ipv4 unicast"), ["network", prefix]) if router == f"router bgp {asn}":
-                (self.networks.remove if negate else self.networks.append)(prefix)
+                self.toggle(self.networks, prefix, not negate)
             case _:
                 raise AssertionError(f"unexpected config on {node}: {context} {command}")
+
+    @staticmethod
+    def toggle(items, item, present):
+        if present and item not in items:
+            items.append(item)
+        elif not present and item in items:
+            items.remove(item)
+
+    def faulted(self):
+        return any(self.config(node) != text for node, text in self.baseline.items())
+
+    def changes(self):
+        return [call for call in self.calls if "configure terminal" in call]
 
     def reply(self, node, argv):
         vrf = self.t.vrf
@@ -238,11 +252,17 @@ class Irb:
                 raise exc
         if line in self.garble:
             return self.garble[line]
+        if argv[0] in ("vtysh", "ip") and "configure terminal" not in argv and self.faulted():
+            if self.during_signal:
+                signum, self.during_signal = self.during_signal, None
+                signal.raise_signal(signum)
+            if self.during_fail:
+                raise self.during_fail
         match argv:
             case ("kill", "-INT", pid):
                 self.streams[int(pid)].stopped.set()
                 return ""
-            case ("ping", "-c", "2", "-i", "0.2", "-W", "1", _):
+            case ("ping", "-c", "2", "-i", "0.2", "-W", "1", "-I", _, _):
                 return "2 packets transmitted, 2 received, 0% packet loss\n"
             case ("vtysh", "-c", "configure terminal", *rest) if rest[::2] == ["-c"] * (len(rest) // 2):
                 *context, command = rest[1::2]
@@ -587,3 +607,206 @@ def test_the_alternate_import_is_a_free_route_target_in_range(changes, alternate
     for path, value in changes.items():
         m = edit(m, path, value)
     assert tenant(m, "l3rt-mismatch").alternate == alternate
+
+
+def conf(*lines):
+    return ("vtysh", "-c", "configure terminal", *(arg for line in lines for arg in ("-c", line)))
+
+
+CE_V4 = ("router bgp 65201", "address-family ipv4 unicast")
+APPLIED = {
+    "l3vni-unbind": [("leaf1", *conf("vrf tenant-a", "no vni 50001")), ("leaf1", *conf("vrf tenant-a", "vni 50001"))],
+    "l3rt-mismatch": [("leaf1", *conf(*VRF_EVPN, "route-target import 65530:50011")),
+                      ("leaf1", *conf(*VRF_EVPN, "no route-target import 65530:50001")),
+                      ("leaf1", *conf(*VRF_EVPN, "route-target import 65530:50001")),
+                      ("leaf1", *conf(*VRF_EVPN, "no route-target import 65530:50011"))],
+    "type5-withdraw": [("ce1", *conf(*CE_V4, "no network 203.0.113.0/24")), ("ce1", *conf(*CE_V4, "network 203.0.113.0/24"))],
+}
+FLOWS = {"l3vni-unbind": (("hosta", "192.168.10.11", "192.168.20.12"), ("leaf1", "10.254.0.11", "10.254.0.12")),
+         "l3rt-mismatch": (("hosta", "192.168.10.11", "192.168.20.12"), ("leaf1", "10.254.0.11", "10.254.0.12")),
+         "type5-withdraw": (("hosta", "192.168.10.11", "203.0.113.1"), ("hosta", "192.168.10.11", "192.168.20.12"))}
+
+
+def failed(checks):
+    return sorted(c["id"] for c in checks if not c["passed"])
+
+
+def saved(fabric, scenario, name):
+    return json.loads(next((fabric.path / "faults" / scenario).glob(f"*/{name}")).read_text())
+
+
+def restored(fabric):
+    return {node: fabric.config(node) for node in fabric.baseline} == fabric.baseline
+
+
+@pytest.mark.parametrize("scenario", ROUTED + EXTERNAL)
+def test_each_fault_breaks_its_probe_beside_an_unbroken_control_and_restores_every_config(make, scenario):
+    fabric = make(manifest(case_of(scenario)))
+    checks = by_id(run_fault(fabric, scenario))
+    assert not failed(checks.values()) and restored(fabric)
+    assert fabric.changes() == APPLIED[scenario]
+    order = list(checks)
+    assert (order.index("fault.state.before") < order.index("fault.inject") < order.index("fault.state.during")
+            < order.index("fault.restore") < order.index("fault.state.after"))
+    half = len(APPLIED[scenario]) // 2
+    assert checks["fault.restore"]["expected"]["restored"] == [list(call) for call in APPLIED[scenario][half:]]
+    streams = sorted(fabric.streams.values(), key=lambda s: s.pid)
+    assert [(s.node, s.src, s.dst) for s in streams] == list(FLOWS[scenario])
+    assert all(s.stopped.is_set() for s in streams)
+    warm = [call for call in fabric.calls if call[1] == "ping"]
+    assert warm == [("hosta", "ping", "-c", "2", "-i", "0.2", "-W", "1", "-I", "192.168.10.11", "192.168.10.1"),
+                    ("hostb", "ping", "-c", "2", "-i", "0.2", "-W", "1", "-I", "192.168.20.12", "192.168.20.1")]
+    assert checks["fault.gateway"]["observed"] == saved(fabric, scenario, "events.json")[:2]
+    tenant, control = checks["fault.probe.fault"], checks["fault.control.fault"]
+    assert tenant["observed"]["dark"]["replied"] == 0 and tenant["observed"]["dark"]["probes"] >= fault_probe.MIN_OUTAGE_PROBES
+    assert control["observed"]["lost"] == 0 and saved(fabric, scenario, "control.json")["timing"]["expect"] == "uninterrupted"
+    assert saved(fabric, scenario, "probe.json")["timing"]["expect"] == "outage"
+
+
+@pytest.mark.parametrize("lab,scenario,error", [
+    ("04-symmetric-irb", "type5-withdraw", "does not apply to lab '04-symmetric-irb'"),
+    ("04-irb-external", "l3vni-unbind", "does not apply to lab '04-irb-external'"),
+    ("04-irb-stretched", "l3rt-mismatch", "does not apply to lab '04-irb-stretched'"),
+    ("03-evpn-l2", "l3vni-unbind", "does not apply to lab '03-evpn-l2'"),
+    ("04-irb-external", "type5-withdraw", "needs overlay 'ibgp' and irb.case 'external'"),
+])
+def test_an_irb_fault_runs_only_in_its_own_case_before_touching_the_lab(make, lab, scenario, error):
+    fabric = make(manifest())
+    fabric.manifest["lab"] = lab
+    with pytest.raises(ValueError, match=error):
+        run_fault(fabric, scenario)
+    assert fabric.calls == [] and not (fabric.path / "faults").exists()
+
+
+def test_a_missing_ce_endpoint_is_refused_before_touching_the_lab(make):
+    fabric = make(manifest("external"))
+    del fabric.manifest["nodes"]["ce1"]
+    with pytest.raises(ValueError, match="'ce1' is not a ce node"):
+        run_fault(fabric, "type5-withdraw")
+    assert fabric.calls == [] and not (fabric.path / "faults").exists()
+
+
+@pytest.mark.parametrize("scenario,change", [
+    ("l3rt-mismatch", lambda f: f.imports["leaf1"].append("65530:50011")),
+    ("l3vni-unbind", lambda f: f.imports["leaf2"].append("65530:50099")),
+    ("type5-withdraw", lambda f: f.networks.append("192.0.2.0/24")),
+])
+def test_an_unexpected_before_state_refuses_every_change(make, scenario, change):
+    fabric = make(manifest(case_of(scenario)))
+    change(fabric)
+    checks = run_fault(fabric, scenario)
+    assert failed(checks) == ["fault.state.before"] and fabric.changes() == []
+
+
+@pytest.mark.parametrize("scenario", ROUTED + EXTERNAL)
+def test_a_change_that_does_not_take_effect_fails_its_state_and_its_outage(make, scenario):
+    fabric = make(manifest(case_of(scenario)))
+    fabric.ignore = {line for *_, line in APPLIED[scenario]}
+    checks = by_id(run_fault(fabric, scenario))
+    assert failed(checks.values()) == ["fault.probe.fault", "fault.state.during"]
+    assert fabric.changes() == APPLIED[scenario] and checks["fault.state.after"]["passed"]
+
+
+def test_a_failed_second_change_restores_both_in_reverse_and_records_the_after_state(make):
+    fabric = make(manifest())
+    fabric.fail = {"no route-target import 65530:50001": RuntimeError("leaf1: vtysh exited 1: % Unknown command")}
+    checks = by_id(run_fault(fabric, "l3rt-mismatch"))
+    assert "Unknown command" in checks["fault.error"]["observed"]
+    events = [e for e in saved(fabric, "l3rt-mismatch", "events.json") if "configure terminal" in e["argv"]]
+    assert [(e["argv"][-1], e["ok"]) for e in events] == [
+        ("route-target import 65530:50011", True), ("no route-target import 65530:50001", False),
+        ("route-target import 65530:50001", True), ("no route-target import 65530:50011", True)]
+    assert checks["fault.restore"]["passed"] and checks["fault.state.after"]["passed"] and restored(fabric)
+
+
+@pytest.mark.parametrize("scenario", ROUTED + EXTERNAL)
+def test_a_during_observer_that_raises_restores_then_records_the_after_state(make, scenario):
+    fabric = make(manifest(case_of(scenario)))
+    fabric.during_fail = OSError("No space left on device")
+    checks = run_fault(fabric, scenario)
+    order = [c["id"] for c in checks]
+    assert order.index("fault.restore") < order.index("fault.error") < order.index("fault.state.after")
+    assert by_id(checks)["fault.error"]["observed"] == "OSError: No space left on device"
+    assert by_id(checks)["fault.state.after"]["passed"] and "fault.state.during" not in order and restored(fabric)
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize("scenario", ROUTED + EXTERNAL)
+def test_an_interrupt_while_the_fault_holds_restores_and_hands_over_the_checks(make, scenario, signum):
+    fabric = make(manifest(case_of(scenario)))
+    fabric.during_signal = signum
+    with pytest.raises(KeyboardInterrupt) as interrupted:
+        run_fault(fabric, scenario)
+    assert restored(fabric) and fabric.changes() == APPLIED[scenario]
+    assert all(s.stopped.is_set() for s in fabric.streams.values())
+    checks = by_id(interrupted.value.checks)
+    assert checks["fault.restore"]["passed"] and "fault.state.after" not in checks
+    assert saved(fabric, scenario, "checks.json") == json.loads(json.dumps(interrupted.value.checks))
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_a_signal_during_the_first_restore_cannot_skip_the_second(make, signum):
+    handlers = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
+    fabric = make(manifest())
+    fabric.signal_on = (" ".join(APPLIED["l3rt-mismatch"][2]), signum)
+    with pytest.raises(KeyboardInterrupt) as interrupted:
+        run_fault(fabric, "l3rt-mismatch")
+    assert fabric.changes() == APPLIED["l3rt-mismatch"] and restored(fabric)
+    assert (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)) == handlers
+    assert by_id(interrupted.value.checks)["fault.restore"]["passed"]
+
+
+def test_a_control_lost_during_the_withdrawal_fails_only_the_control(make):
+    fabric = make(manifest("external"))
+    fabric.reach["hosta", "192.168.20.12"] = lambda: not fabric.faulted()
+    checks = run_fault(fabric, "type5-withdraw")
+    assert failed(checks) == ["fault.control.fault"] and restored(fabric)
+
+
+def test_an_alternate_inventory_drives_every_command_and_endpoint(make):
+    m = manifest("external")
+    m["irb"] |= {"vrf": "blue", "l3vni": 50101, "l3rt": "64900:50101"}
+    m["evpn"]["asn"] = 64900
+    m["nodes"]["leaf1"]["asn"] = 65111
+    m["nodes"]["ce1"]["asn"] = 65299
+    m["nodes"]["hosta"]["ip"] = "192.168.10.21"
+    m["irb"]["external"] |= {"approved": "192.0.2.0/24", "approved_ip": "192.0.2.9", "return_prefix": "192.168.10.21/32"}
+    fabric = make(m)
+    assert not failed(run_fault(fabric, "type5-withdraw")) and restored(fabric)
+    assert fabric.changes() == [("ce1", *conf("router bgp 65299", "address-family ipv4 unicast", f"{word}network 192.0.2.0/24"))
+                                for word in ("no ", "")]
+    assert [(s.node, s.src, s.dst) for s in sorted(fabric.streams.values(), key=lambda s: s.pid)] == [
+        ("hosta", "192.168.10.21", "192.0.2.9"), ("hosta", "192.168.10.21", "192.168.20.12")]
+    routed = edit(edit(manifest(), "irb", m["irb"] | {"case": "routed", "external": None}), "evpn", m["evpn"])
+    routed["nodes"] = {**routed["nodes"], "leaf1": m["nodes"]["leaf1"], "hosta": m["nodes"]["hosta"]}
+    fabric = make(routed)
+    fabric.calls = []
+    assert not failed(run_fault(fabric, "l3rt-mismatch")) and restored(fabric)
+    path = ("router bgp 65111 vrf blue", "address-family l2vpn evpn")
+    assert fabric.changes() == [("leaf1", *conf(*path, line)) for line in (
+        "route-target import 64900:50111", "no route-target import 64900:50101",
+        "route-target import 64900:50101", "no route-target import 64900:50111")]
+
+
+@pytest.mark.parametrize("scenario", ROUTED + EXTERNAL)
+def test_gateway_pings_and_changes_are_timed_on_the_probe_stream_clock(make, scenario):
+    fabric = make(manifest(case_of(scenario)))
+    run_fault(fabric, scenario)
+    marks = saved(fabric, scenario, "probe.json")["timing"]["marks"]
+    rel = {name: marks[name] - marks["start"] for name in ("inject", "injected", "repair", "repaired")}
+    events = saved(fabric, scenario, "events.json")
+    warm, changes = events[:2], [e for e in events if "configure terminal" in e["argv"]]
+    assert [e["argv"][0] for e in warm] == ["ping", "ping"] and 0 <= warm[0]["start_s"] <= warm[1]["end_s"] <= rel["inject"]
+    half = len(changes) // 2
+    assert all(rel["inject"] - 0.001 <= e["start_s"] <= e["end_s"] <= rel["injected"] + 0.001 for e in changes[:half])
+    assert all(rel["repair"] - 0.001 <= e["start_s"] <= e["end_s"] <= rel["repaired"] + 0.001 for e in changes[half:])
+
+
+@pytest.mark.parametrize("scenario", ROUTED + EXTERNAL)
+def test_a_host_that_cannot_reach_its_gateway_refuses_every_change(make, scenario):
+    fabric = make(manifest(case_of(scenario)))
+    fabric.fail = {"hostb ping -c 2": RuntimeError("hostb: `ping -c 2 ...` exited 1: 2 packets transmitted, 0 received")}
+    checks = by_id(run_fault(fabric, scenario))
+    assert failed(checks.values()) == ["fault.gateway"] and fabric.changes() == []
+    assert [e["ok"] for e in checks["fault.gateway"]["observed"]] == [True, False]
+    assert "exited 1" in checks["fault.gateway"]["observed"][1]["error"] and "fault.state.before" not in checks

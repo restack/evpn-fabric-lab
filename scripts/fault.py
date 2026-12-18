@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from scripts import fault_irb as irb
 from scripts import fault_parse as parse
 from scripts import fault_probe as probe
 from scripts import fault_static as static
@@ -34,6 +35,8 @@ PIN_CAPTURE_S = 6.0
 PHASES = ("inject", "injected", "repair", "repaired")
 FLUSH_PMTU = ("ip", "route", "flush", "cache")
 L2_FAULTS = ("imet-withdraw", "rt-mismatch", "vtep-withdraw")
+STATEFUL = (*L2_FAULTS, *irb.FAULTS)
+GATEWAY_PING = ("ping", "-c", "2", "-i", "0.2", "-W", "1")
 
 
 @dataclass(frozen=True)
@@ -62,8 +65,12 @@ def cut_spine_link(node: str, iface: str) -> Action:
     return Action(node, (*cmd, "down"), (*cmd, "up"))
 
 
+def vtyconf(*lines: str) -> tuple[str, ...]:
+    return ("vtysh", "-c", "configure terminal", *(arg for line in lines for arg in ("-c", line)))
+
+
 def vty(asn: int, *lines: str) -> tuple[str, ...]:
-    return ("vtysh", "-c", "configure terminal", "-c", f"router bgp {asn}", *(arg for line in lines for arg in ("-c", line)))
+    return vtyconf(f"router bgp {asn}", *lines)
 
 
 def undo(line: str) -> str:
@@ -83,9 +90,17 @@ def legs(uplinks) -> list[list[str]]:
     return sorted(([u.next_hop, u.leaf_if] for u in uplinks), key=str)
 
 
+def irb_flows(t: irb.Tenant) -> tuple[tuple[str, str, str], tuple[str, str, str]]:
+    a, b = t.local, t.remote
+    if t.external:
+        return (a.host, a.ip, t.external.approved_ip), (a.host, a.ip, b.ip)
+    return (a.host, a.ip, b.ip), (a.leaf.name, a.leaf.vtep, b.leaf.vtep)
+
+
 class FaultRun:
     def __init__(self, run: Run, scenario: str):
         m, nodes = run.manifest, run.manifest["nodes"]
+        self.tenant = irb.Tenant.from_manifest(m, scenario, LEAF, REMOTE) if scenario in irb.FAULTS else None
         self.run, self.overlay, self.scenario = run, m["overlay"], scenario
         self.uplinks = tuple(sorted((Uplink(link["b_if"], link["a"], link["a_if"], link["a_ip"]) for link in m["links"]
                                      if link["b"] == LEAF and nodes[link["a"]]["role"] == "spine"),
@@ -100,6 +115,8 @@ class FaultRun:
         if scenario in L2_FAULTS:
             ends = "router_id" if scenario == "vtep-withdraw" else "vtep"
             self.control = (LEAF, nodes[LEAF][ends], nodes[REMOTE][ends])
+        if self.tenant:
+            self.probe, self.control = irb_flows(self.tenant)
         self.static = m.get("static")
         self.payload, self.pmtu = probe.PAYLOAD_BYTES, None
         if scenario == "mtu-too-small":
@@ -150,6 +167,16 @@ class FaultRun:
         finally:
             event["end_s"] = round(time.monotonic() - self.origin, 3)
         return event["ok"]
+
+    def warm_gateways(self) -> bool:
+        if not self.tenant:
+            return True
+        pings = [(a.host, (*GATEWAY_PING, "-I", a.ip, a.gateway)) for a in (self.tenant.local, self.tenant.remote)]
+        first = len(self.events)
+        for node, argv in pings:
+            self.act(node, argv, strict=False)
+        return self.add("fault.gateway", all(e["ok"] for e in self.events[first:]), ",".join(node for node, _ in pings),
+                        {"exit": 0, "pings": [[node, *argv] for node, argv in pings]}, self.events[first:])
 
     def poll_check(self, check_id: str, node: str, expected: object, observe: Callable[[], object],
                    ok: Callable[[object], bool] | None = None, deadline: float | None = None) -> bool:
@@ -466,6 +493,33 @@ def plan_vtep_withdraw(lab: FaultRun) -> Plan | None:
                    lab.unreachable)
 
 
+def irb_plan(lab: FaultRun, actions: list[Action]) -> Plan | None:
+    t = lab.tenant
+    if not irb.check_state(lab, t, "before"):
+        return None
+    return Plan("outage", actions, lambda: irb.check_state(lab, t, "during", EVPN_WITHDRAW_DEADLINE_S),
+                lambda: irb.check_state(lab, t, "after", probe.RESTORE_BOUND_S))
+
+
+def plan_l3vni_unbind(lab: FaultRun) -> Plan | None:
+    t = lab.tenant
+    vrf = f"vrf {t.vrf}"
+    return irb_plan(lab, [Action(t.local.leaf.name, vtyconf(vrf, f"no vni {t.l3vni}"), vtyconf(vrf, f"vni {t.l3vni}"))])
+
+
+def plan_l3rt_mismatch(lab: FaultRun) -> Plan | None:
+    t = lab.tenant
+    path = (f"router bgp {t.local.leaf.asn} vrf {t.vrf}", "address-family l2vpn evpn")
+    lines = [f"route-target import {t.alternate}", f"no route-target import {t.l3rt}"]
+    return irb_plan(lab, [Action(t.local.leaf.name, vtyconf(*path, line), vtyconf(*path, undo(line))) for line in lines])
+
+
+def plan_type5_withdraw(lab: FaultRun) -> Plan | None:
+    x = lab.tenant.external
+    path, line = (f"router bgp {x.ce_asn}", "address-family ipv4 unicast"), f"no network {x.approved}"
+    return irb_plan(lab, [Action(x.ce, vtyconf(*path, line), vtyconf(*path, undo(line)))])
+
+
 SCENARIOS: dict[str, Callable[[FaultRun], Plan | None]] = {
     "active-uplink-down": plan_active_uplink,
     "both-uplinks-down": plan_both_uplinks,
@@ -477,6 +531,9 @@ SCENARIOS: dict[str, Callable[[FaultRun], Plan | None]] = {
     "imet-withdraw": plan_imet_withdraw,
     "rt-mismatch": plan_rt_mismatch,
     "vtep-withdraw": plan_vtep_withdraw,
+    "l3vni-unbind": plan_l3vni_unbind,
+    "l3rt-mismatch": plan_l3rt_mismatch,
+    "type5-withdraw": plan_type5_withdraw,
 }
 
 
@@ -507,7 +564,7 @@ def _inject(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan) -> None
             for s in streams.values():
                 s.wait_streak(stream.marks["injected"], probe.SUSTAINED_REPLIES, deadline)
     except Exception as exc:
-        if not applied or lab.scenario not in L2_FAULTS:
+        if not applied or lab.scenario not in STATEFUL:
             raise
         failure = exc
     finally:
@@ -587,10 +644,11 @@ def fault(run: Run, scenario: str) -> list[dict]:
                 if lab.control:
                     node, src, dst = lab.control
                     streams["control"] = probe.Stream(run, node, src, dst, lab.dir / "control.log")
+                warmed = lab.warm_gateways()
                 for name, s in streams.items():
                     if not s.wait_streak(lab.origin, probe.SUSTAINED_REPLIES, lab.origin + BASELINE_DEADLINE_S):
                         raise TimeoutError(f"{name} baseline did not stabilize before the injection deadline")
-                plan = SCENARIOS[scenario](lab)
+                plan = SCENARIOS[scenario](lab) if warmed else None
                 if plan:
                     _inject(lab, streams, plan)
             except Exception as exc:
