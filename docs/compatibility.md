@@ -1,6 +1,6 @@
 # Compatibility and evidence
 
-These observations come from one x86-64 Linux host. They cover [Phase 0](../labs/00-compatibility/README.md), [Lab 01](../labs/01-l3-clos/README.md) and [Lab 02](../labs/02-static-vxlan/README.md). Other kernels and FRR releases remain untested.
+These observations come from one x86-64 Linux host. They cover [Phase 0](../labs/00-compatibility/README.md), [Lab 01](../labs/01-l3-clos/README.md), [Lab 02](../labs/02-static-vxlan/README.md) and [Lab 03](../labs/03-evpn-l2/README.md). Other kernels and FRR releases remain untested.
 
 ## Tested stack
 
@@ -11,12 +11,12 @@ These observations come from one x86-64 Linux host. They cover [Phase 0](../labs
 | Access | Local Docker socket, setuid-root Containerlab with `clab_admins` membership |
 | Automation | Python 3.11.13, GNU Make 4.3, [Python dependencies](../requirements.txt) |
 | Routers | FRR `10.7.1_git` with bgpd and Zebra, iproute2 6.15.0 |
-| Hosts | netshoot v0.15, iproute2 6.18.0 |
+| Hosts | netshoot v0.15, iproute2 6.18.0, iputils arping 20250605 |
 | Packet tools on both images | iputils ping 20250605, tcpdump 4.99.6, libpcap 1.10.6 |
 
 [versions.env](../versions.env) pins both base image digests. The build copies the packet tools into the FRR image and normalizes timestamps. Docker can show the Unix epoch as the image creation date. Two uncached builds with this builder gave the same local image ID for each target. See `preflight.json` for the base pins and `collect/<timestamp>/metadata.json` for the running image IDs.
 
-Preflight checks network namespaces, IPv4 multipath and available kernel modules, including built-in support. Phase 0 also checks `CONFIG_BRIDGE_VLAN_FILTERING`. An unreadable kernel configuration produces a warning. A known disabled option blocks Phase 0 deployment. Lab 02 uses an ordinary bridge and a fixed VNI. Phase 0 uses VLAN filtering, a VXLAN device with `external vnifilter` and a bridge VLAN tunnel map.
+Preflight checks network namespaces, IPv4 multipath and available kernel modules, including built-in support. Lab 02 uses an ordinary bridge and a fixed VNI. Phase 0 and Lab 03 use a VLAN-filtering bridge, a VXLAN device with `external vnifilter` and a bridge VLAN tunnel map. A known disabled `CONFIG_BRIDGE_VLAN_FILTERING` blocks both EVPN labs. An unreadable kernel configuration produces a warning. Lab 03 also checks for `8021q` before deploying the temporary VLAN interfaces.
 
 ## Read one packet
 
@@ -45,8 +45,9 @@ The [fault runner](../scripts/fault.py) starts a source-bound numbered ping at a
 - With both uplinks down, the runner allows one second to settle, then requires silence, a failed route lookup, no escaping packet and a working control from a spine. Recovery starts at repair. The restoration budget is 60 seconds.
 - With one EVPN session shut, the host stream must show no loss. The surviving RR supplies the route while both IPv4 next hops remain installed.
 - In Lab 02, host A must lose contact with B while a separate ping from leaf1 to leaf2 continues to reach the remote VTEP. After a one-second settling period, at least three host probes must go unanswered. Recovery must start within 60 seconds of the first repair command and continue for 20 consecutive replies. Only the MTU fault uses full-size tenant probes. It also checks four small exchanges through the tunnel.
+- In Lab 03, IMET withdrawal must stop broadcast ARP while the stream to B's known MAC continues without loss. The import RT and VTEP faults use the same outage and recovery criteria as Lab 02. A separate leaf-to-leaf stream must stay up. It uses the router ID loopbacks when the remote VTEP route is withdrawn and the VTEP loopbacks otherwise.
 
-Lab 02 uses the same injection and repair boundaries for both streams. Compare sequence counts within each stream. During an ARP stall, the host may send fewer numbered probes than the VTEP. Repeated `ping -O` notices for sequence N can precede a single successful send of N+1. When N+1 has no reply, the parser uses the last such notice to estimate its send time and includes it in `estimated_sends`. A reply that misses the one-second deadline counts as lost and is also marked late.
+Labs 02 and 03 use the same injection and repair boundaries for both streams. Compare sequence counts within each stream. During an ARP stall, the host may send fewer numbered probes than the VTEP. Repeated `ping -O` notices for sequence N can precede a single successful send of N+1. When N+1 has no reply, the parser uses the last such notice to estimate its send time and includes it in `estimated_sends`. A reply that misses the one-second deadline counts as lost and is also marked late.
 
 To replay a run, read `timing` in `probe.json` and `control.json`. Subtract each stream's `wall_minus_monotonic_s` from its ping timestamps and use `marks` for the exact window boundaries. A probe sent at or after `stop` falls outside the measurement, even if the last ping summary includes it. The displayed `marks_s` values round to milliseconds. Older runs with only these rounded values can differ by one probe at a boundary.
 
@@ -97,6 +98,36 @@ ip -j route get 10.254.0.12 from 10.254.0.11 oif eth1
 ip -j route get 10.254.0.12 from 10.254.0.11 oif eth2
 ```
 
+## What changed with EVPN bridging?
+
+[Lab 03](../labs/03-evpn-l2/README.md) ran on revision `8cc4dcd`, run `e3034747`. Leaf1 captured A's ARP request for B and the matching reply on its access port. The table counts only those frames. Each of the three captures also paired five full-size echo requests with their replies across the tunnel.
+
+| State on the leaves | Remote Type 2 for B on leaf1 | Access requests / replies | Uplink requests / replies |
+| --- | --- | ---: | ---: |
+| No SVI, after A and B exchanged frames | MAC only | 1 / 1 | 1 / 1 |
+| Each host pinged its local SVI | MAC and MAC/IP | 1 / 1 | 1 / 1 |
+| ARP suppression enabled on both VXLAN ports | MAC and MAC/IP | 1 / 1 | 0 / 0 |
+
+The last request received an answer on leaf1. To see what still floods, we ran a separate comparison at `7a78e7c`, run `e3035450`. Both leaves had suppression enabled and knew B's binding. Neither knew `192.168.10.254`. A sent three broadcast ARP requests for that unused address. All three appeared on leaf1's access port, crossed VNI 10010 and reached leaf2's access port. None received an answer. This extra probe runs outside the normal verification sequence.
+
+Removing the [temporary interfaces](adr/0002-vxlan-device.md#why-lab-03-adds-the-svi-temporarily) withdrew the MAC/IP routes. Each fault in run `e3034747` started and ended with the MAC-only routes and normal flooding.
+
+| Scenario | Host loss during fault | Control loss during fault | Host loss during repair | Host recovery |
+| --- | ---: | ---: | ---: | ---: |
+| `imet-withdraw` | 0/82 | 0/82 | 0/20 | No loss |
+| `rt-mismatch` | 38/39 | 0/39 | 0/20 | 0.059 s |
+| `vtep-withdraw` | 38/39 | 0/39 | 2/22 | 0.311 s |
+
+- With flooding disabled for VNI 10010 on leaf2, three broadcast requests reached leaf1. Neither uplink carried them. In the same eight-second capture, 77 unicast echo pairs crossed the tunnel. The probe counters span the longer interval between injection and repair.
+- Changing leaf1's import RT left B's route valid in the global EVPN table. It disappeared from the VNI and the kernel FDB. Withdrawing the [VTEP loopback](concepts/underlay-overlay.md) made the next hop unreachable on both reflectors. Leaf1 lost the remote routes globally in this case.
+- In each outage, one early probe succeeded and all 29 probes after the settling period failed. Both repairs restored traffic. All three control streams also stayed up during repair. Timings describe this run on the tested host.
+
+### Duplicate MAC observation
+
+In a separate disposable deployment at `618f2fd`, run `e3030939`, both hosts used MAC `02:00:00:00:ee:03` with their distinct IP addresses. Each sent 12 broadcast ARP requests for an unused address. The streams started half a second apart and overlapped. Both leaves reported `isDuplicate: true` and `detectionCount: 5` in `show evpn mac vni 10010 json`. The original host MACs were restored before teardown.
+
+This records duplicate detection on the pinned build. It does not test a controlled MAC move or prove traffic was blocked. Normal verification leaves the host MACs unchanged.
+
 ## Why check both sides of a repair?
 
 In a separate Lab 01 `spine-down` trace, the stream lost 0 of 22 probes during the cut and 11 of 32 after repair started. On leaf1 the two next hops returned before the restored spine had a route to leaf2. The first sustained reply came 1.267 seconds after the first repair command started.
@@ -133,11 +164,14 @@ Each run has its own `artifacts/<lab>/<run-id>/` directory outside Git.
 | `run.json`, `manifest.json`, `topology.clab.yml` | Lifecycle history, input hashes, node addresses, links and the deployed configuration |
 | `preflight.json`, `deploy.log`, `destroy.log` | Privileges, versions, image IDs and Containerlab diagnostics |
 | `results.json` | Baseline and per-fault events with each expected result, observation, decision and evidence path |
-| `verify/<timestamp>/` | FRR and kernel command output, pings and the Phase 0 or Lab 02 captures |
+| `verify/<timestamp>/` | FRR and kernel output, pings and captures. In Lab 03, compare `leaf1/arp.first-exchange/`, `leaf1/arp.svi-exchange/` and `leaf1/arp.suppressed-exchange/`. |
+| `cold-imet.json` | Lab 03 integration checks both leaves before the first tenant packet. |
+| `join.json` | The separate third-VTEP test records VNI membership and points to the checks for each phase. |
 | `fdb/` | Lab 02's second integration deployment records the FDB on both leaves before the first host ping and after verification. |
 | `origin/` | On the second Phase 0 integration deployment, the two reflectors and leaf2 before traffic, after MAC learning, after withdrawal and after relearning |
 | `host-veths.json` | Host veth interface indexes before and after each integration deployment. A new link can also come from an unrelated concurrent workload. |
 | `faults/<scenario>/<attempt>/` | Probe logs, loss and recovery windows, uplink traces, injection and repair commands |
+| `faults/<scenario>/<attempt>/fault.state.<phase>/` | Lab 03 saves the raw commands and compares `observed.json` with `expected.json` before, during and after the change. |
 | `collect/<timestamp>/` | Version and configuration metadata, command index with exit codes and per-node snapshots |
 
 A failed attempt stays in the history. Check the last event for the current result and the earlier events for a failed baseline or recovery. If a fault leaves the fabric degraded, save `make collect`, tear the run down and deploy a fresh ID.
