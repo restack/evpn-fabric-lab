@@ -61,7 +61,7 @@ class Action:
         return (self.apply, *self.configure)
 
 
-def cut_spine_link(node: str, iface: str) -> Action:
+def cut_link(node: str, iface: str) -> Action:
     cmd = ("ip", "link", "set", "dev", iface)
     return Action(node, (*cmd, "down"), (*cmd, "up"))
 
@@ -363,11 +363,11 @@ class FaultRun:
 
 def plan_active_uplink(lab: FaultRun) -> Plan | None:
     u = lab.trace_uplink("fault.uplink.in-use", lab.uplinks)
-    return u and lab.underlay_plan("recover", [cut_spine_link(u.spine, u.spine_if)], [u])
+    return u and lab.underlay_plan("recover", [cut_link(u.spine, u.spine_if)], [u])
 
 
 def plan_both_uplinks(lab: FaultRun) -> Plan:
-    return lab.underlay_plan("outage", [cut_spine_link(u.spine, u.spine_if) for u in lab.uplinks], list(lab.uplinks),
+    return lab.underlay_plan("outage", [cut_link(u.spine, u.spine_if) for u in lab.uplinks], list(lab.uplinks),
                              [lab.isolated])
 
 
@@ -376,7 +376,7 @@ def plan_spine(lab: FaultRun) -> Plan | None:
     if not u:
         return None
     links = [link for link in lab.run.manifest["links"] if link["a"] == u.spine]
-    actions = [cut_spine_link(u.spine, link["a_if"]) for link in links]
+    actions = [cut_link(u.spine, link["a_if"]) for link in links]
     peers = {link["b_ip"] for link in links}
     offline = ("Active", "Connect", "Idle")
     extra = [lambda: lab.poll_check("fault.spine.isolated", u.spine, {"peers": sorted(peers), "states": offline},

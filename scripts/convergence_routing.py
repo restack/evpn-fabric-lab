@@ -36,17 +36,17 @@ def _scope(m, scenario, spine):
 
 
 def actions(m: dict, scenario: str, spine: str) -> list[Action]:
-    from scripts.fault import Action, cut_spine_link, undo, vtyconf
+    from scripts.fault import Action, cut_link, undo, vtyconf
 
     _scope(m, scenario, spine)
     if scenario == VTEP:
         cuts = []
         for rr in SPINES:
             port = link(m, rr, "leaf2").get("a_if")
-            if (not isinstance(port, str) or not re.fullmatch(r"eth[1-9][0-9]*", port)
+            if (not isinstance(port, str) or not re.fullmatch(r"eth[1-9][0-9]?", port)
                     or sum(row.interface == port for row in node_links(m, rr)) != 1):
                 raise ValueError(f"Invalid or shared {rr} port: {port!r}")
-            cuts.append(cut_spine_link(rr, port))
+            cuts.append(cut_link(rr, port))
         return cuts
 
     tenant = m["irb"]

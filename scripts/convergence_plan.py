@@ -43,7 +43,7 @@ def changes(m: dict, scenario: str, spine: str, tc: Harness):
         cuts = [port.interface for port in fabric_links(m, spine) if scenario == "spine-down" or port.peer == "leaf1"]
         if len(cuts) != (3 if scenario == "spine-down" else 1):
             raise ValueError(f"unexpected fabric ports on {spine}: {cuts}")
-        return [fault.cut_spine_link(spine, port) for port in cuts], ()
+        return [fault.cut_link(spine, port) for port in cuts], ()
     raise ValueError(f"unimplemented fault: {scenario}")
 
 
