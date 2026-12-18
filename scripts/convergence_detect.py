@@ -54,6 +54,8 @@ def _bfd(session, spine):
     peer, = peers
     observed = {key: peer[key] for key in expected}
     _flag(observed, "multihop")
+    if observed["status"] == "down" and peer["diagnostic"] != "control detection time expired":
+        raise ValueError(f"Expected a local BFD timeout, got {peer['diagnostic']!r}")
     return expected, observed
 
 

@@ -94,6 +94,15 @@ def test_bfd_requires_the_correct_leaf_session(tmp_path, lab):
         assert not matches(tmp_path, lab, {("leaf1", BFD): rows}, "bfd-link", "bfd", "spine2")
 
 
+@pytest.mark.parametrize("diagnostic", ["neighbor signaled session down", "ok", None])
+def test_only_a_local_timeout_can_time_bfd_loss(tmp_path, lab, diagnostic):
+    peer = {"peer": "10.0.0.0", "local": "10.0.0.1", "interface": "eth1", "vrf": "default", "multihop": False,
+            "type": "dynamic", "status": "down", "remote-diagnostic": "control detection time expired"}
+    if diagnostic is not None:
+        peer["diagnostic"] = diagnostic
+    assert not matches(tmp_path, lab, {("leaf1", BFD): [peer]}, "bfd-link", "bfd")
+
+
 def test_missing_failed_link_cannot_look_like_peer_loss(tmp_path, lab):
     lab["links"] = [row for row in lab["links"] if (row["a"], row["b"]) != ("spine1", "leaf1")]
     summary = snapshot(tmp_path).responses["leaf1", IPV4]
