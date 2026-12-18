@@ -1881,3 +1881,36 @@ def test_collect_convergence_preserves_tenant_border_and_mobility_state(host, tm
         assert "ip -d -j link show" in commands[node]
     assert "tc -s -j filter show dev eth2 ingress" in commands["leaf1"]
     assert "tc -s -j filter show dev eth1 ingress" in commands["spine2"]
+
+
+@pytest.mark.parametrize(("scenario", "control"), [
+    ("active-uplink-down", "C to local gateway"),
+    ("spine-down", "C to local gateway"),
+    ("overlay-peer-down", "C to local gateway"),
+    ("silent-link", "C to local gateway"),
+    ("bfd-link", "C to local gateway"),
+    ("vtep-down", "A to approved CE"),
+    ("l3rt-mismatch", "C to D"),
+    ("mtu-too-small", "small A to B"),
+    ("vni-mismatch", "A to B"),
+    ("mac-move", "A to B"),
+    ("type5-withdraw", "A to B"),
+])
+def test_convergence_control_labels(scenario, control):
+    for phase in ("fault", "repair"):
+        check = probe_window("control", "hostc" if control.startswith("C") else "hosta", phase, 41, 0)
+        assert f"0/41 {control} control probes" in lab.observation(check, "07-failure-convergence", scenario)
+
+
+def test_convergence_stretched_summary_includes_both_blocked_destinations():
+    flows = {"e to f": {"host": "hoste"}, "c to approved": {"host": "hostc"}, "c to rejected": {"host": "hostc"}}
+    seen = {key: {"ping": {"transmitted": 3, "received": 0}} for key in flows}
+    seen["e to f"]["ping"]["received"] = 3
+    check = {"id": "convergence.wire.stretched", "node": "leaf1", "expected": {"flows": flows},
+             "observed": {"flows": seen, "vnis": [10210], "stray": [], "unpinned": []}}
+    line = lab.observation(check, "07-failure-convergence", None)
+    assert "hoste (e to f) received 3/3 replies on VNI 10210" in line
+    assert "hostc (c to approved) received 0/3 replies" in line
+    assert "hostc (c to rejected) received 0/3 replies" in line
+    del seen["c to rejected"]
+    assert lab.observation(check, "07-failure-convergence", None) is None

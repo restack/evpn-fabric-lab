@@ -80,6 +80,12 @@ ROUTE_KINDS = {
     "overlay.type2-paths": "MAC-only Type 2", "svi.macip-paths": "MAC/IP Type 2", "overlay.type3-paths": "IMET Type 3",
     "irb.type2-macip": "MAC/IP Type 2", "irb.type5-paths": "IP prefix Type 5", "tenants.type2": "Type 2",
 }
+CONVERGENCE_CONTROLS = {
+    "active-uplink-down": "C to local gateway", "spine-down": "C to local gateway", "overlay-peer-down": "C to local gateway",
+    "silent-link": "C to local gateway", "bfd-link": "C to local gateway",
+    "vtep-down": "A to approved CE", "l3rt-mismatch": "C to D", "mtu-too-small": "small A to B",
+    "vni-mismatch": "A to B", "mac-move": "A to B", "type5-withdraw": "A to B",
+}
 CONTROL_FLOWS = {
     "vtep-withdraw": "router ID control probes", "type5-withdraw": "internal host control probes",
     "tenant-import-withdraw": "other tenant C to D control probes",
@@ -606,6 +612,23 @@ def resolved(flows: dict, resolution: dict) -> list[str]:
     return parts
 
 
+def stretched_line(flows: dict, seen: dict, vni: int) -> str | None:
+    if flows.keys() != seen.keys():
+        return None
+    answered, blocked = [], []
+    for name in sorted(flows):
+        match flows[name], seen[name]:
+            case {"host": str(host)}, {"ping": {"transmitted": int(sent), "received": int(got)}} if sent > 0:
+                line = f"{host} ({name}) received {got}/{sent} replies"
+                if got == sent:
+                    answered.append(f"{line} on VNI {vni}")
+                elif got == 0:
+                    blocked.append(line)
+    if len(seen) == 3 and len(answered) == 1 and len(blocked) == 2:
+        return ". ".join(answered + blocked)
+    return None
+
+
 def external_line(node: str, flows: dict, seen: dict, vni: int, taps: dict) -> str | None:
     answered, blocked = [], []
     for name in sorted(seen):
@@ -788,7 +811,10 @@ def observation(check: dict, lab: str, scenario: str | None) -> str | None:
             phase = "during the fault" if check["id"].endswith(".fault") else "after repair"
             flow = "probes"
             if check["id"].startswith("fault.control."):
-                flow = CONTROL_FLOWS.get(scenario, "VTEP control probes")
+                if LABS[lab].convergence and scenario in CONVERGENCE_CONTROLS:
+                    flow = f"{CONVERGENCE_CONTROLS[scenario]} control probes"
+                else:
+                    flow = CONTROL_FLOWS.get(scenario, "VTEP control probes")
             line = f"{node} lost {lost}/{count} {flow} {phase} ({duplicates} duplicates)"
             if (LABS[lab].case or LABS[lab].tenant_case) and check["id"] == "fault.probe.fault":
                 line += irb_outage(check["expected"], window)
@@ -871,6 +897,10 @@ def observation(check: dict, lab: str, scenario: str | None) -> str | None:
                         return None
                     lines.append(line)
             return "\n  ".join(lines) or None
+        case "convergence.wire.stretched", {"flows": {**flows}}, {
+            "flows": {**seen}, "vnis": [int(vni)], "stray": [], "unpinned": []
+        }:
+            return stretched_line(flows, seen, vni)
         case "tenants.wire.isolation", {"streams": {**streams}}, {"streams": {**seen}, "stray": [], "unpinned": []}:
             return tenants_wire_line(node, streams, seen)
         case "ce.import", _, {
