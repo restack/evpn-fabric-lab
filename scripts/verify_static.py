@@ -25,7 +25,7 @@ def checks(session: Session) -> list[dict]:
     first, second = nodes(manifest, "host")
     results = [_no_evpn(session, node) for node in routers]
     results += [_vxlan_inventory(session, node) for node in routers]
-    results += [_link_mtu(session, node) for node in sorted(manifest["nodes"])]
+    results += [link_mtu(session, "static.link-mtu", node) for node in sorted(manifest["nodes"])]
     for leaf in leaves:
         results += [_bridge(session, leaf), _vxlan_device(session, leaf)]
     results += [_fdb(session, "static.fdb-before-traffic", leaf) for leaf in leaves]
@@ -89,7 +89,7 @@ def _vxlan_inventory(session: Session, node: str) -> dict:
     return session.check("static.vxlan-inventory", node, expected, probe)
 
 
-def _link_mtu(session: Session, node: str) -> dict:
+def link_mtu(session: Session, check_id: str, node: str) -> dict:
     expected = _ports(session.manifest, node)
 
     def probe() -> tuple[bool, Any]:
@@ -97,7 +97,7 @@ def _link_mtu(session: Session, node: str) -> dict:
         observed = {port: mtus.get(port) for port in expected}
         return observed == expected, observed
 
-    return session.check("static.link-mtu", node, expected, probe)
+    return session.check(check_id, node, expected, probe)
 
 
 def _bridge(session: Session, leaf: str) -> dict:

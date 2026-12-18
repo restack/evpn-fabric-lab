@@ -1,16 +1,93 @@
 from __future__ import annotations
 
+import signal
 from ipaddress import IPv4Network
 from typing import TYPE_CHECKING
 
-from scripts import verify_irb_routes, verify_overlay
-from scripts.verify_static import _ports, _up
-from scripts.verify_underlay import node_links
+from scripts import verify_ce, verify_irb_routes, verify_irb_wire, verify_overlay, verify_underlay, verify_vrf
+from scripts.runtime import LABS, Interrupted, handling, interrupt
+from scripts.verify_static import _ports, _up, link_mtu
+from scripts.verify_underlay import PING_COUNT, node_links, nodes, ping
 
 if TYPE_CHECKING:
     from scripts.verify import Session
 
 LEARNED = ("REACHABLE", "STALE", "DELAY", "PROBE")
+
+
+def checks(session: Session) -> list[dict]:
+    manifest = session.manifest
+    lab = manifest["lab"]
+    irb = manifest.get("irb")
+    case = LABS[lab].case
+    if not case or manifest.get("overlay") != "ibgp" or not isinstance(irb, dict) or irb.get("case") != case:
+        raise ValueError(f"{lab} needs its own IRB manifest and the ibgp overlay")
+    access = irb.get("access")
+    hosts = {"leaf1": "hosta", "leaf2": "hostb"}
+    if not isinstance(access, dict) or set(access) != set(hosts) or any(
+        not isinstance(access[leaf], dict) or access[leaf].get("host") != host for leaf, host in hosts.items()
+    ):
+        raise ValueError(f"{lab} needs one access segment on each host leaf")
+    external = irb.get("external")
+    leaves = set(nodes(manifest, "leaf"))
+    border = leaves - access.keys()
+    ce = nodes(manifest, "ce")
+    if case == "external":
+        valid = (isinstance(external, dict) and len(border) == 1 and external.get("border") in border
+                 and ce == [external.get("ce")])
+    else:
+        valid = "external" in irb and external is None and not border and not ce
+    if not valid or not access.keys() <= leaves:
+        raise ValueError(f"{lab} has inconsistent border and CE membership")
+    results: list[dict] = []
+    try:
+        with handling(interrupt, signal.SIGTERM):
+            _sequence(session, results)
+    except KeyboardInterrupt as exc:
+        raise Interrupted(results + getattr(exc, "checks", [])) from exc
+    return results
+
+
+def _sequence(session: Session, results: list[dict]) -> None:
+    manifest = session.manifest
+    irb = manifest["irb"]
+    stretched = irb["case"] == "stretched"
+    results.extend(verify_underlay.checks(session))
+    results.extend(link_mtu(session, "irb.link-mtu", node) for node in nodes(manifest, "spine", "ce"))
+    results.extend(verify_overlay._sessions(session, node) for node in nodes(manifest, "spine", "leaf"))
+    for leaf in nodes(manifest, "leaf"):
+        results.extend(verify_vrf.checks(session, leaf))
+        results.append(imet(session, leaf))
+        if stretched:
+            results.append(verify_overlay._flood(session, leaf))
+    if not all(c["passed"] for c in results):
+        return
+
+    if stretched:
+        results.extend(verify_irb_wire.gateways(session))
+    else:
+        results.extend(_prime(session, segment) for segment in irb["access"].values())
+    for leaf in irb["access"]:
+        results.append(gateway(session, leaf))
+        results.append(local_mac(session, leaf))
+        if stretched:
+            (remote,) = (name for name in irb["access"] if name != leaf)
+            host = irb["access"][remote]["host"]
+            prefix = f"[2]:[0]:[48]:[{manifest['nodes'][host]['mac']}]"
+            results.append(verify_overlay._reflected(session, "overlay.type2-paths", leaf, remote, 2, prefix))
+            results.append(verify_overlay._remote_mac(session, leaf, remote, host))
+    results.extend(verify_irb_routes.checks(session))
+    if irb["external"]:
+        results.extend(verify_ce.checks(session))
+    if all(c["passed"] for c in results):
+        results.extend(verify_irb_wire.checks(session))
+
+
+def _prime(session: Session, segment: dict) -> dict:
+    host = segment["host"]
+    src, dst = session.manifest["nodes"][host]["ip"], segment["gateway"]
+    expected = {"src": src, "dst": dst, "received": PING_COUNT}
+    return session.check("irb.gateway-ping", host, expected, lambda: ping(session, host, src, dst))
 
 
 def imet(session: Session, viewer: str) -> dict:
