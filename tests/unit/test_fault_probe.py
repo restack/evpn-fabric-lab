@@ -350,3 +350,12 @@ def test_stream_binds_overlapping_sources_to_their_nodes_with_distinct_patterns(
         assert process.argv[2] == f"clab-t-{node}"
         assert process.argv[process.argv.index("-p") + 1] == pattern
         assert process.argv[-3:] == ["-I", "192.168.10.11", "192.168.20.12"]
+
+
+def test_stream_selects_distinct_echo_identifiers_to_exercise_the_bond(tmp_path, monkeypatch):
+    started = spawn(monkeypatch, "pid 7\n", None)
+    for ident in (1110, 1112):
+        Stream(FakeRun(), "hostb", "192.168.10.12", "192.168.10.11", tmp_path / f"{ident}.log", identifier=ident)
+    assert [p.argv[p.argv.index("-e") + 1] for p in started] == ["1110", "1112"]
+    for p in started:
+        assert p.argv[-3:] == ["-I", "192.168.10.12", "192.168.10.11"]

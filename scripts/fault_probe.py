@@ -231,11 +231,12 @@ def assess(probes: list[Probe], marks: Marks, expect: Outcome, *,
 
 class Stream:
     def __init__(self, run: Run, node: str, src: str, dst: str, log: Path, payload: int = PAYLOAD_BYTES,
-                 pmtu: str | None = None, pattern: str | None = None):
+                 pmtu: str | None = None, pattern: str | None = None, *, identifier: int | None = None):
         self.run, self.node, self.dst, self.log = run, node, dst, log
         argv = ["docker", "exec", run.container(node), "sh", "-c", 'echo "pid $$"; exec "$@"', "sh",
                 "ping", "-n", "-D", "-O", "-i", f"{INTERVAL_S:g}", "-W", f"{REPLY_DEADLINE_S:g}",
                 "-s", str(payload), *(["-M", pmtu] if pmtu else []), *(["-p", pattern] if pattern else []),
+                *(["-e", str(identifier)] if identifier is not None else []),
                 "-c", str(int(MAX_STREAM_S / INTERVAL_S)), "-I", src, dst]
         self.wall_minus_monotonic = time.time() - time.monotonic()
         self.marks: Marks = {"start": time.monotonic()}
