@@ -77,3 +77,11 @@ A 1472-byte ping payload fills a 1500-byte IPv4 packet with an 8-byte ICMP heade
 The uplink capture reports a 1564-byte Ethernet frame. The outer Ethernet header adds another 14 bytes outside the IP MTU. A 1600-byte fabric MTU leaves 50 bytes of headroom. At 1500, the largest inner IPv4 packet that fits is 1450 bytes.
 
 The tunnel sets the outer Don't Fragment (DF) bit independently of the inner DF bit. A full-size request with `ping -M do` tests the normal path. After an ICMP fragmentation-needed message, Linux can reject later sends using its cached path MTU. The [`-M probe` option](https://man7.org/linux/man-pages/man8/ping.8.html) keeps sending DF probes past that local check. This lets the MTU experiment observe where each large request stops.
+
+Read the [two frames from the MTU fault](../../tests/fixtures/static-mtu.pcap) on leaf1's access port.
+
+```bash
+tcpdump -nn -r tests/fixtures/static-mtu.pcap
+```
+
+Request 27 has identifier 56039. The next frame reports `need to frag (mtu 1450)`. Its source address is B's IP, even though the large request never left leaf1. Expand the ICMP type 3, code 4 message in Wireshark to see the quoted request with the same identifier and sequence. Compare it with the [uplink evidence](../compatibility.md#where-the-static-tunnel-stopped-forwarding) before concluding where the packet stopped.

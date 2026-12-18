@@ -68,6 +68,22 @@ In the Phase 0 spine test, the runner first saw just the surviving reflector's T
 
 The current runner also [tests each restored path](../labs/01-l3-clos/README.md#check-both-paths-after-repair) in all six underlay fault trials. The primary stream continues during this check, so a new run can record more probes in its repair window than this earlier sample. Each set of three tagged VTEP requests must elicit three matching replies. The timing and loss figures still come from the primary stream.
 
+### Where the static tunnel stopped forwarding
+
+[Lab 02](../labs/02-static-vxlan/README.md) ran all three scenarios in sequence at `435763c`, run `l2011001`. The host stream ran from A to B. The control ran from `10.254.0.11` to `10.254.0.12`. Counts show losses over numbered probes. Recovery time starts with the first repair command.
+
+| Scenario | Host loss during fault | VTEP loss during fault | Host loss during repair | Host recovery |
+| --- | ---: | ---: | ---: | ---: |
+| `flood-entry-down` | 19/19 | 0/79 | 0/20 | 0.241 s |
+| `vni-mismatch` | 79/80 | 0/80 | 0/20 | 0.066 s |
+| `mtu-too-small` | 82/82 | 0/82 | 2/22 | 0.248 s |
+
+The VTEP stream also lost no probes during repair. These are individual observations on one host. The packet captures cover eight seconds within each fault. The longer probe windows include the commands that change the configuration.
+
+- Without the flood entry, eight ARP requests reached leaf1's access port. Neither uplink carried them to leaf2. Five late host replies missed the one-second deadline.
+- Request 21 succeeded 43 ms after injection started, before leaf2 disabled VNI 10010. After the settling period, all 69 numbered probes went unanswered. Leaf2 received 77 requests in VNI 10010 during capture. None reached B's port. The four reverse probes from B left in VNI 10011.
+- With the fabric MTU at 1500, leaf1 saw 77 full-size DF requests and 77 matching ICMP errors advertising 1450. [One recorded pair](../tests/fixtures/static-mtu.pcap) shows the request quoted in the error. The two uplinks carried four small exchanges, no oversized packets and no fragments. After restoration, the normal `ping -M do -s 1472` passed five times.
+
 ## Why check both sides of a repair?
 
 In a separate Lab 01 `spine-down` trace, the stream lost 0 of 22 probes during the cut and 11 of 32 after repair started. On leaf1 the two next hops returned before the restored spine had a route to leaf2. The first sustained reply came 1.267 seconds after the first repair command started.
