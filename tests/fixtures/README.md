@@ -105,3 +105,36 @@ jq -n --arg t2 "vtysh -c 'show bgp l2vpn evpn route detail type 2 json'" \
 ```
 
 On a fresh deployment, check the decoded JSON beside each capture for the first echo request. The identifier, uplink and frame number can change.
+
+## Lab 05 overlapping tenants
+
+[The replay tests](../unit/test_tenant_recordings.py) use the first completed verification of each preview deployment. Both previews used the versions of `verify.py`, `verify_tenants.py`, `verify_tenants_links.py` and `verify_tenants_routes.py` in `adbc124` over the revisions below.
+
+| Directory | Revision | Run | Verification | ICMP IDs for A and C |
+| --- | --- | --- | --- | --- |
+| `tenants/routed` | `2f7db17` | `t5r778c5a15` | `20261218T130044473930Z` | 30071 and 7692 |
+| `tenants/stretched` | `363c68b` | `t5s3422c10c` | `20261218T130141913216Z` | 36049 and 56202, broadcasts 36050 and 56203 |
+
+Each directory holds six original pcaps from one capture window. Follow requests 1–3 through `leaf1-eth1.pcap` to `leaf2-eth3.pcap` (A to B, aa) and `leaf2-eth4.pcap` (C to D, cc). Each payload retains the 16-byte ping timestamp and 40 pattern bytes. Routed requests cross VNIs 50001 and 50002 with inner TTL 63 and arrive with TTL 62. Stretched requests keep TTL 64 on VNIs 10010 and 10110. Broadcasts start at uplink frames 9 and 20.
+
+`evidence.json` retains the recorded capture counters, timing and ping results. The tests render fresh manifests and flip one timestamp bit on D's decoded trace for a negative control. `tenants/foreign-import.json` holds the four leaf1 FRR replies from the routed policy experiment. Tenant A preferred its own route to `192.168.20.12/32` but also imported two paths from `10.255.0.12:10120`. Tenant B passed.
+
+To extract the files from the repository root, set `R` and `S` to the routed and stretched run directories. Use runs with a successful first verification and the routed foreign-import experiment. Echo IDs and uplinks can change.
+
+```sh
+for case in routed stretched; do
+    run=$R
+    if [ "$case" = stretched ]; then run=$S; fi
+    v=$(ls -d "$run"/verify/* | head -1)
+    out=tests/fixtures/tenants/$case
+    mkdir -p "$out"
+    for leaf in leaf1 leaf2; do
+        for file in "$v/$leaf/tenants.wire.isolation/"*.pcap; do
+            cp "$file" "$out/$leaf-${file##*/}"
+        done
+    done
+    jq '.[] | select(.id=="tenants.wire.isolation" and .passed)
+        | .observed | {taps, stimuli, stimuli_s, timely}' "$v/checks.json" > "$out/evidence.json"
+done
+jq '.outputs' "$R/foreign-import/both.json" > tests/fixtures/tenants/foreign-import.json
+```
