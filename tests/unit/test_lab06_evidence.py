@@ -143,3 +143,70 @@ def test_state_replay_rejects_inconsistent_evidence(tmp_path, trials, fabric, da
     save(folder / "checks.json", event["checks"])
     with pytest.raises((AssertionError, KeyError, ValueError)):
         convergence_states.check_states(tmp_path, fabric, event)
+
+
+@pytest.mark.parametrize("name", ["member1-down", "member2-down", "df-preference"])
+def test_measured_packet_paths_and_clock(trials, fabric, name):
+    _, event = injected(trials, name)
+    lab06.check_fault(trials, fabric, event)
+
+
+@pytest.mark.parametrize("damage", [
+    "recovery", "selection", "contract", "clock", "log", "paths", "wrong member", "broadcast",
+    "duplicate", "unrecognized", "missing control", "capture", "reflected", "incomplete",
+])
+def test_path_replay_rejects_an_edited_trial(tmp_path, trials, fabric, damage):
+    name = "member1-down"
+    path = "faults/" + name
+    shutil.copytree(trials / path, tmp_path / path)
+    folder, event = injected(tmp_path, name)
+    checks = {c["id"]: c for c in event["checks"]}
+
+    def change_check(key, **changes):
+        check = checks[key]
+        check["observed"].update(changes)
+        save(tmp_path / check["evidence"], {k: check[k] for k in ("expected", "observed")})
+
+    if damage == "recovery":
+        stream = read(folder / "probe.json")
+        stream["result"]["fault"][2]["recovery_s"] = 0.0
+        checks["fault.probe.fault"]["observed"]["recovery_s"] = 0.0
+        save(folder / "probe.json", stream)
+    elif damage == "selection":
+        change_check("fault.path-confirmation", probe="eth2", control="eth1")
+    elif damage == "contract":
+        rules = read(folder / "contract.json")
+        rules["flows"]["control"]["interval_s"] = 1.0
+        save(folder / "contract.json", rules)
+    elif damage == "clock":
+        stream = read(folder / "control.json")
+        stream["timing"]["marks"]["inject"] += 0.01
+        save(folder / "control.json", stream)
+    elif damage == "log":
+        p = folder / "probe.log"
+        p.write_text(p.read_text().replace("0xa6", "0xb6"))
+    elif damage == "paths":
+        p = folder / "probe.paths.json"
+        rows = read(p)
+        rows[0]["reply"] = "eth2"
+        save(p, rows)
+    elif damage == "wrong member":
+        change_check("fault.members", during=["eth1"])
+    elif damage == "broadcast":
+        change_check("fault.wire", df_member="eth1")
+    elif damage == "duplicate":
+        event["checks"].append(event["checks"][0])
+    elif damage == "unrecognized":
+        event["checks"].append(dict(event["checks"][0], id="fault.unknown"))
+    elif damage == "missing control":
+        event["checks"].remove(checks["fault.control.repair"])
+    elif damage == "capture":
+        save(folder / "capture.json", {})
+    elif damage == "reflected":
+        change_check("fault.wire", reflections=1)
+    else:
+        p = folder / "wire/hosta-eth2.pcap"
+        p.write_bytes(p.read_bytes()[:-1])
+    save(folder / "checks.json", event["checks"])
+    with pytest.raises((AssertionError, KeyError, ValueError)):
+        lab06.check_fault(tmp_path, fabric, event)

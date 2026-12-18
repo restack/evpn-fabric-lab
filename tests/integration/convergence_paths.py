@@ -4,8 +4,9 @@ import re
 from pathlib import Path
 
 from scripts import convergence, convergence_capture, convergence_mtu, convergence_paths, convergence_state
-from scripts import convergence_timing, fault, fault_probe
+from scripts import convergence_timing, fault, fault_probe, mh_paths, verify_mh_wire
 from scripts.convergence import matches
+from scripts.multihoming import Segment
 
 
 def _read(path: Path):
@@ -36,9 +37,9 @@ def _ping(log: Path, flow: convergence.Flow) -> str:
     return text
 
 
-def check_paths(path: Path, manifest: dict, event: dict) -> None:
+def check_paths(path: Path, manifest: dict, event: dict, *, segment: Segment | None = None) -> None:
     scenario = event["scenario"]
-    flows = convergence.flows(manifest, scenario)
+    flows = mh_paths.flows(segment) if segment else convergence.flows(manifest, scenario)
     checks = {c["id"]: c for c in event["checks"]}
     assert len(checks) == len(event["checks"])
     attempt = Path(checks["fault.capture"]["evidence"]).parent
@@ -57,31 +58,40 @@ def check_paths(path: Path, manifest: dict, event: dict) -> None:
 
     contract = _read(folder / "contract.json")
     origin = contract["origin_monotonic_s"]
-    assert matches(contract, {
+    expected = {
         "scenario": scenario, "origin_monotonic_s": origin,
         "flows": {k: convergence_timing.contract(v, scenario) for k, v in flows.items()},
         "phase_timeout_s": convergence_state.STATE_TIMEOUT_S, "detection_timeout_s": fault.EVPN_WITHDRAW_DEADLINE_S,
-    }), scenario
+    }
+    if segment:
+        expected["identifiers"] = mh_paths.IDENTIFIERS
+    assert matches(contract, expected), scenario
     streams = {name: _read(folder / f"{name}.json") for name in flows}
     _clocks(streams, origin)
 
-    taps = convergence_paths.taps(manifest)
+    taps = verify_mh_wire.taps(segment) if segment else convergence_paths.taps(manifest)
     status = convergence_capture.status(wire, taps)
     incomplete = {k: s["error"] for k, s in status.items() if not s["complete"]}
     assert not incomplete, incomplete
     assert matches(status, _read(folder / "capture.json")), attempt
     complete = {key: True for key in status}
-    check("fault.capture", "leaf1,leaf2,border1", complete, complete, "capture.json")
+    owners = "hosta,hostb,leaf1,leaf2,leaf3" if segment else "leaf1,leaf2,border1"
+    check("fault.capture", owners, complete, complete, "capture.json")
 
-    spine = checks["fault.path-selection"]["observed"]["spine"]
-    check("fault.path-selection", "leaf1", "stable forward VXLAN path", {"spine": spine})
+    paths = {}
+    if not segment:
+        spine = checks["fault.path-selection"]["observed"]["spine"]
+        check("fault.path-selection", "leaf1", "stable forward VXLAN path", {"spine": spine})
     for name, flow in flows.items():
         stream = streams[name]
         timing = stream["timing"]
-        rows, errors = convergence_paths.replay(manifest, scenario, spine, wire, name, timing)
-        assert rows and not errors, (name, errors)
+        if segment:
+            rows = paths[name] = mh_paths.replay(segment, wire, name, timing)
+        else:
+            rows, errors = convergence_paths.replay(manifest, scenario, spine, wire, name, timing)
+            assert rows and not errors, (name, errors)
         assert matches(rows, _read(folder / f"{name}.paths.json")), name
-        if name == "probe":
+        if not segment and name == "probe":
             before = [r["req_spine"] for r in rows if r["sent_s"] < timing["marks"]["inject"]]
             assert before[-fault_probe.RECOVERY_STREAK:] == [spine] * fault_probe.RECOVERY_STREAK, before
 
@@ -100,7 +110,18 @@ def check_paths(path: Path, manifest: dict, event: dict) -> None:
             check(f"fault.{name}.{key}", flow.node, {**rule, "ping_exit_before_stop": None},
                   {**observed, "ping_exit_before_stop": None}, f"{name}.json")
 
-    if scenario == "mtu-too-small":
+    if segment:
+        timing = streams["probe"]["timing"]
+        marks, offset = timing["marks"], timing["wall_minus_monotonic_s"]
+        members = mh_paths.coverage(segment, paths, timing)
+        used = {name: [r["reply"] for r in rows if r["replies_s"] and r["replies_s"][0] < marks["inject"]][-1]
+                for name, rows in paths.items()}
+        check("fault.path-confirmation", "hosta", {"members": members["before"]}, used)
+        check("fault.members", "hosta", "active members carry replies in every phase", members)
+        interval = (marks["injected"] + offset, marks["repair"] + offset)
+        observed = verify_mh_wire.replay(segment, wire, interval=interval)
+        check("fault.wire", "hosta,hostb", verify_mh_wire.expected(segment), observed)
+    elif scenario == "mtu-too-small":
         expected, observed = convergence_mtu.judge(manifest, wire, spine, streams["probe"]["timing"])
         assert matches(expected, observed), observed
         check("fault.outer-df", spine, expected, observed)
