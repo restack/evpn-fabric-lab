@@ -111,7 +111,14 @@ def check_irb(path, manifest, event):
     events = json.loads((folder / "events.json").read_text())
     assert events == [*warmed, *injected, *undone], events
     assert [[e["node"], *e["argv"]] for e in events if e["ok"]] == [*pings, *applied, *restored], events
-    at = {phase: checks[f"fault.state.{phase}"]["observed"]["at_s"] for phase in PHASES}
-    order = [warmed[-1]["end_s"], at["before"], injected[0]["start_s"], injected[-1]["end_s"], at["during"],
-             undone[0]["start_s"], undone[-1]["end_s"], at["after"]]
-    assert order == sorted(order), order
+    marks = checks["fault.probe.fault"]["observed"]["marks_s"]
+    for phase, earliest, latest, origin in (
+        ("before", warmed[-1]["end_s"], injected[0]["start_s"], 0.0),
+        ("during", injected[-1]["end_s"], undone[0]["start_s"], marks["injected"]),
+        ("after", undone[-1]["end_s"], marks["stop"], marks["repair"]),
+    ):
+        observed = checks[f"fault.state.{phase}"]["observed"]
+        first, last, count = observed["first_at_s"], observed["at_s"], observed["attempts"]
+        assert type(count) is int and count >= 1 and (count == 1) == (first == last), observed
+        assert earliest <= first <= last <= latest, (phase, earliest, first, last, latest)
+        assert abs(round(last - origin - observed["after_s"], 3)) <= 0.001, (phase, observed, marks)

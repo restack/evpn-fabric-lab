@@ -178,6 +178,13 @@ CHANGES = {
     "gateway ping not source bound": ran(unbound),
     "during measured before the change": step(lambda checks: checks["fault.state.during"]["observed"].update(
         at_s=checks["fault.inject"]["observed"][0]["start_s"] - 0.001)),
+    "poll starts before repair": step(lambda checks: checks["fault.state.after"]["observed"].update(
+        attempts=2, first_at_s=checks["fault.restore"]["observed"]["events"][0]["start_s"] - 0.001)),
+    "unmeasured withdrawal": step(lambda checks: checks["fault.state.during"]["observed"].update(attempts=0)),
+    "two dates for one read": step(lambda checks: checks["fault.state.before"]["observed"].update(
+        attempts=1, first_at_s=checks["fault.state.before"]["observed"]["at_s"] - 0.001)),
+    "withdrawal elapsed time disagrees with the probe": step(
+        lambda checks: checks["fault.state.during"]["observed"].update(after_s=100)),
 }
 
 
