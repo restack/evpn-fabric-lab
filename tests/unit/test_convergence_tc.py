@@ -126,6 +126,8 @@ def sample(lab, phase):
                "diagnostic": "control detection time expired" if dark else "ok"}
         rule = {"protocol": "all", "pref": 49152, "kind": "matchall", "chain": 0}
         action = {"kind": "gact", "control_action": {"type": "drop"}, "stats": {"drops": 7, "packets": 7}}
+        if node == "leaf1":
+            action["prob"] = {"random_type": "none", "control_action": {"type": "pass"}, "val": 0}
         state[node] = {
             "bfd": [bfd] if lab.scenario == "bfd-link" else [],
             "tc": [rule, {**rule, "options": {"actions": [action]}}] if dark else [],
@@ -195,6 +197,27 @@ def test_invalid_drop_counts_on_either_end_cannot_pass(lab, drops):
         state[node]["tc"][1]["options"]["actions"][0]["stats"]["drops"] = drops
         expected, observed = h.measure(session, "during")
         assert expected != observed
+
+
+@pytest.mark.parametrize("scenario", ["silent-link", "bfd-link"])
+@pytest.mark.parametrize("change", [
+    {"stats": {"packets": 13, "drops": 6}},
+    {"stats": {"packets": 1, "drops": 2}},
+    {"stats": {"packets": True, "drops": 1}},
+    {"stats": {"packets": 7.0, "drops": 7}},
+    {"stats": {"drops": 7}},
+    {"prob": {"random_type": "determ", "control_action": {"type": "pass"}, "val": 2}},
+    {"prob": {"random_type": "netrand", "val": 0}},
+    {"prob": {"random_type": "none", "val": 2}},
+])
+def test_silent_link_requires_unconditional_loss_of_every_packet(lab, scenario, change):
+    lab.scenario = scenario
+    h = Harness(lab)
+    h.prepare("spine1")
+    state, session = sample(lab, "during")
+    state["leaf1"]["tc"][1]["options"]["actions"][0].update(change)
+    expected, observed = h.measure(session, "during")
+    assert expected != observed
 
 
 def test_cleanup_checks_for_leftovers_even_when_commands_succeed(lab):

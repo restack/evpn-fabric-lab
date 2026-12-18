@@ -69,8 +69,14 @@ def _ingress(rows: list[dict]) -> str:
     action, = rows[1]["options"]["actions"]
     if action["kind"] != "gact" or action["control_action"]["type"] != "drop":
         return "unexpected action"
-    drops = action["stats"]["drops"]
-    return "matchall drop counted" if type(drops) is int and drops > 0 else "no valid drop count"
+    if "prob" in action:
+        prob = action["prob"]
+        if prob.get("random_type") != "none" or type(prob.get("val")) is not int or prob["val"] != 0:
+            return "unexpected probability override"
+    packets, drops = action["stats"].get("packets"), action["stats"].get("drops")
+    if type(packets) is not int or type(drops) is not int or packets != drops or drops <= 0:
+        return "no valid drop count"
+    return "matchall drop counted"
 
 
 class Harness:
