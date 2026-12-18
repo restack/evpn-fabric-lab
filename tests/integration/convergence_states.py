@@ -7,8 +7,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from scripts import convergence_access as access, convergence_detect as detect, convergence_plan as plan
-from scripts import convergence_state as state, convergence_tc as tc, fault
+from scripts import convergence_state as state, convergence_tc as tc, fault, mh_plan, verify_mh
 from scripts.convergence import matches
+from scripts.multihoming import Segment
+from scripts.runtime import LABS
 from scripts.verify import PROBE_ERRORS, Session
 from scripts.verify_underlay import nodes
 from tests.integration.lab05 import command_name
@@ -78,7 +80,7 @@ class Replay(Session):
 
 def configs(root, folder, manifest, checks, bfd_nodes):
     routers = nodes(manifest, "leaf", "spine", "ce")
-    assert len(routers) == 6
+    assert len(routers) == (5 if LABS[manifest["lab"]].multihoming else 6)
     ok = dict.fromkeys(routers, True)
     before = {}
     for stage in ("before", "restored"):
@@ -130,8 +132,8 @@ def check_states(path: Path, manifest: dict, event: dict) -> None:
     scenario = event["scenario"]
     checks = {c["id"]: c for c in event["checks"]}
     assert len(checks) == len(event["checks"]) and all(c["passed"] is True for c in checks.values())
-    selected = checks["fault.path-selection"]
-    spine = selected["observed"]["spine"]
+    segment = Segment(manifest, scenario) if LABS[manifest["lab"]].multihoming else None
+    selected = checks["fault.path-confirmation" if segment else "fault.path-selection"]
     folder = Path(selected["evidence"]).parent
     assert folder.parent == Path("faults") / scenario and folder.name != ".."
     contract = read(path / folder / "contract.json")
@@ -146,17 +148,25 @@ def check_states(path: Path, manifest: dict, event: dict) -> None:
         assert matches(read(path / file), proof), key
         assert matches(checks[key], dict(proof, node=routers, evidence=str(file), passed=True, id=key)), key
 
-    harness, install, teardown = setup(manifest, scenario, spine, check)
-    goals = detect.goals(manifest, scenario, spine)
+    if segment:
+        install, teardown, cleanup = [], [], []
+        goals = mh_plan.observations(segment)
+        actions = [mh_plan.change(segment)]
+        bfd_nodes = set()
+    else:
+        spine = selected["observed"]["spine"]
+        harness, install, teardown = setup(manifest, scenario, spine, check)
+        goals = {k: partial(detect.sample, scenario=scenario, spine=spine, goal=k)
+                 for k in detect.goals(manifest, scenario, spine)}
+        actions, cleanup = plan.changes(manifest, scenario, spine, harness)
+        bfd_nodes = {p.node for p in harness.ports} if scenario in tc.SILENT else set()
     wanted = ["fault.config.before", *(["fault.tc.preflight"] if install else []), "fault.state.before",
               "fault.inject", *("fault.detect." + goal for goal in goals), "fault.state.during", "fault.restore",
               "fault.state.after", *(["fault.tc.cleanup"] if teardown else []), "fault.config.restored"]
     prefixes = ("fault.config.", "fault.tc.", "fault.state.", "fault.detect.", "fault.inject", "fault.restore")
     assert [key for key in checks if key.startswith(prefixes)] == wanted
 
-    bfd_nodes = {p.node for p in harness.ports} if scenario in tc.SILENT else set()
     configs(path, folder, manifest, checks, bfd_nodes)
-    actions, cleanup = plan.changes(manifest, scenario, spine, harness)
     routers = ",".join(sorted({a.node for a in actions}))
     apply = [[a.node, *cmd] for a in actions for cmd in a.commands]
     undo = [[a.node, *a.restore] for a in reversed(actions)] + [[node, *cmd] for node, cmd in cleanup]
@@ -205,7 +215,10 @@ def check_states(path: Path, manifest: dict, event: dict) -> None:
         return observed, history
 
     def phase(name, earliest, latest, since):
-        measure = partial(plan.measure, scenario=scenario, spine=spine, phase=name, before=before, tc=harness)
+        if segment:
+            measure = partial(verify_mh.state, s=segment if name == "during" else Segment(manifest))
+        else:
+            measure = partial(plan.measure, scenario=scenario, spine=spine, phase=name, before=before, tc=harness)
         return poll("fault.state." + name, measure, earliest, latest, since, state.STATE_TIMEOUT_S)
 
     before, baseline = phase("before", start, inject, None)
@@ -228,8 +241,7 @@ def check_states(path: Path, manifest: dict, event: dict) -> None:
         commands(install, start, baseline[0]["start_s"])
     check("fault.inject", routers, apply, commands(apply, inject, injected))
     histories = []
-    for goal in goals:
-        measure = partial(detect.sample, scenario=scenario, spine=spine, goal=goal)
+    for goal, measure in goals.items():
         _, samples = poll("fault.detect." + goal, measure, injected, repair, inject, fault.EVPN_WITHDRAW_DEADLINE_S)
         histories.append(samples)
     previous = injected

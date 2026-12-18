@@ -4,7 +4,7 @@ import tarfile
 
 import pytest
 
-from tests.integration import lab06
+from tests.integration import convergence_states, lab06
 from tests.unit.mh_samples import FIXTURES, manifest
 
 
@@ -84,3 +84,62 @@ def test_verification_rejects_changed_records(tmp_path, trials, fabric, damage):
     save(base / "checks.json", rows)
     with pytest.raises((AssertionError, KeyError, ValueError)):
         lab06.check_verify(tmp_path, fabric, event)
+
+
+def injected(root, scenario):
+    [folder] = (root / "faults" / scenario).iterdir()
+    checks = read(folder / "checks.json")
+    return folder, {"phase": "inject", "scenario": scenario, "passed": True, "checks": checks}
+
+
+@pytest.mark.parametrize("name", ["member1-down", "member2-down", "df-preference"])
+def test_measured_state_transitions_and_exact_repair(trials, fabric, name):
+    _, event = injected(trials, name)
+    convergence_states.check_states(trials, fabric, event)
+
+
+@pytest.mark.parametrize("damage", [
+    "extra event", "wrong command", "early undo", "withdrawal time", "stale sample", "goal order",
+    "target group", "repair diff", "both configs", "missing history", "wrong leaf", "restored",
+])
+def test_state_replay_rejects_inconsistent_evidence(tmp_path, trials, fabric, damage):
+    name = "member1-down"
+    path = "faults/" + name
+    shutil.copytree(trials / path, tmp_path / path)
+    folder, event = injected(tmp_path, name)
+    checks = {c["id"]: c for c in event["checks"]}
+
+    def edit(filename, change):
+        obj = read(folder / filename)
+        change(obj)
+        save(folder / filename, obj)
+
+    if damage == "extra event":
+        edit("events.json", lambda rows: rows.append(rows[-1]))
+    elif damage == "wrong command":
+        edit("events.json", lambda rows: rows[0].update(node="leaf2"))
+    elif damage == "early undo":
+        edit("events.json", lambda rows: rows[-1].update(start_s=0.5))
+    elif damage == "withdrawal time":
+        checks["fault.detect.ead"]["observed"]["after_s"] = 0.0
+    elif damage == "stale sample":
+        edit("fault.detect.ead.json", lambda rows: rows[0].update(passed=True))
+    elif damage == "goal order":
+        edit("fault.detect.carrier.json", lambda rows: rows[0].update(start_s=0.1))
+    elif damage == "target group":
+        edit("fault.detect.group/2/observed.json", lambda row: row.update(gateways=["10.254.0.11"]))
+    elif damage == "repair diff":
+        f = folder / "fault.config.restored/leaf3.txt"
+        f.write_bytes(f.read_bytes() + b"\n")
+    elif damage == "both configs":
+        for stage in ("before", "restored"):
+            (folder / f"fault.config.{stage}/leaf1.txt").write_text("end\n")
+    elif damage == "missing history":
+        edit("fault.state.after.json", lambda rows: rows.pop(0))
+    elif damage == "wrong leaf":
+        edit("fault.state.before.json", lambda rows: rows[0]["commands"][0].update(node="spine1"))
+    else:
+        checks["fault.restore"]["observed"]["restored"] = []
+    save(folder / "checks.json", event["checks"])
+    with pytest.raises((AssertionError, KeyError, ValueError)):
+        convergence_states.check_states(tmp_path, fabric, event)
