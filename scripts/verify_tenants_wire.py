@@ -117,6 +117,19 @@ def _complete(status: dict | None, packets: list) -> bool:
     )
 
 
+def _mobility_arp(manifest: dict, p: dict) -> bool:
+    nodes = manifest["nodes"]
+    for src, dst, near, far in (("hoste", "hostf", "leaf1", "leaf2"), ("hostf", "hoste", "leaf2", "leaf1")):
+        identity = nodes[src]["mac"], nodes[src]["ip"], nodes[dst]["ip"], nodes[near]["vtep"], None
+        if (p["inner_src_mac"], p["inner_src"], p["inner_dst"], p.get("outer_src"), p["inner_vlan"]) != identity:
+            continue
+        if p["inner_dst_mac"] == BROADCAST:
+            peers = {nodes[node]["vtep"] for node in manifest["convergence"]["rds"] if node != near}
+            return p["kind"] == "arp-request" and p.get("outer_dst") in peers
+        return p["inner_dst_mac"] == nodes[dst]["mac"] and p.get("outer_dst") == nodes[far]["vtep"]
+    return False
+
+
 def stray_arp(manifest: dict, seen: dict[Tap, list]) -> list[dict]:
     tenancy = manifest["tenancy"]
     ports, segments = {}, {}
@@ -130,6 +143,9 @@ def stray_arp(manifest: dict, seen: dict[Tap, list]) -> list[dict]:
 
     def allowed(tap: Tap, p: dict) -> bool:
         if tap.uplink:
+            segment = manifest.get("convergence")
+            if segment and p.get("vni") == segment["vni"]:
+                return _mobility_arp(manifest, p)
             if tenancy["case"] != "stretched":
                 return False
             if {p.get("outer_src"), p.get("outer_dst")} != {manifest["nodes"][leaf]["vtep"] for leaf in LEAVES}:

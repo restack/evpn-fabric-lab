@@ -20,6 +20,25 @@ def test_missing_standby_link_is_refused_before_verification(run):
         verify.verify(run, timeout=0)
 
 
+def test_background_neighbor_probes_must_belong_to_their_segment(run):
+    from scripts.verify_irb_wire import Tap
+    from scripts.verify_tenants_wire import stray_arp
+
+    uplink = Tap("leaf1", "eth1", True)
+    arp = {
+        "kind": "arp-request", "outer_src": "10.254.0.12", "outer_dst": "10.254.0.11", "vni": 10210,
+        "inner_src_mac": "02:00:00:00:07:12", "inner_dst_mac": "02:00:00:00:07:11",
+        "inner_src": "192.168.30.12", "inner_dst": "192.168.30.11", "inner_vlan": None,
+    }
+    assert not stray_arp(run.manifest, {uplink: [arp]})
+    assert stray_arp(run.manifest, {Tap("leaf1", "eth3"): [arp]})
+    for patch in [
+        {"outer_src": "10.254.0.13"}, {"outer_dst": "10.254.0.12"}, {"vni": 50001},
+        {"inner_src_mac": "02:00:00:00:11:12"}, {"inner_dst": "192.168.10.11"}, {"inner_vlan": 10},
+    ]:
+        assert stray_arp(run.manifest, {uplink: [arp | patch]})
+
+
 def test_stretched_and_denied_probes_are_distinct(run):
     from scripts.verify_convergence import stretched
 
