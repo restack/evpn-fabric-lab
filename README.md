@@ -6,9 +6,12 @@ What happens to a packet when a leaf loses its active uplink? Run a six-node Clo
 | --- | --- |
 | [Lab 01 · L3 Clos](labs/01-l3-clos/README.md) | Four eBGP sessions give each leaf two equal-cost paths to the other leaf. Find the path a ping uses, cut it and watch the return to two paths. |
 | [Lab 02 · Static VXLAN](labs/02-static-vxlan/README.md) | Follow one echo request from an access port into a tunnel. Remove the flood destination, change the VNI and reduce the fabric MTU in separate experiments. |
+| [Lab 03 · EVPN bridging](labs/03-evpn-l2/README.md) | Watch a Type 3 route populate the flood list before the first ARP. Follow a Type 2 route from a MAC address to a MAC/IP binding, then measure which frames still cross the tunnel. |
 | [Phase 0 · EVPN compatibility](labs/00-compatibility/README.md) | Run EVPN and Zebra over the same underlay. Follow a MAC address from the route reflectors to the Linux forwarding database and a VXLAN packet. |
 
-Each lab starts independently. Lab 01 keeps the hosts idle. Lab 02 connects them with a [static tunnel](docs/concepts/vxlan.md). Phase 0 checks how EVPN installs remote forwarding entries on the same fabric. Tenant routing, multihoming and Kubernetes remain outside this release.
+Each lab starts independently. Lab 01 keeps the hosts idle. Labs 02 and 03 send traffic between the same hosts in VNI 10010. [Compare the captures](docs/concepts/vxlan.md) to see what changes when EVPN supplies the remote destinations. In Lab 03, withdraw one loopback to see [why an EVPN session can stay up when the tunnel fails](docs/concepts/underlay-overlay.md).
+
+Phase 0 checks the FRR and Linux versions used for the EVPN labs. Tenant routing, multihoming and Kubernetes remain outside this release.
 
 ```mermaid
 flowchart TB
@@ -24,7 +27,7 @@ flowchart TB
 
 Use a dedicated x86-64 Linux host or VM with Docker Engine, [Containerlab 0.78.0](https://containerlab.dev/install/), GNU Make, Python 3.11 or newer, `venv` and `pip`. The live labs run privileged containers. Use trusted code and an account with access to the local Docker daemon and permission to deploy with Containerlab. Preflight checks for root or [sudo-less Containerlab](https://containerlab.dev/install/) with the setuid binary and `clab_admins` membership.
 
-The host kernel supplies network namespaces, veth pairs and IPv4 multipath routing. Lab 02 and Phase 0 also need Linux bridges and VXLAN. Phase 0 requires bridge VLAN filtering and VXLAN VNI filtering. See the [compatibility matrix](docs/compatibility.md) for tested versions and limitations.
+The host kernel supplies network namespaces, veth pairs and IPv4 multipath routing. Phase 0 and Labs 02 and 03 also need Linux bridges and VXLAN. Both EVPN labs require bridge VLAN filtering and VXLAN VNI filtering. Lab 03 uses 802.1Q VLAN interfaces for the MAC/IP experiment. See the [compatibility matrix](docs/compatibility.md) for tested versions and limitations.
 
 ```bash
 python3 -m venv .venv
@@ -62,6 +65,6 @@ The nodes have no Docker management interface. All control commands use `docker 
 ## Test changes
 
 - `make test-static` checks the inventory, deterministic rendering and parsers offline. The [GitHub Actions workflow](.github/workflows/static.yml) is configured to install the Python dependencies and run this target on pull requests and pushes to `main`.
-- `make test-integration` uses the locally built images on a privileged host. It deploys all three labs, exercises their fault scenarios and checks teardown and clean redeployment. It retains the run artifacts.
+- `make test-integration` uses the locally built images on a privileged host. It deploys each of the four labs twice, exercises their fault scenarios and checks teardown and clean redeployment. A separate Lab 03 test adds a third leaf to observe its arrival and departure. The tests retain their run artifacts.
 
 [The BGP decision](docs/adr/0001-bgp-peering.md) explains the mixed-AS experiment and its FRR version dependency. [The VXLAN decision](docs/adr/0002-vxlan-device.md) explains the Linux device model. The measurements describe this software lab. Physical switches, hardware offload and production convergence times are outside its scope.
