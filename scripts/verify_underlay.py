@@ -135,7 +135,7 @@ def _bgp_routes(session: Session, node: str, required: list[str], allowed: list[
 def _kernel_routes(session: Session, node: str, required: list[str], allowed: list[str]) -> dict:
     manifest = session.manifest
     expected = {"required": required, "allowed": allowed, "default": False}
-    if "irb" in manifest:
+    if "irb" in manifest or "tenancy" in manifest:
         links = fabric_links(manifest, node)
         expected["non_bgp"] = sorted(str(ip_interface(f"{link.peer_ip}/31").network) for link in links)
 

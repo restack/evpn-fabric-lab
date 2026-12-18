@@ -708,6 +708,17 @@ def test_irb_main_table_holds_only_fabric_links_and_loopbacks(tmp_path, docker, 
     assert failed(checks) == [("underlay.kernel-routes", node)]
 
 
+@pytest.mark.parametrize("case", ["routed", "stretched"])
+@pytest.mark.parametrize("leak", ["connected-tenant-subnet", "static-tenant-host", "static-supernet"])
+def test_tenant_routes_in_the_main_table_fail_isolation(tmp_path, docker, case, leak):
+    manifest = {**LAB01, "tenancy": {"case": case}}
+    docker.update(fabric_replies(manifest))
+    node, change = MAIN_TABLE_LEAKS[leak]
+    change(docker[node, ("ip", "-j", "route", "show")])
+
+    assert failed(underlay(tmp_path, manifest)) == [("underlay.kernel-routes", node)]
+
+
 def test_irb_kernel_routes_report_every_non_bgp_route(tmp_path, docker):
     docker.update(fabric_replies(LAB04))
     MAIN_TABLE_LEAKS["connected-ce-handoff"][1](docker["border1", ("ip", "-j", "route", "show")])
