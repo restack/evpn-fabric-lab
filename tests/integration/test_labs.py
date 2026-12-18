@@ -12,7 +12,7 @@ from scripts.fault_probe import assess, parse_ping
 from scripts.lab import check_identity, digest, input_files, now, open_run, require_running, write_json
 from scripts.runtime import LABS
 from scripts.verify_capture import frames
-from tests.integration import lab03, lab04
+from tests.integration import fault_states, lab03, lab04
 
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.skipif(
@@ -297,6 +297,7 @@ def check_evidence(path, scenarios, verify_count):
                 streams = lab04.streams(manifest, event["scenario"])
                 replay_streams(path, checks, {flow: (dst, outcome) for flow, (_, _, dst, outcome) in streams.items()})
                 lab04.check_fault(path, manifest, event)
+                fault_states.check_irb(path, manifest, event)
         elif manifest["overlay"] == "static":
             check_static_verify(path, manifest, event)
         elif evpn:
