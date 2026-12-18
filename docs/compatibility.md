@@ -48,6 +48,8 @@ The [fault runner](../scripts/fault.py) starts a source-bound numbered ping at a
 
 Lab 02 uses the same injection and repair boundaries for both streams. Compare sequence counts within each stream. During an ARP stall, the host may send fewer numbered probes than the VTEP. Repeated `ping -O` notices for sequence N can precede a single successful send of N+1. When N+1 has no reply, the parser uses the last such notice to estimate its send time and includes it in `estimated_sends`. A reply that misses the one-second deadline counts as lost and is also marked late.
 
+To replay a run, read `timing` in `probe.json` and `control.json`. Subtract each stream's `wall_minus_monotonic_s` from its ping timestamps and use `marks` for the exact window boundaries. A probe sent at or after `stop` falls outside the measurement, even if the last ping summary includes it. The displayed `marks_s` values round to milliseconds. Older runs with only these rounded values can differ by one probe at a boundary.
+
 The three- and 60-second limits are lab acceptance targets. The router configuration uses 3-second BGP keepalives and a 9-second hold time. A carrier failure allows an immediate link event. These tests do not simulate a silent drop with carrier up. The runner requires 20 consecutive replies to confirm sustained forwarding. Zero missed replies means there was no outage visible at the sampling interval. The corresponding `recovery_s` is `null`.
 
 ## What the probes saw
@@ -83,6 +85,17 @@ The VTEP stream also lost no probes during repair. These are individual observat
 - Without the flood entry, eight ARP requests reached leaf1's access port. Neither uplink carried them to leaf2. Five late host replies missed the one-second deadline.
 - Request 21 succeeded 43 ms after injection started, before leaf2 disabled VNI 10010. After the settling period, all 69 numbered probes went unanswered. Leaf2 received 77 requests in VNI 10010 during capture. None reached B's port. The four reverse probes from B left in VNI 10011.
 - With the fabric MTU at 1500, leaf1 saw 77 full-size DF requests and 77 matching ICMP errors advertising 1450. [One recorded pair](../tests/fixtures/static-mtu.pcap) shows the request quoted in the error. The two uplinks carried four small exchanges, no oversized packets and no fragments. After restoration, the normal `ping -M do -s 1472` passed five times.
+
+### Why check both uplinks after an MTU change?
+
+In a separate experiment, we sent a 1550-byte IPv4 packet with DF set from one VTEP to the other, pinning it to one uplink. Only the far egress of the chosen spine had an MTU of 1500. We repeated this for both spines from each leaf. In all four trials the sending leaf still reported a cached path MTU of 1500 after the link returned to 1600. Both lookups on that leaf showed the exception. Both cleared after `ip route flush cache` inside its lab namespace.
+
+The normal test restores spine interfaces before leaf interfaces. It checks both uplinks on each leaf and the route on each host before the fault and after cleanup. For leaf1, compare the `metrics` in these two lookups inside the container.
+
+```bash
+ip -j route get 10.254.0.12 from 10.254.0.11 oif eth1
+ip -j route get 10.254.0.12 from 10.254.0.11 oif eth2
+```
 
 ## Why check both sides of a repair?
 
