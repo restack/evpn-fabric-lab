@@ -62,6 +62,10 @@ def cut_spine_link(node: str, iface: str) -> Action:
     return Action(node, (*cmd, "down"), (*cmd, "up"))
 
 
+def vty(asn: int, *lines: str) -> tuple[str, ...]:
+    return ("vtysh", "-c", "configure terminal", "-c", f"router bgp {asn}", *(arg for line in lines for arg in ("-c", line)))
+
+
 @dataclass
 class Plan:
     expect: probe.Outcome
@@ -270,10 +274,13 @@ class FaultRun:
 
         return Plan(expect, actions, during, after)
 
+    def unreachable(self) -> bool:
+        return self.poll_check("fault.path.unreachable", LEAF, f"route get {self.remote} from {self.local} fails",
+                               lambda: self.json(LEAF, "ip", "-j", "route", "get", self.remote, "from", self.local),
+                               ok=lambda seen: isinstance(seen, dict) and parse.no_route(seen.get("error", "")))
+
     def isolated(self) -> None:
-        self.poll_check("fault.path.unreachable", LEAF, f"route get {self.remote} from {self.local} fails",
-                        lambda: self.json(LEAF, "ip", "-j", "route", "get", self.remote, "from", self.local),
-                        ok=lambda seen: isinstance(seen, dict) and parse.no_route(seen.get("error", "")))
+        self.unreachable()
         out, err = probe.capture(self.run, LEAF, ["any"], f"dst host {self.remote}", OUTAGE_HOLD_S, self.dir,
                                  "fault.path.no-leak")["any"]
         leaked, ran, counts = parse.packets(out), parse.capture_ran(err, "any"), parse.capture_counts(err)
@@ -332,8 +339,7 @@ def plan_overlay_peer(lab: FaultRun) -> Plan | None:
     if not lab.add("fault.fdb.baseline", fdb and all(e[1] == lab.remote for e in fdb), LEAF,
                    {"mac": lab.remote_mac, "dst": lab.remote}, fdb):
         return None
-    vty = ("vtysh", "-c", "configure terminal", "-c", f"router bgp {lab.asn}", "-c")
-    action = Action(LEAF, (*vty, f"neighbor {down} shutdown"), (*vty, f"no neighbor {down} shutdown"))
+    action = Action(LEAF, vty(lab.asn, f"neighbor {down} shutdown"), vty(lab.asn, f"no neighbor {down} shutdown"))
 
     def during() -> None:
         lab.poll_check("fault.bgp.overlay-down", LEAF, {down: "Idle (Admin)", up: "Established"},
@@ -353,6 +359,13 @@ def plan_overlay_peer(lab: FaultRun) -> Plan | None:
     return Plan("uninterrupted", [action], during, after)
 
 
+def run_observer(lab: FaultRun, node: str, name: str, prefix: str, observe: Callable[[], object]) -> None:
+    first = len(lab.checks)
+    observe()
+    if not any(c["id"].startswith(prefix) for c in lab.checks[first:]):
+        lab.add("fault.observer", False, node, f"the {name} observer records {prefix}* checks", "none recorded")
+
+
 def static_plan(lab: FaultRun, node: str, read: Callable[[], object], baseline: object, faulted: object,
                 actions: list[Action], cleanup: tuple[tuple[str, tuple[str, ...]], ...] = (),
                 changed: Callable[[object], bool] | None = None) -> Plan | None:
@@ -361,10 +374,7 @@ def static_plan(lab: FaultRun, node: str, read: Callable[[], object], baseline: 
 
     def during() -> None:
         lab.poll_check("fault.state.during", node, faulted, read, ok=changed)
-        first = len(lab.checks)
-        fault_wire.observe(lab, lab.scenario)
-        if not any(c["id"].startswith("fault.wire.") for c in lab.checks[first:]):
-            lab.add("fault.observer", False, node, "the wire observer records fault.wire.* checks", "none recorded")
+        run_observer(lab, node, "wire", "fault.wire.", lambda: fault_wire.observe(lab, lab.scenario))
 
     return Plan("outage", actions, during, lambda: lab.poll_check("fault.state.after", node, baseline, read), cleanup)
 
