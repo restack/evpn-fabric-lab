@@ -33,7 +33,7 @@ Broadcast, unknown unicast and multicast traffic are often grouped as BUM. With 
 
 Two settings keep leaf1's remote state static. [`nolearning`](https://man7.org/linux/man-pages/man8/ip-link.8.html) stops the VXLAN device from learning remote MAC-to-VTEP mappings. [`learning off`](https://man7.org/linux/man-pages/man8/bridge.8.html) stops the bridge from learning source MACs on the tunnel port. Local MAC learning stays enabled on each access port. Even after B replies, leaf1 needs the all-zero entry to send the next unicast frame.
 
-In [Phase 0](../../labs/00-compatibility/README.md), EVPN Type 3 routes identify remote flood destinations and Type 2 routes advertise learned MACs. Compare `bridge fdb show dev vxlan10010` in Lab 02 with `bridge fdb show dev vx0` in Phase 0. Which entry associates B's MAC with leaf2?
+In [Lab 03](../../labs/03-evpn-l2/README.md), [EVPN routes](evpn-route-types.md) supply the remote destinations instead. [The same echo over EVPN](#compare-the-same-echo-over-evpn) shows which process writes each entry.
 
 ## Follow one packet through the fabric
 
@@ -60,6 +60,46 @@ tcpdump -nn -e -v -r tests/fixtures/static-uplink.pcap
 | UDP and VXLAN | Absent | Destination port 4789, VNI 10010 |
 | Tenant Ethernet | `02:00:00:00:10:11` to `02:00:00:00:10:12` | Same untagged frame |
 | Tenant IPv4 | `192.168.10.11` to `192.168.10.12`, DF set | Same 1500-byte packet |
+
+## Compare the same echo over EVPN
+
+Lab 03 keeps the hosts, VNI 10010 and the 1472-byte payload. Decode request 1 on leaf1's uplink in each lab.
+
+```bash
+tcpdump -nn -e -v -r tests/fixtures/static-uplink.pcap
+tcpdump -nn -e -v -r tests/fixtures/l2-uplink.pcap
+```
+
+The [Lab 03 uplink capture](../../tests/fixtures/l2-uplink.pcap) comes from run `e3031627`. Its first two frames hold A's ARP request and B's reply. Frame 3 holds the echo request.
+
+| Request 1 on leaf1's `eth1` | Lab 02 static tunnel | Lab 03 EVPN |
+| --- | --- | --- |
+| ICMP identifier | 9881 | 62349 |
+| Tenant Ethernet | `02:00:00:00:10:11` to `02:00:00:00:10:12` | Same |
+| Tenant IPv4 | `192.168.10.11` to `192.168.10.12`, 1500 bytes, DF set | Same |
+| UDP and VXLAN | Port 59996 to 4789, VNI 10010 | Same |
+| Outer IPv4 | `10.254.0.11` to `10.254.0.12`, 1550 bytes, DF set | Same addresses and length, DF clear |
+| Ethernet frame | 1564 bytes | 1564 bytes |
+
+Lab 02 creates `vxlan10010` with `df set`. Lab 03 creates `vx0` without a `df` option, and its outer DF bit is clear. Apart from that bit, both requests leave leaf1 with the same headers. The labs differ in how leaf1 chose `10.254.0.12`.
+
+### Which process wrote each forwarding entry?
+
+These rows come from `bridge -j fdb show` on leaf1 after A and B exchanged frames, in Lab 02 run `l2011001` and Lab 03 run `e3031627`. Decide which process wrote each row before you read the list below the table.
+
+| Entry on leaf1 | Lab 02 | Lab 03 |
+| --- | --- | --- |
+| A's MAC `02:00:00:00:10:11` | `eth3`, not permanent | `eth3`, VLAN 10, not permanent |
+| B's MAC `02:00:00:00:10:12` on the bridge | None | `vx0`, VLAN 10, `extern_learn` |
+| B's MAC on the VXLAN device | None | `vx0`, `dst 10.254.0.12`, `src_vni 10010`, `self`, `extern_learn` |
+| All-zero MAC | `vxlan10010`, `dst 10.254.0.12`, `self`, `permanent` | `vx0`, `dst 10.254.0.12`, `src_vni 10010`, `self`, `permanent` |
+
+Three processes wrote these entries.
+
+- The Linux bridge learned A's MAC from the source address of A's frames on `eth3`. Both labs learn MACs on access ports only.
+- The Lab 02 bootstrap script wrote the all-zero entry with `bridge fdb append`. Lab 02 never stores B's MAC, so every frame for B uses that entry.
+- Zebra wrote B's two Lab 03 entries from B's Type 2 route. The [`extern_learn`](https://man7.org/linux/man-pages/man8/bridge.8.html) flag marks them as learned by a user-space controller.
+- Zebra also wrote the Lab 03 all-zero entry from leaf2's Type 3 route, although its flags match a static entry. It appeared before the first host frame and disappeared during the [`imet-withdraw` fault](evpn-route-types.md#type-3-builds-the-flood-list-before-any-host-speaks).
 
 ## How much MTU does the fabric need?
 
