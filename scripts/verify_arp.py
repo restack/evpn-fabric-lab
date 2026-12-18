@@ -12,7 +12,7 @@ from scripts.verify_underlay import nodes
 if TYPE_CHECKING:
     from scripts.verify import Session
 
-CAPTURE_SECONDS = 6
+CAPTURE_SECONDS = 4
 SETTLE_S = 10.0
 SETTLE_POLL_S = 0.5
 BROADCAST = "ff:ff:ff:ff:ff:ff"
@@ -57,7 +57,7 @@ def checks(session: Session, *, suppressed: bool = False, with_svi: bool = False
                 records, statuses[iface] = capture_frames_and_status(capture.listening, pcap, log)
                 decoded[iface] = [(decode_access if iface == a.access else decode_wire)(record) for record in records]
             session.save(a.leaf, "decoded.json", json.dumps(decoded, indent=2) + "\n")
-        stimulus_s = None if done is None else round(done - min(start for start, _ in taps.values()), 3)
+        stimulus_s = None if done is None else done - min(start for start, _ in taps.values())
         return _judge(expected, a.access, statuses, decoded, neighbor, ping, stimulus_s)
 
     check_id = "arp.suppressed-exchange" if suppressed else "arp.svi-exchange" if with_svi else "arp.first-exchange"

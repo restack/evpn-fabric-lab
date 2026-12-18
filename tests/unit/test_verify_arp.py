@@ -152,7 +152,7 @@ def test_first_run_proves_the_broadcast_reply_and_five_full_size_echoes(tmp_path
 
     assert (check["id"], check["node"], check["passed"], check["attempts"]) == (FIRST, "leaf1", True, 1)
     assert wire["filters"] == {"eth3": "arp or icmp", "eth1": FILTER, "eth2": FILTER}
-    assert wire["started"] == [("clab-efl-e3-t3-leaf1", iface, 6) for iface in ("eth3", "eth1", "eth2")]
+    assert wire["started"] == [("clab-efl-e3-t3-leaf1", iface, 4) for iface in ("eth3", "eth1", "eth2")]
     assert [call for call in run.calls if call[0].startswith("host")] == [
         ("hostb", NEIGH), ("hosta", NEIGH), ("hosta", JUMBO)
     ]
@@ -178,7 +178,7 @@ def test_first_run_proves_the_broadcast_reply_and_five_full_size_echoes(tmp_path
     assert (observed["echo_id"], observed["paired"], observed["vnis"]) == (9881, [1, 2, 3, 4, 5], [10010])
     assert observed["echoes"]["eth1"] == {"request": [1, 2, 3, 4, 5], "reply": []}
     assert (observed["outer_df"], observed["other_arp"]) == ([False], [])
-    assert 0 <= observed["stimulus_s"] <= 6
+    assert 0 <= observed["stimulus_s"] <= 4
     assert evidence(check) == [
         f"hosta/{FIRST}/ip-j-neigh-show-nud-all.json",
         f"hosta/{FIRST}/ping-n-c-5-i-0.2-w-3-M-do-s-1472-I-192.168.10.11-192.168.10.12.txt",
@@ -389,7 +389,7 @@ def test_a_capture_that_cannot_start_stops_the_others(tmp_path, wire):
     assert {f"leaf1/{FIRST}/eth3.pcap", f"leaf1/{FIRST}/eth1.pcap"} <= set(evidence(check))
 
 
-@pytest.mark.parametrize(("ping_s", "passed"), [(6.0, True), (6.5, False)], ids=["ends-as-window-closes", "ends-after"])
+@pytest.mark.parametrize(("ping_s", "passed"), [(4.0, True), (4.0001, False)], ids=["ends-as-window-closes", "ends-after"])
 def test_traffic_must_finish_before_the_first_capture_window_closes(tmp_path, wire, monkeypatch, ping_s, passed):
     clock = {"now": 100.0}
     monkeypatch.setattr(verify_arp, "time", SimpleNamespace(monotonic=lambda: clock["now"], sleep=lambda _: None))
@@ -403,7 +403,9 @@ def test_traffic_must_finish_before_the_first_capture_window_closes(tmp_path, wi
     replies["hosta", JUMBO] = slow_ping
     check = only(run_checks(tmp_path, replies)[1])
 
-    assert (check["passed"], check["observed"]["stimulus_s"], check["expected"]["window_s"]) == (passed, ping_s, 6)
+    assert check["observed"]["stimulus_s"] == pytest.approx(ping_s)
+    assert check["expected"]["window_s"] == 4
+    assert check["passed"] is passed
     assert check["observed"]["paired"] == [1, 2, 3, 4, 5]
 
 
