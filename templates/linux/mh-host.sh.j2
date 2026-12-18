@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eux
+{% with attachment=none, reserve_port=false, bond_ports=[mh.attachments.leaf1.member, mh.attachments.leaf2.member] %}
+{% include "linux/bond.sh.j2" %}
+{% endwith %}
+ip address add {{ address }} dev {{ mh.bond }}
+ip link set {{ mh.bond }} up

@@ -1,3 +1,6 @@
+import json
+import subprocess
+
 import pytest
 import yaml
 
@@ -125,3 +128,80 @@ def test_bad_remote_address(key):
     data["reserved"]["nodes"]["leaf3"][key] = "224.0.0.2"
     with pytest.raises(ValueError, match="unicast"):
         expand(data)
+
+
+def generate(tmp_path, monkeypatch, data):
+    source = tmp_path / "inventory.yaml"
+    source.write_text(yaml.safe_dump(data))
+    monkeypatch.setattr(render, "INVENTORY", source)
+    out = tmp_path / "render"
+    manifest = render.render(LAB, "dual", out)
+    assert json.loads((out / "manifest.json").read_text()) == manifest
+    for file in out.glob("*/bootstrap.sh"):
+        subprocess.run(["sh", "-n", str(file)], check=True)
+    return manifest, out
+
+
+def test_render_lacp_esi_and_rr_peers(tmp_path, monkeypatch):
+    data = inventory()
+    data["multihoming"]["dataplane"] = "native"
+    m, out = generate(tmp_path, monkeypatch, data)
+    assert m["multihoming"] == expand(data)[1]
+    assert m["nodes"]["leaf3"]["rd"] == "10.255.0.14:10010"
+    topo = yaml.safe_load((out / "topology.clab.yml").read_text())
+    assert set(topo["topology"]["nodes"]) == set(m["nodes"]) == set(expand(data)[0].nodes)
+    assert topo["topology"]["links"] == [
+        {"endpoints": [f"{link['a']}:{link['a_if']}", f"{link['b']}:{link['b_if']}"], "mtu": link["mtu"]} for link in m["links"]
+    ]
+    for pe, preference in (("leaf1", 500), ("leaf2", 100)):
+        frr = (out / pe / "frr.conf").read_text()
+        assert "interface bond0\n evpn mh es-id 10\n evpn mh es-sys-mac 02:00:00:00:06:aa\n" in frr
+        assert f" evpn mh es-df-pref {preference}\n" in frr
+        assert "evpn mh redirect-off" in frr
+        shell = (out / pe / "bootstrap.sh").read_text()
+        assert "mode 802.3ad miimon 100 lacp_rate fast xmit_hash_policy layer3+4 ad_actor_system 02:00:00:00:06:aa" in shell
+        assert "ip link set eth3 master bond0" in shell
+        assert "ip link set bond0 master br0" in shell
+        assert "bridge vlan add dev bond0 vid 10 pvid untagged" in shell
+        assert "ip link set eth3 master br0" not in shell
+        assert ("ip link delete mh-slot" in shell) == (pe == "leaf2")
+    for node in ("spine1", "spine2", "leaf3"):
+        frr = (out / node / "frr.conf").read_text()
+        assert "evpn mh" not in frr
+        if node.startswith("spine"):
+            assert "neighbor 10.255.0.14 route-reflector-client" in frr
+        else:
+            assert "rd 10.255.0.14:10010" in frr
+            assert "route-target import 65530:10010" in frr
+    assert "ip link set eth3 master br0" in (out / "leaf3/bootstrap.sh").read_text()
+    assert "bond0" not in (out / "hostb/bootstrap.sh").read_text()
+    host = (out / "hosta/bootstrap.sh").read_text()
+    assert "ip address add 192.168.10.11/24 dev bond0" in host
+    assert "address 02:00:00:00:10:11" in host
+    assert "mode 802.3ad" in host and "ad_actor_system" not in host
+    assert "ip link set eth1 master bond0" in host
+    assert "ip link set eth2 master bond0" in host
+    for script in out.glob("*/bootstrap.sh"):
+        assert "tc filter" not in script.read_text() and "mh_sync" not in script.read_text()
+    assert not list(out.glob("*/mh_sync.py"))
+
+
+def test_alternate_bond_ports_mtu_and_vni(tmp_path, monkeypatch):
+    data = inventory()
+    data["mtu"] = {"access": 9000, "fabric": 9100}
+    data["segment"].update(vlan=117, vni=5027)
+    data["links"][4].update(a_if="eth6", b_if="eth7")
+    data["multihoming"]["links"][2].update(a_if="eth8", b_if="eth9")
+    data["multihoming"]["attachments"]["leaf2"].update(mac="0a:00:00:00:00:bb", preference=80)
+    m, out = generate(tmp_path, monkeypatch, data)
+    assert [link["mtu"] for link in m["links"] if link["b"].startswith("host")] == [9000] * 3
+    for node, ports in (("leaf1", [6]), ("leaf2", [8]), ("hosta", [7, 9])):
+        shell = (out / node / "bootstrap.sh").read_text()
+        assert "mtu 9000 type bond" in shell
+        for port in ports:
+            assert f"ip link set eth{port} master bond0" in shell
+        if node.startswith("leaf"):
+            assert "bridge vlan add dev bond0 vid 117 pvid untagged" in shell
+    assert "0a:00:00:00:00:bb" in (out / "leaf2/bootstrap.sh").read_text()
+    assert "evpn mh es-df-pref 80" in (out / "leaf2/frr.conf").read_text()
+    assert "rd 10.255.0.14:5027" in (out / "leaf3/frr.conf").read_text()

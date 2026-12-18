@@ -1,0 +1,15 @@
+ip link add {{ mh.bond }} address {{ mac }} mtu {{ mtu }} type bond mode 802.3ad miimon 100 lacp_rate fast xmit_hash_policy layer3+4{{ " ad_actor_system " ~ mh.system_mac if attachment else "" }}
+sysctl -w net.ipv6.conf.{{ mh.bond }}.disable_ipv6=1
+{% if reserve_port %}
+ip link add mh-slot type veth peer name mh-peer
+ip link set mh-slot master {{ mh.bond }}
+{% endif %}
+{% for port in bond_ports %}
+ip link set {{ port }} down
+sysctl -w net.ipv6.conf.{{ port }}.disable_ipv6=1
+ip link set {{ port }} master {{ mh.bond }}
+ip link set {{ port }} up
+{% endfor %}
+{% if reserve_port %}
+ip link delete mh-slot
+{% endif %}

@@ -19,6 +19,17 @@ exit
 !
 {% endif %}
 {% block vrf %}{% endblock %}
+{% if attachment %}
+evpn mh startup-delay 0
+evpn mh redirect-off
+!
+interface {{ mh.bond }}
+ evpn mh es-id {{ mh.es_id }}
+ evpn mh es-sys-mac {{ mh.system_mac }}
+ evpn mh es-df-pref {{ attachment.preference }}
+exit
+!
+{% endif %}
 router bgp {{ node.asn }}
  bgp router-id {{ node.router_id }}
  no bgp default ipv4-unicast

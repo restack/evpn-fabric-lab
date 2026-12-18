@@ -13,6 +13,11 @@ ip link set {{ port.name }} up
 {% if evpn and node.vtep %}
 {% block bridge %}
 ip link add {{ evpn.bridge }} type bridge vlan_filtering 1 vlan_default_pvid 0
+{% if attachment %}
+{% with mac=attachment.mac, bond_ports=[attachment.port], reserve_port=(node.name == "leaf2") %}
+{% include "linux/bond.sh.j2" %}
+{% endwith %}
+{% endif %}
 {% endblock %}
 ip link add {{ evpn.vxlan }} type vxlan local {{ node.vtep }} dstport 4789 nolearning external vnifilter{{ " df " ~ evpn.df if evpn.df is defined else "" }}
 ip link set {{ evpn.vxlan }} mtu {{ mtu }} master {{ evpn.bridge }}

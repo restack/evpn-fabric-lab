@@ -313,7 +313,8 @@ def _svi(fabric: Fabric) -> dict:
 
 
 def _build(
-    lab: str, run_id: str, name: str, fabric: Fabric, images: dict[str, str], plan: Plan | None = None
+    lab: str, run_id: str, name: str, fabric: Fabric, images: dict[str, str], plan: Plan | None = None,
+    *, mh: dict | None = None,
 ) -> tuple[dict, dict[str, str]]:
     spec = LABS[lab]
     svi = _svi(fabric) if spec.svi else None
@@ -355,7 +356,9 @@ def _build(
             files[f"{node.name}/bootstrap.sh"] = _render("linux/ce.sh.j2", node=node, tenant=tenant)
         elif node.role in UNDERLAY:
             fabric_ports = [port for port in ports if port.ip is not None and fabric.nodes[port.peer].role in UNDERLAY]
-            context = {"node": node, "evpn": evpn, "segment": segments.get(node.name), "tenant": tenant}
+            attachment = mh["attachments"].get(node.name) if mh else None
+            context = {"node": node, "evpn": evpn, "segment": segments.get(node.name), "tenant": tenant,
+                       "mh": mh, "attachment": attachment}
             if tenant and spec.tenant_case:
                 segments_here = [item["access"] for item in tenant["tenants"] if item["access"]]
                 if spec.convergence:
@@ -377,11 +380,16 @@ def _build(
                 **context,
                 enable_bfd=spec.convergence and (node.role == "spine" or node.name == "leaf1"),
                 fabric_ports=fabric_ports,
-                access_ports=[port.name for port in ports if port.ip is None],
+                access_ports=[mh["bond"]] if attachment else [port.name for port in ports if port.ip is None],
                 static=static,
                 vni=fabric.vni,
                 mtu=fabric.access_mtu,
                 vteps=[router.vtep for router in routers if router.vtep],
+            )
+        elif mh and node.name == "hosta":
+            files[f"{node.name}/bootstrap.sh"] = _render(
+                "linux/mh-host.sh.j2", mh=mh, mac=node.mac, mtu=fabric.access_mtu,
+                address=f"{node.ip}/{fabric.subnet.prefixlen}",
             )
         else:
             files[f"{node.name}/bootstrap.sh"] = _render(
@@ -437,6 +445,8 @@ def _build(
         manifest["static"] = static
     if svi:
         manifest["svi"] = svi
+    if mh:
+        manifest["multihoming"] = mh
     if spec.convergence:
         manifest.update(plan.manifest)
     elif plan:
@@ -453,7 +463,12 @@ def render(lab: str, run_id: str, out: Path) -> dict:
     data = yaml.safe_load(INVENTORY.read_text())
     fabric = parse_inventory(data)
     plan = None
-    if LABS[lab].convergence:
+    mh = None
+    if LABS[lab].multihoming:
+        from scripts import render_mh
+
+        fabric, mh = render_mh.plan(data, fabric)
+    elif LABS[lab].convergence:
         from scripts import render_convergence
 
         fabric, plan = render_convergence.plan(data, fabric)
@@ -465,7 +480,7 @@ def render(lab: str, run_id: str, out: Path) -> dict:
         from scripts import render_irb
 
         fabric, plan = render_irb.plan(LABS[lab].case, data, fabric)
-    manifest, files = _build(lab, run_id, name, fabric, load_images(), plan)
+    manifest, files = _build(lab, run_id, name, fabric, load_images(), plan, mh=mh)
     for relative, text in files.items():
         path = Path(out) / relative
         path.parent.mkdir(parents=True, exist_ok=True)
