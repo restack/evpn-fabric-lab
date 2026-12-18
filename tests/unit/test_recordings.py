@@ -6,7 +6,7 @@ from scripts import verify_overlay, verify_underlay
 from scripts.render import render
 from scripts.runtime import Run
 from scripts.verify import Session
-from scripts.verify_capture import decode, frames
+from scripts.verify_capture import decode, decode_access, decode_wire, frames
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
@@ -52,3 +52,32 @@ def test_recorded_arp_and_ping():
         ("10.254.0.11", "192.168.10.11", "192.168.10.12"),
         ("10.254.0.12", "192.168.10.12", "192.168.10.11"),
     ]
+
+
+def test_static_request_before_and_after_encapsulation():
+    [access] = frames((FIXTURES / "static-access.pcap").read_bytes())
+    [uplink] = frames((FIXTURES / "static-uplink.pcap").read_bytes())
+    tenant = {
+        "inner_src_mac": "02:00:00:00:10:11",
+        "inner_dst_mac": "02:00:00:00:10:12",
+        "inner_vlan": None,
+        "inner_src": "192.168.10.11",
+        "inner_dst": "192.168.10.12",
+        "inner_len": 1500,
+        "inner_df": True,
+        "kind": "icmp-echo-request",
+        "icmp_id": 9881,
+        "icmp_seq": 1,
+    }
+    assert decode_access(access) == tenant
+    assert decode_wire(uplink) == {
+        **tenant,
+        "outer_src": "10.254.0.11",
+        "outer_dst": "10.254.0.12",
+        "outer_len": 1550,
+        "outer_df": True,
+        "fragmented": False,
+        "proto": 17,
+        "dport": 4789,
+        "vni": 10010,
+    }
