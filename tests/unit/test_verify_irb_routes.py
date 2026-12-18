@@ -240,7 +240,21 @@ def healthy(manifest):
 
 
 def run_checks(tmp_path, manifest, responses):
-    return verify_irb_routes.checks(Session(FakeRun(tmp_path, responses, manifest), 0))
+    return list(verify_irb_routes.checks(Session(FakeRun(tmp_path, responses, manifest), 0)))
+
+
+def test_interruption_during_macip_keeps_type5_results(tmp_path, monkeypatch):
+    manifest = routed()
+    session = Session(FakeRun(tmp_path, healthy(manifest), manifest), 0)
+
+    def interrupt(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(verify_irb_routes, "_macip", interrupt)
+    completed = []
+    with pytest.raises(KeyboardInterrupt):
+        completed.extend(verify_irb_routes.checks(session))
+    assert [c["node"] for c in completed if c["id"] == "irb.type5-routes" and c["passed"]] == ROUTERS
 
 
 def failed(checks):

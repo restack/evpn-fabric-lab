@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from ipaddress import ip_network
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -22,20 +23,21 @@ class Import(NamedTuple):
     aspath: str
 
 
-def checks(session: Session) -> list[dict]:
+def checks(session: Session) -> Iterator[dict]:
     manifest = session.manifest
     irb = manifest["irb"]
-    results = [_type5_routes(session, node) for node in nodes(manifest, "spine", "leaf")]
+    for node in nodes(manifest, "spine", "leaf"):
+        yield _type5_routes(session, node)
     if irb["case"] == "stretched":
-        return results
+        return
     external = irb["external"]
     for vtep in nodes(manifest, "leaf"):
-        results.append(_macip(session, vtep))
+        yield _macip(session, vtep)
         if external and vtep != external["border"]:
-            results.append(_type5_paths(session, vtep))
+            yield _type5_paths(session, vtep)
         imports = _imports(manifest, vtep)
-        results += [check(session, vtep, imports) for check in (_vrf_bgp, _vrf_fib, _vrf_kernel, _neighbors, _l3_fdb)]
-    return results
+        for check in (_vrf_bgp, _vrf_fib, _vrf_kernel, _neighbors, _l3_fdb):
+            yield check(session, vtep, imports)
 
 
 def _imports(manifest: dict, vtep: str) -> dict[str, Import]:

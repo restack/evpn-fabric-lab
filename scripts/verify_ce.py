@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from ipaddress import ip_interface, ip_network
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -70,19 +71,17 @@ def _port(manifest: dict, node: str, peer: str) -> tuple[str, str]:
     return links[0].interface, links[0].peer_ip
 
 
-def checks(session: Session) -> list[dict]:
+def checks(session: Session) -> Iterator[dict]:
     ext = _handoff(session.manifest)
-    return [
-        _session(session, ext.border, ext.ce, ext.vrf),
-        _session(session, ext.ce, ext.border, "default"),
-        _border_policy(session, ext),
-        _ce_policy(session, ext),
-        _originate(session, ext),
-        _local_ping(session, ext),
-        _import(session, ext),
-        _border_return(session, ext),
-        _ce_return(session, ext),
-    ]
+    yield _session(session, ext.border, ext.ce, ext.vrf)
+    yield _session(session, ext.ce, ext.border, "default")
+    yield _border_policy(session, ext)
+    yield _ce_policy(session, ext)
+    yield _originate(session, ext)
+    yield _local_ping(session, ext)
+    yield _import(session, ext)
+    yield _border_return(session, ext)
+    yield _ce_return(session, ext)
 
 
 def _session(session: Session, local: End, peer: End, vrf: str) -> dict:

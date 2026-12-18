@@ -477,7 +477,20 @@ def responses(recorded=PILOT_B, manifest=B):
 
 
 def verify(tmp_path, replies, manifest=B):
-    return verify_ce.checks(Session(FakeRun(tmp_path, replies, manifest), 0))
+    return list(verify_ce.checks(Session(FakeRun(tmp_path, replies, manifest), 0)))
+
+
+def test_interruption_during_policy_keeps_both_session_results(tmp_path, monkeypatch):
+    session = Session(FakeRun(tmp_path, responses(), B), 0)
+
+    def interrupt(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(verify_ce, "_border_policy", interrupt)
+    completed = []
+    with pytest.raises(KeyboardInterrupt):
+        completed.extend(verify_ce.checks(session))
+    assert [c["node"] for c in completed if c["id"] == "ce.session" and c["passed"]] == ["border1", "ce1"]
 
 
 def failed(results):
@@ -651,7 +664,7 @@ def test_names_addresses_and_policy_come_from_the_manifest(tmp_path):
     }
     run = FakeRun(tmp_path, responses(recorded, manifest), manifest)
 
-    results = verify_ce.checks(Session(run, 0))
+    results = list(verify_ce.checks(Session(run, 0)))
 
     assert failed(results) == []
     assert ("border1", argv("show bgp vrf blue ipv4 unicast neighbors 10.9.0.5 received-routes json")) in run.calls
