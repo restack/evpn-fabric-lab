@@ -1,4 +1,6 @@
 import json
+import tarfile
+from pathlib import Path
 
 import pytest
 
@@ -58,6 +60,24 @@ def save(path, events, lab="07-failure-convergence"):
     path.mkdir(exist_ok=True)
     (path / "results.json").write_text(json.dumps(dict(lab=lab, run_id=path.name, events=events)))
     return str(path)
+
+
+def test_published_report_retains_timeouts_and_certifies_the_repeat(tmp_path, capsys):
+    root = Path(__file__).resolve().parents[2]
+    with tarfile.open(root / "tests/fixtures/convergence/results.tar.xz") as archive:
+        archive.extractall(tmp_path, filter="data")
+    runs = sorted(p.parent for p in tmp_path.glob("release*/*/results.json"))
+    assert report.main([*map(str, runs), "--require-complete"]) == 1
+    published = root / "labs/07-failure-convergence/results.md"
+    assert capsys.readouterr().out.encode() == published.read_bytes()
+
+    repeat = [str(run) for run in runs if run.parent.name == "releaseB"]
+    assert report.main([*repeat, "--require-complete", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert len(result["attempts"]) == 37
+    assert {name: row["n"] for name, row in result["summary"].items()} == {
+        **dict.fromkeys(CORE_CONVERGENCE, 3), "silent-link": 5, "bfd-link": 5,
+    }
 
 
 def test_paired_results_and_conditional_median(tmp_path, capsys):

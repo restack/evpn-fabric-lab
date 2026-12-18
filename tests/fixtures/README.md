@@ -175,6 +175,29 @@ LC_ALL=C tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --mode='
     faults/spine-down/20261218T154417Z-49mtga02
 ```
 
+## Lab 07 measurement inputs
+
+[`convergence/results.tar.xz`](convergence/results.tar.xz) holds eight unchanged `results.json` files. Four deployments came from `releaseA` at `0cdb5ee` and four from `releaseB` at `1c822d5`. The first batch includes two preparation timeouts. The [report test](../unit/test_convergence_report.py) reproduces the [published tables](../../labs/07-failure-convergence/results.md) byte for byte and checks the second batch separately. The inputs contain the verdicts and their measured values. Replaying a packet path also needs the corresponding captures.
+
+To rebuild the archive, set `runs` to the directory containing the original `releaseA` and `releaseB` batches. Start at the repository root.
+
+```bash
+(
+    set -euo pipefail
+    copy=$(mktemp -d)
+    trap 'rm -rf -- "$copy"' EXIT
+    for batch in releaseA releaseB; do
+        for run in "${runs:?set runs to the original batches}/$batch"/07-failure-convergence/it*; do
+            target="$copy/$batch/${run##*/}"
+            mkdir -p "$target"
+            cp "$run/results.json" "$target/"
+        done
+    done
+    LC_ALL=C XZ_OPT='-6 -T1' tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --mode='u=rwX,go=rX' \
+        -cJf tests/fixtures/convergence/results.tar.xz -C "$copy" releaseA releaseB
+)
+```
+
 ## Lab 07 silent link pair
 
 [`convergence/silent.tar.xz`](convergence/silent.tar.xz) contains the first pair from run `it472830b368` at `1c822d5`. Each attempt includes both ping logs, 14 packet captures, raw state polls and the commands used to apply and reverse the cut. The [recording test](../unit/test_convergence_recordings.py) checks both drop counters and the first sustained reply. With BFD enabled, both routers reported a local detection timeout while carrier stayed up.
