@@ -121,3 +121,5 @@ jq -c '.[] | .["10.255.0.13:50001"]["[5]:[0]:[24]:[203.0.113.0]"].paths[]?[]
 ```
 
 Both reflectors name the same next hop, border1's VTEP. The AS path still names ce1's AS. The return path depends on a different route. Border1 imports A's Type 2 MAC/IP binding and advertises `192.168.10.11/32` to ce1 as IPv4 unicast. Withdrawing just the approved /24 leaves that return route and the internal path from A to B in place.
+
+[Lab 07 MAC mobility](convergence.md#what-changes-when-a-mac-moves) shows how the Type 2 sequence changes when a host moves and returns.

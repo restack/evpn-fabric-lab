@@ -63,3 +63,5 @@ PY
 ```
 
 In the observed withdrawal, both spines retained leaf2's routes with `accessible` and `valid` set to `false`. Leaf1 lost both remote advertisements and the kernel route to the VTEP. Both paths to `10.255.0.12` remained installed, and the router-ID control ping continued. Compare `rt-mismatch`, where leaf1 retains the remote advertisements in the global EVPN table but stops importing them into the VNI.
+
+See [Lab 07 convergence](convergence.md) for the difference between losing one reflector and losing an active uplink.
