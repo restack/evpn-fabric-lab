@@ -9,7 +9,7 @@ from scripts import verify_underlay
 from scripts.runtime import LABS, Interrupted
 from scripts.verify_capture import VXLAN_PORT
 from scripts.verify_overlay import FDB_FIELDS, ZERO_MAC, _flood, _reflected, _remote_mac, _sessions
-from scripts.verify_static import _linkinfo, _up
+from scripts.verify_static import _linkinfo, _ports, _up
 from scripts.verify_underlay import LinkEndpoint, host_ping, node_links, nodes
 
 if TYPE_CHECKING:
@@ -160,6 +160,7 @@ def _svd(session: Session, leaf: str) -> dict:
     port = {"state": "forwarding", "flood": True, "bcast_flood": True, "neigh_suppress": False, "neigh_vlan_suppress": False}
     access = [link.interface for link in _access(manifest, leaf)]
     expected = {
+        "mtus": dict.fromkeys([bridge, vxlan, *access], _ports(manifest, leaf)[access[0]]),
         "bridge": {"kind": "bridge", "vlan_filtering": 1, "up": True},
         "vxlan": {
             "kind": "vxlan", "local": vtep, "port": VXLAN_PORT, "external": True, "vnifilter": True, "learning": False,
@@ -184,6 +185,7 @@ def _svd(session: Session, leaf: str) -> dict:
         vlans = session.iproute_json(leaf, "bridge", "vlan", "show")
         zebra = _vtysh(session, leaf, f"show evpn vni {evpn['vni']} json")
         observed = {
+            "mtus": {name: links.get(name, {}).get("mtu") for name in expected["mtus"]},
             "bridge": {"kind": kind, "vlan_filtering": data.get("vlan_filtering"), "up": _up(links.get(bridge, {}))},
             "vxlan": {
                 "kind": vx_kind,

@@ -62,8 +62,9 @@ def slave(learning, vlan_tunnel, **changes):
 
 def leaf_links(m, leaf, svi):
     vtep, access = m["nodes"][leaf]["vtep"], attached(m, leaf)[0]
+    mtu = {link[f"{end}_if"]: link["mtu"] for link in m["links"] for end in ("a", "b") if link[end] == leaf}
     vx0 = {
-        "ifname": "vx0", "flags": UP, "mtu": 1500, "master": "br0",
+        "ifname": "vx0", "flags": UP, "mtu": mtu[access], "master": "br0",
         "linkinfo": {
             "info_kind": "vxlan",
             "info_data": {
@@ -77,16 +78,16 @@ def leaf_links(m, leaf, svi):
     }
     links = [
         {"ifname": "lo", "flags": ["LOOPBACK", "UP", "LOWER_UP"], "mtu": 65536},
-        {"ifname": "br0", "flags": UP, "mtu": 1500, "linkinfo": {"info_kind": "bridge", "info_data": {
+        {"ifname": "br0", "flags": UP, "mtu": mtu[access], "linkinfo": {"info_kind": "bridge", "info_data": {
             "stp_state": 0, "vlan_filtering": 1, "vlan_protocol": "802.1Q", "vlan_default_pvid": 0, "mcast_snooping": 1}}},
         vx0,
-        {"ifname": "eth2", "flags": UP, "mtu": 1600, "linkinfo": {"info_kind": "veth"}},
-        {"ifname": access, "flags": UP, "mtu": 1500, "master": "br0", "linkinfo": {
+        {"ifname": "eth2", "flags": UP, "mtu": mtu["eth2"], "linkinfo": {"info_kind": "veth"}},
+        {"ifname": access, "flags": UP, "mtu": mtu[access], "master": "br0", "linkinfo": {
             "info_kind": "veth", "info_slave_kind": "bridge", "info_slave_data": slave(True, False)}},
-        {"ifname": "eth1", "flags": UP, "mtu": 1600, "linkinfo": {"info_kind": "veth"}},
+        {"ifname": "eth1", "flags": UP, "mtu": mtu["eth1"], "linkinfo": {"info_kind": "veth"}},
     ]
     if svi:
-        links.append({"ifname": "vlan10", "link": "br0", "flags": UP, "mtu": 1500, "linkinfo": {
+        links.append({"ifname": "vlan10", "link": "br0", "flags": UP, "mtu": mtu[access], "linkinfo": {
             "info_kind": "vlan", "info_data": {"protocol": "802.1Q", "id": 10, "flags": ["REORDER_HDR"]}}})
     return links
 
@@ -511,6 +512,25 @@ def test_svd_access_vlan_and_vni_mapping_are_exact(lab, change):
     assert failed(verify(lab, timeout=0, learn=False)) == [("l2.svd", "leaf2"), ("l2.tenant-traffic", "hosta")]
 
 
+def jumbo(m):
+    for link in m["links"]:
+        link["mtu"] = 9050 if "a_ip" in link else 9000
+
+
+@pytest.mark.parametrize("device", ["eth3", "br0", "vx0"])
+def test_svd_names_a_device_left_at_the_linux_default_below_a_jumbo_access_mtu(tmp_path, monkeypatch, device):
+    lab = Lab(tmp_path, monkeypatch, manifest_change(jumbo))
+    next(link for link in lab.responses["leaf2", LINKS] if link["ifname"] == device)["mtu"] = 1500
+
+    checks = verify(lab, timeout=0, learn=False)
+
+    assert failed(checks) == [("l2.svd", "leaf2"), ("l2.tenant-traffic", "hosta")]
+    svd = by_key(checks)["l2.svd", "leaf2"]
+    assert svd["expected"]["mtus"] == {"br0": 9000, "vx0": 9000, "eth3": 9000}
+    assert svd["observed"]["mtus"] == {"br0": 9000, "vx0": 9000, "eth3": 9000, device: 1500}
+    assert not lab.ran("verify_arp")
+
+
 @pytest.mark.parametrize(
     ("node", "command", "reply", "failures"),
     [
@@ -698,6 +718,7 @@ def alternative(m):
     for leaf in ("leaf1", "leaf2"):
         m["nodes"][leaf]["rd"] = m["nodes"][leaf]["router_id"] + ":10020"
     m["links"][4]["a_if"] = "eth7"
+    jumbo(m)
 
 
 def test_every_expectation_follows_an_altered_inventory(tmp_path, monkeypatch):
@@ -709,6 +730,7 @@ def test_every_expectation_follows_an_altered_inventory(tmp_path, monkeypatch):
     assert checks["l2.svd", "leaf1"]["expected"]["vlans"] == {
         "eth7": [{"vlan": 20, "flags": ["Egress Untagged", "PVID"]}], "vx0": [{"vlan": 20, "flags": []}]
     }
+    assert checks["l2.svd", "leaf1"]["expected"]["mtus"] == {"br0": 9000, "vx0": 9000, "eth7": 9000}
     assert checks["l2.local-vni", "leaf2"]["expected"]["rd"] == "10.255.0.12:10020"
     assert checks["l2.no-svi", "leaf1"]["expected"]["subnet"] == "172.16.32.0/29"
     assert ["10.255.0.11:10020", "[2]:[0]:[48]:[02:00:00:00:20:06]"] in checks["l2.routes-after-traffic", "leaf2"]["expected"]["required"]
