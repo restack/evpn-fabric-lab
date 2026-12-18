@@ -213,7 +213,9 @@ for scenario in l3vni-unbind l3rt-mismatch; do
 done
 ```
 
-Each fault command verifies the baseline first. It starts numbered probes from A to B and a control ping from `10.254.0.11` to `10.254.0.12`, and each host pings its own gateway. It applies one change on leaf1, restores it and verifies the baseline again. It saves the FRR and kernel state of both leaves before, during and after the change.
+Each fault command verifies the baseline first. It starts numbered probes from A to B and a control ping from `10.254.0.11` to `10.254.0.12`. Both hosts ping their gateways before injection. The control tests the underlay between the VTEPs. It does not continuously test either host's access link.
+
+The runner applies one change on leaf1, restores it and verifies the baseline again. It saves FRR and kernel state on both leaves before, during and after the change.
 
 | Scenario | Change on leaf1 | Probes from A to B | Control |
 | --- | --- | --- | --- |
@@ -339,7 +341,7 @@ Ce1 accepts only the `RETURN` prefix in. Leaf1 and leaf2 have no `advertise ipv4
 make verify
 ```
 
-The verifier runs the case A checks and adds the CE checks. It checks the CE session, both CE prefixes and the policy on border1 and ce1. It also checks the Type 5 table of every fabric node and the return route on border1 and ce1. After A pings B, A pings `203.0.113.1` and `198.51.100.1` while taps listen on leaf1, border1 and ce1. For the checks saved in run `i4b100619dd`, the CLI prints these lines after `PASS verify baseline`.
+The verifier adds the CE session, prefix filters and return route to the checks from case A. It reads the Type 5 table on every fabric node. After A pings B, A pings `203.0.113.1` and `198.51.100.1` while taps listen on leaf1, border1 and ce1. These lines from run `b1797591689` follow the six ECMP paths.
 
 ```text
   leaf1 received MAC/IP Type 2 route [2]:[0]:[48]:[02:00:00:00:10:12]:[32]:[192.168.20.12] with RD 10.255.0.12:10020, RTs 65530:10020, 65530:50001, router MAC 02:00:00:00:04:02 and VTEP 10.254.0.12, reflected by 10.255.0.1, 10.255.0.2
@@ -351,7 +353,7 @@ The verifier runs the case A checks and adds the CE checks. It checks the CE ses
   leaf1 matched 24 echo packets for the ping from 192.168.10.11 to 203.0.113.1 at leaf1 eth3, leaf1 eth1+eth2, border1 eth3, ce1 eth1 (VNI 50001 on the uplinks). The ping from 192.168.10.11 to 198.51.100.1 got 0/3 replies and 2 ICMP errors, and no packet to or from that address reached border1 eth3, ce1 eth1, leaf1 eth1, leaf1 eth2
 ```
 
-With three VTEPs, each ECMP check names the remote VTEP in its ID, such as `underlay.kernel-ecmp.leaf2`, and the CLI prints no line for it. `$run/results.json` holds both next hops of each one.
+With three VTEPs, each one has two remote destinations. For example, the CLI showed `leaf1 reaches 10.254.0.13/32 via 10.0.0.0 on eth1, 10.0.0.2 on eth2`. Look for `underlay.kernel-ecmp.border1` on leaf1 in `$run/results.json` to see both next hops.
 
 ### Read the CE routes on border1, leaf1 and ce1
 
