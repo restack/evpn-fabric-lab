@@ -106,7 +106,7 @@ def _checks(session: Session, learn: bool) -> list[dict]:
     manifest = session.manifest
     if LABS[manifest["lab"]].svi:
         return verify_l2.checks(session, learn=learn)
-    checks = verify_underlay.checks(session)
+    checks = list(verify_underlay.checks(session))
     if manifest["overlay"] == "none":
         return checks + verify_underlay.overlay_absent(session)
     if manifest["overlay"] == "static":

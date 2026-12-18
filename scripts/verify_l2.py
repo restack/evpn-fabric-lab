@@ -34,25 +34,27 @@ def _sequence(session: Session, results: list[dict], learn: bool) -> None:
     manifest = session.manifest
     routers, leaves, hosts = nodes(manifest, "spine", "leaf"), nodes(manifest, "leaf"), nodes(manifest, "host")
     pairs = [(leaf, remote) for leaf in leaves for remote in leaves if remote != leaf]
-    results += verify_underlay.checks(session)
-    results += [_sessions(session, node) for node in routers]
-    results += [_vxlan_inventory(session, node) for node in routers]
+    results.extend(verify_underlay.checks(session))
+    results.extend(_sessions(session, node) for node in routers)
+    results.extend(_vxlan_inventory(session, node) for node in routers)
     for leaf in leaves:
-        results += [_svd(session, leaf), _no_svi(session, leaf), _local_vni(session, leaf)]
+        results.append(_svd(session, leaf))
+        results.append(_no_svi(session, leaf))
+        results.append(_local_vni(session, leaf))
     for leaf, remote in pairs:
         results.append(_reflected(session, "overlay.type3-paths", leaf, remote, 3, _type3(manifest, remote)))
-    results += [_flood(session, leaf) for leaf in leaves]
-    results += [_routes(session, "l2.routes-before-traffic", leaf, learned=False) for leaf in leaves]
-    results += [_tunnels(session, "l2.tunnels-before-traffic", leaf, learned=False) for leaf in leaves]
+    results.extend(_flood(session, leaf) for leaf in leaves)
+    results.extend(_routes(session, "l2.routes-before-traffic", leaf, learned=False) for leaf in leaves)
+    results.extend(_tunnels(session, "l2.tunnels-before-traffic", leaf, learned=False) for leaf in leaves)
     if _passed(results):
         results += _stage("verify_arp", session)
-        results += [host_ping(session, "overlay.host-ping", src, dst) for src in hosts for dst in hosts if dst != src]
+        results.extend(host_ping(session, "overlay.host-ping", src, dst) for src in hosts for dst in hosts if dst != src)
         for leaf, remote in pairs:
             for host in _hosts(manifest, remote):
                 results.append(_reflected(session, "overlay.type2-paths", leaf, remote, 2, _type2(manifest, host)))
                 results.append(_remote_mac(session, leaf, remote, host))
-        results += [_routes(session, "l2.routes-after-traffic", leaf, learned=True) for leaf in leaves]
-        results += [_tunnels(session, "l2.tunnels-after-traffic", leaf, learned=True) for leaf in leaves]
+        results.extend(_routes(session, "l2.routes-after-traffic", leaf, learned=True) for leaf in leaves)
+        results.extend(_tunnels(session, "l2.tunnels-after-traffic", leaf, learned=True) for leaf in leaves)
     else:
         results.append(_skipped("l2.tenant-traffic", hosts[0], "no tenant ARP or ping was sent", results))
     if learn:

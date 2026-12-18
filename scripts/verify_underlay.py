@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING:
@@ -66,31 +67,29 @@ def evpn_peers(session: Session, node: str) -> list[str]:
     return sorted(peers)
 
 
-def checks(session: Session) -> list[dict]:
+def checks(session: Session) -> Iterator[dict]:
     manifest = session.manifest
     routers = nodes(manifest, "spine", "leaf")
     leaves = nodes(manifest, "leaf")
     allowed = sorted(prefix for node in routers for prefix in loopbacks(manifest, node))
-    results = [_sessions(session, node) for node in routers]
+    for node in routers:
+        yield _sessions(session, node)
     for node in routers:
         required = sorted(prefix for leaf in leaves if leaf != node for prefix in loopbacks(manifest, leaf))
-        results.append(_bgp_routes(session, node, required, allowed))
-        results.append(_kernel_routes(session, node, required, allowed))
+        yield _bgp_routes(session, node, required, allowed)
+        yield _kernel_routes(session, node, required, allowed)
     pairs = [(leaf, remote) for leaf in leaves for remote in leaves if remote != leaf]
     for leaf, remote in pairs:
-        results += _ecmp(session, leaf, remote)
+        yield from _ecmp(session, leaf, remote)
     for leaf, remote in pairs:
         for key, label in (("router_id", "router"), ("vtep", "vtep")):
             src, dst = manifest["nodes"][leaf][key], manifest["nodes"][remote][key]
-            results.append(
-                session.check(
-                    f"underlay.ping-{label}",
-                    leaf,
-                    {"src": src, "dst": dst, "received": PING_COUNT},
-                    lambda leaf=leaf, src=src, dst=dst: ping(session, leaf, src, dst),
-                )
+            yield session.check(
+                f"underlay.ping-{label}",
+                leaf,
+                {"src": src, "dst": dst, "received": PING_COUNT},
+                lambda leaf=leaf, src=src, dst=dst: ping(session, leaf, src, dst),
             )
-    return results
 
 
 def _sessions(session: Session, node: str) -> dict:
@@ -138,7 +137,7 @@ def _prefix(dst: str) -> str:
     return dst if "/" in dst else f"{dst}/32"
 
 
-def _ecmp(session: Session, leaf: str, remote: str) -> list[dict]:
+def _ecmp(session: Session, leaf: str, remote: str) -> Iterator[dict]:
     manifest = session.manifest
     source, target = manifest["nodes"][leaf]["vtep"], manifest["nodes"][remote]["vtep"]
     prefix = f"{target}/32"
@@ -196,17 +195,15 @@ def _ecmp(session: Session, leaf: str, remote: str) -> list[dict]:
         hop = [route.get("gateway"), route.get("dev")]
         return hop in uplinks, {"nexthop": hop}
 
-    return [
-        session.check("underlay.bgp-ecmp", leaf, {"prefix": prefix, "used": as_paths}, bgp),
-        session.check("underlay.zebra-ecmp", leaf, {"prefix": prefix, "nexthops": uplinks}, zebra),
-        session.check(
-            "underlay.kernel-ecmp",
-            leaf,
-            {"prefix": prefix, "nexthops": uplinks, "equal_weights": True, "unusable": []},
-            kernel,
-        ),
-        session.check("underlay.route-get", leaf, {"src": source, "dst": target, "one_of": uplinks}, route_get),
-    ]
+    yield session.check("underlay.bgp-ecmp", leaf, {"prefix": prefix, "used": as_paths}, bgp)
+    yield session.check("underlay.zebra-ecmp", leaf, {"prefix": prefix, "nexthops": uplinks}, zebra)
+    yield session.check(
+        "underlay.kernel-ecmp",
+        leaf,
+        {"prefix": prefix, "nexthops": uplinks, "equal_weights": True, "unusable": []},
+        kernel,
+    )
+    yield session.check("underlay.route-get", leaf, {"src": source, "dst": target, "one_of": uplinks}, route_get)
 
 
 def overlay_absent(session: Session) -> list[dict]:

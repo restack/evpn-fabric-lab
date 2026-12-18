@@ -713,3 +713,21 @@ def test_every_expectation_follows_an_altered_inventory(tmp_path, monkeypatch):
     assert checks["l2.no-svi", "leaf1"]["expected"]["subnet"] == "172.16.32.0/29"
     assert ["10.255.0.11:10020", "[2]:[0]:[48]:[02:00:00:00:20:06]"] in checks["l2.routes-after-traffic", "leaf2"]["expected"]["required"]
     assert ("leaf1", vtysh("show bgp l2vpn evpn vni 10020 json")) in lab.calls
+
+
+@pytest.mark.parametrize("node,command,previous", [
+    ("leaf2", vtysh("show bgp ipv4 unicast summary json"), ("underlay.bgp-sessions", "leaf1")),
+    ("leaf1", vtysh("show ip route 10.254.0.12/32 json"), ("underlay.bgp-ecmp", "leaf1")),
+    ("leaf2", VXLAN_TYPE, ("l2.vxlan-inventory", "leaf1")),
+    ("leaf1", BGP_VNI, ("l2.no-svi", "leaf1")),
+    ("leaf2", ROUTES, ("l2.routes-before-traffic", "leaf1")),
+])
+def test_interrupt_retains_the_last_finished_check_in_each_batch(lab, node, command, previous):
+    lab.responses[node, command] = KeyboardInterrupt()
+
+    with pytest.raises(Interrupted) as raised:
+        verify(lab, timeout=0)
+
+    assert saved(lab) == raised.value.checks
+    assert keys(raised.value.checks)[-1:] == [previous]
+    assert not lab.ran("verify_arp")
