@@ -1,6 +1,6 @@
 # What do the RD, the RT and the VRF each decide?
 
-In [Lab 03](../../labs/03-evpn-l2/README.md), each leaf advertises its routes for VNI 10010 with two identifiers. The route distinguisher (RD) makes each route unique. The route target (RT) decides which VNI on a receiving leaf imports it. Neither one appears in a VXLAN packet.
+In [Lab 03](../../labs/03-evpn-l2/README.md), each leaf advertises its routes for VNI 10010 with two identifiers. In this lab, the route distinguisher (RD) keeps each leaf's routes apart. The route target (RT) decides whether the receiving leaf imports a route into VNI 10010. Neither one appears in a VXLAN packet.
 
 | Leaf | RD | Import RT | Export RT |
 | --- | --- | --- | --- |
@@ -23,7 +23,7 @@ The leaves use different underlay ASNs, 65101 and 65102. The configuration fixes
 
 ## Control plane
 
-Every received EVPN route enters leaf1's global table under its RD. The import step copies a route into VNI 10010 only when one of its RTs is on the import list.
+In this lab, leaf1 stores each received EVPN route in its global table under the route's RD. It imports a route into VNI 10010 only when one of the route's RTs is on the VNI's import list.
 
 ```mermaid
 flowchart LR
@@ -46,13 +46,13 @@ flowchart LR
 
 ## The RD keeps each origin separate
 
-[RFC 7432 §7.9](https://www.rfc-editor.org/rfc/rfc7432.html#section-7.9) requires one RD per MAC-VRF on each leaf. It recommends an IP address of the leaf followed by a number. This lab uses the router ID and the VNI. If two leaves advertise the same MAC, the two routes have different RDs. BGP keeps both as separate prefixes, and EVPN compares their [MAC Mobility sequence numbers](https://www.rfc-editor.org/rfc/rfc7432.html#section-15).
+[RFC 7432 §7.9](https://www.rfc-editor.org/rfc/rfc7432.html#section-7.9) requires one RD per MAC-VRF on each leaf. It recommends an IP address of the leaf followed by a number. This lab uses the router ID and the VNI, so leaf1 and leaf2 never share an RD. If both leaves advertised the same MAC, the two routes would differ by RD. BGP would keep both as separate prefixes, and EVPN would compare their [MAC Mobility sequence numbers](https://www.rfc-editor.org/rfc/rfc7432.html#section-15).
 
 The [IPv4 RD format](https://www.rfc-editor.org/rfc/rfc4364.html#section-4.2) has a 16-bit number field. A router-ID-and-VNI RD therefore fits only VNIs up to 65535. VNI 10010 fits.
 
 ## The RT decides the import
 
-The `rt-mismatch` fault changes only leaf1's import RT, to `65530:10011`. Leaf2 still exports `65530:10010`. After `make fault LAB=03-evpn-l2 SCENARIO=rt-mismatch`, run this command from the repository root with the same `RUN_ID`. It reads the saved state, so it also works after teardown.
+The `rt-mismatch` fault changes only leaf1's import RT, to `65530:10011`. Leaf2 still exports `65530:10010`. After `make fault LAB=03-evpn-l2 SCENARIO=rt-mismatch`, run this command from the repository root with the same `RUN_ID`. It reads the saved state with `jq`, so it also works after teardown.
 
 ```bash
 for phase in before during after; do
@@ -87,7 +87,7 @@ Compare the [VTEP withdrawal](underlay-overlay.md#read-the-withdrawal). There th
 
 A MAC-VRF holds a bridging table with MAC addresses and their ARP or ND bindings. An IP-VRF holds a routing table. FRR maps one VNI to each MAC-VRF, so a MAC-VRF and an L2VNI are the same thing here. An L2VNI without an SVI in a VRF belongs to the default VRF ([FRR EVPN concepts](https://docs.frrouting.org/en/stable-10.7/evpn.html#evpn-concepts)).
 
-During verification, `vtysh -c 'show evpn vni 10010 json'` on leaf1 reported `"type":"L2"` and `"tenantVrf":"default"`. This release has no IP-VRF. Tenant routing would add one per tenant with an L3VNI, its own RD and its own RTs. FRR handles those routes with the [interface-less model of RFC 9136](https://www.rfc-editor.org/rfc/rfc9136.html#section-4.4.1). FRR configures [IP-VRF RTs](https://docs.frrouting.org/en/stable-10.7/bgp.html#evpn-ip-vrf-route-targets) under the tenant VRF, apart from the VNI's RTs.
+During verification, `vtysh -c 'show evpn vni 10010 json'` on leaf1 reported `"type":"L2"` and `"tenantVrf":"default"`. This release has no dedicated tenant IP-VRF. Tenant routing would add one per tenant with an L3VNI, its own RD and its own RTs. FRR handles those routes with the [interface-less model of RFC 9136](https://www.rfc-editor.org/rfc/rfc9136.html#section-4.4.1). FRR configures [IP-VRF RTs](https://docs.frrouting.org/en/stable-10.7/bgp.html#evpn-ip-vrf-route-targets) under the tenant VRF, apart from the VNI's RTs.
 
 ## Overlapping address spaces need distinct identifiers
 
@@ -98,4 +98,4 @@ The following example is not from a run. It applies the Lab 03 scheme to a secon
 | A | `192.168.10.12` | 10010 | `10.255.0.12:10010` | `65530:10010` |
 | B | `192.168.10.12` | 10110 | `10.255.0.12:10110` | `65530:10110` |
 
-The RDs keep both MAC/IP routes in every global table. The RTs import each route only into its own VNI. A repeated host address across tenants is expected. A repeated RD across MAC-VRFs on one leaf is an error.
+The distinct RDs would keep both MAC/IP routes in every global table. The distinct RTs would import each route only into its own VNI. RTs control only that import. Isolation also depends on separate VLANs and bridge ports, tenant VRF membership and kernel forwarding rules on each leaf. A repeated host address across tenants is expected. A repeated RD across MAC-VRFs on one leaf is an error.
