@@ -590,7 +590,10 @@ def run_step(run: Run, step: dict, produce) -> dict:
 
     label = " ".join(str(event[key]) for key in ("command", "scenario", "phase") if event.get(key))
     passed = sum(1 for check in checks if isinstance(check, dict) and check.get("passed") is True)
-    print(f"{'PASS' if event['passed'] else 'FAIL'} {label}: {passed}/{len(checks)} checks passed", flush=True)
+    if interrupted:
+        print(f"INTERRUPTED {label}: {len(checks)} checks completed, {passed} passed", flush=True)
+    else:
+        print(f"{'PASS' if event['passed'] else 'FAIL'} {label}: {passed}/{len(checks)} checks passed", flush=True)
     for check in checks:
         if well_formed(check) and check["passed"]:
             if line := observation(check, run.lab, step.get("scenario")):
@@ -601,10 +604,10 @@ def run_step(run: Run, step: dict, produce) -> dict:
                 f"  FAIL {check.get('id')} on {check.get('node')}: expected {check.get('expected')!r}, "
                 f"observed {detail} ({check.get('evidence')})"
             )
-    if event["error"]:
-        print(f"  error: {event['error']}")
     if interrupted:
         raise interrupted
+    if event["error"]:
+        print(f"  error: {event['error']}")
     return event
 
 

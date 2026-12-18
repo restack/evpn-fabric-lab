@@ -452,7 +452,8 @@ def test_verify_fails_on_failed_missing_malformed_or_crashed_checks(host, monkey
     assert lab.main(["verify"]) == 1
     [event] = events("demo")
     assert event["passed"] is False and event["error"] == error
-    assert "FAIL verify baseline" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "FAIL verify baseline" in out and (f"  error: {error}\n" in out) is bool(error)
 
 
 def test_verify_records_passing_checks(host, monkeypatch):
@@ -868,8 +869,31 @@ def test_an_interrupted_fault_reports_the_checks_it_saved(host, monkeypatch, cap
     pre, inject, post = events("demo", "02-static-vxlan")
     assert (pre["passed"], post["passed"]) == (True, True) and "fault interrupted" in err
     assert (inject["passed"], inject["error"], inject["checks"]) == (False, "interrupted", [restore])
-    assert f"FAIL fault vni-mismatch inject: {int(restore['passed'])}/1 checks passed\n" in out
-    assert ("FAIL fault.restore on leaf2" in out) is not restore["passed"] and "  error: interrupted\n" in out
+    assert f"INTERRUPTED fault vni-mismatch inject: 1 checks completed, {int(restore['passed'])} passed\n" in out
+    assert ("FAIL fault.restore on leaf2" in out) is not restore["passed"]
+    assert "fault vni-mismatch inject: 1/1" not in out and "0/1" not in out and "error: interrupted" not in out
+
+
+def test_an_interrupted_verify_counts_its_completed_checks_without_a_pass_count_line(host, monkeypatch, capsys):
+    monkeypatch.setenv("LAB", "03-evpn-l2")
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    done = [{"id": f"l2.check{n}", "passed": n != 3, "node": "leaf1", "expected": 1, "observed": 1, "evidence": "v.json"}
+            for n in range(80)]
+
+    def verify(run, timeout):
+        raise Interrupted(done)
+
+    monkeypatch.setitem(sys.modules, "scripts.verify", types.SimpleNamespace(verify=verify))
+    capsys.readouterr()
+    assert lab.main(["verify"]) == 130
+    out, err = capsys.readouterr()
+    assert out.splitlines() == [
+        "INTERRUPTED verify baseline: 80 checks completed, 79 passed",
+        "  FAIL l2.check3 on leaf1: expected 1, observed 1 (v.json)",
+    ]
+    assert err == "verify interrupted\n"
+    [event] = events("demo", "03-evpn-l2")
+    assert (event["passed"], event["error"], len(event["checks"])) == (False, "interrupted", 80)
 
 
 def test_collect_saves_metadata_with_input_hash_and_node_state(host, monkeypatch):
