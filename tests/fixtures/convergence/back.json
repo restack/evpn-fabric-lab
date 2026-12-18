@@ -1,0 +1,1 @@
+{"numMacs":2,"macs":{"02:00:00:00:07:11":{"type":"local","intf":"eth5","vlan":210,"localSequence":0,"remoteSequence":0,"detectionCount":0,"isDuplicate":false},"02:00:00:00:07:12":{"type":"remote","remoteVtep":"10.254.0.12","localSequence":0,"remoteSequence":2,"detectionCount":0,"isDuplicate":false}}}

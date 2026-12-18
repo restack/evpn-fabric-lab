@@ -138,3 +138,28 @@ for case in routed stretched; do
 done
 jq '.outputs' "$R/foreign-import/both.json" > tests/fixtures/tenants/foreign-import.json
 ```
+
+## Lab 07 convergence pilots
+
+[The replay tests](../unit/test_convergence_recordings.py) render Lab 07 offline and replay both ping streams for nine core faults plus `silent-link` and `bfd-link`. Run them with `.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/unit/test_convergence_recordings.py`.
+
+`convergence/pilots.tar.xz` contains the wire captures and ping records from run `f7912eae57` at `e6cf1b41748ca283e479a0d0058875bfd3a73134`. Each scenario keeps all 14 Ethernet pcaps, both ping logs and both timing JSON files byte for byte. The archive omits host metadata, manifests and unrelated logs. The tests compare each sequence's reply count and arrival time with ping and check the access and tunnel paths. During `mtu-too-small`, the spine returns ICMP type 3 code 4 with MTU 1500 for a 1550-byte outer packet. The test changes one byte of the quote in a temporary copy to check that it no longer matches.
+
+The pilot scripts differed from the integrated runner. Seven streams include a final send after the pilot's stop mark. The tests retain those sends and check packet paths and ping output only. These fixtures cannot establish a passing integrated session, detection times or restoration of router state.
+
+The three loose JSON files come from a separate run `f7dc177700` at `a8301c3053c9da1742dded0b3469291f20806c55`. Leaf1's `show evpn mac vni 10210 json` shows hostf moving from leaf2 to border1 and back with remote sequences 0, 1 and 2. The test compares that ownership order with replies to echo sequences 1, 22 and 52 in the wire pilot. The two runs have independent clocks.
+
+To repeat the extraction from the original local recordings on the capture host, run the following from the repository root. The temporary source directories are outside Git. Offline replay needs only the committed files.
+
+```bash
+D=/tmp/evpn-convergence.BSGAhnip
+F="$PWD/tests/fixtures/convergence"
+(
+    cd "$D/smoke-observed" || exit 1
+    LC_ALL=C tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --mode=0644 \
+        -cJf "$F/pilots.tar.xz" */wire/*.pcap */{probe,control}.{json,log}
+)
+for phase in old moved back; do
+    cp "$D/observed/$phase/leaf1/show-evpn-mac-vni-10210-json.json" "$F/$phase.json"
+done
+```
