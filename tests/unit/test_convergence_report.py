@@ -166,7 +166,7 @@ def test_strict_rejects_missing_evidence(tmp_path, capsys, scenario, name):
     events[1]["checks"].remove(check(events, name))
     events.extend(event for s in CORE_CONVERGENCE for i in range(3) for event in trial(f"{s}{i}", s))
     assert report.main([save(tmp_path, events), "--require-complete", "--json"]) == 1
-    row = json.loads(capsys.readouterr().out)["attempts"][0]
+    row = next(r for r in json.loads(capsys.readouterr().out)["attempts"] if r["attempt"] == "broken")
     assert not row["passed"] and name in " ".join(row["failures"])
 
 
@@ -174,8 +174,14 @@ def test_strict_rejects_missing_evidence(tmp_path, capsys, scenario, name):
     ("path-confirmation", "observed", {"spine": "spine2"}),
     ("path-confirmation", "expected", {"spine": "spine2"}),
     ("detect.route", "observed", {"after_s": 16}),
+    ("state.after", "observed", {"after_s": 31}),
+    ("state.before", "observed", {"after_s": None}),
     ("detect.route", "observed", {"after_s": None}),
     ("control.clock", "observed", {"marks_s": {}}),
+    ("probe.repair", "observed", {"tail_streak": 2}),
+    ("control.fault", "observed", {"tail_streak": 1}),
+    ("probe.repair", "expected", {"streak": None}),
+    ("probe.repair", "expected", {"outcome": "recover"}),
     ("probe.fault", "observed", {"marks_s": {"inject": 3}}),
     ("probe.baseline", "observed", {"probes": 0}),
     ("probe.repair", "observed", {"lost": None}),
@@ -205,3 +211,14 @@ def test_conflicting_checks_and_missing_verification(tmp_path, capsys):
     empty[2]["checks"] = []
     report.main([save(tmp_path, duplicate + invalid + empty), "--json"])
     assert json.loads(capsys.readouterr().out)["summary"]["spine-down"]["excluded"] == 3
+
+
+def test_preserves_runner_timeout_and_missing_capture(tmp_path, capsys):
+    late, missing = trial("1"), trial("2")
+    key = "fault.probe.repair.timeout"
+    late[1]["checks"].append({"id": key, "passed": False, "observed": "TimeoutError"})
+    check(missing, "capture").pop("observed")
+    report.main([save(tmp_path, late + missing), "--json"])
+    result = json.loads(capsys.readouterr().out)
+    assert result["summary"]["spine-down"]["excluded"] == 2
+    assert key in " ".join(result["attempts"][0]["failures"])

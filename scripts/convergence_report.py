@@ -3,6 +3,7 @@
 import argparse
 import json
 from collections import defaultdict
+from math import isfinite
 from pathlib import Path
 from statistics import median
 
@@ -14,6 +15,22 @@ FLOWS = ("probe", "control")
 WINDOWS = ("fault", "repair")
 POLLS = {"carrier": "detect.carrier", "bfd": "detect.bfd", "peer": "detect.peer",
          "route": "detect.route", "state": "state.during"}
+# Importing convergence_detect would pull in the rendering dependencies.
+DETECTION = {
+    "active-uplink-down": ("carrier", "peer", "route"),
+    "spine-down": ("carrier", "peer", "route"),
+    "overlay-peer-down": ("peer", "route"),
+    "vtep-down": ("peer", "route"),
+    "silent-link": ("peer", "route"),
+    "bfd-link": ("bfd", "peer", "route"),
+    "l3rt-mismatch": ("route",),
+    "type5-withdraw": ("route",),
+}
+OUTAGE = "no reply while the fault holds"
+
+
+def valid_seconds(value):
+    return type(value) in (float, int) and isfinite(value) and value >= 0
 
 
 def observed(check):
@@ -24,69 +41,156 @@ def observed(check):
 def window(check, marks, previous):
     data = observed(check)
     rule = check.get("expected", {})
-    gap = data.get("gap_seqs")
-    last = data.get("last_ok_before_gap")
-    recovered = data.get("recovered")
+    outage = previous.get("status") in ("outage", "outage failed")
+    gap = data.get("gap_seqs") or (previous.get("gap_seqs") if outage else None)
+    last = (data.get("last_ok_before_gap") or {}).get("seq")
+    if last is None and outage:
+        last = previous.get("last_seq")
+    streak = (data.get("recovered") or {}).get("seq")
     elapsed = data.get("recovery_s")
     bound = rule.get("recovery_bound_s")
     if not data.get("probes"):
         status = "no observations"
-    elif rule.get("outcome") == "no reply while the fault holds":
-        status = "outage" if check["passed"] else "outage failed"
-    elif not gap and not data.get("lost"):
+    elif rule.get("outcome") == OUTAGE:
+        status = "outage" if check.get("passed") else "outage failed"
+    elif (data.get("tail_streak") or 0) < (rule.get("tail_streak_min") or 0):
+        status = "timeout"
+    elif not outage and not gap and data.get("lost") == 0:
         status = "zero observed loss"
-    elif elapsed is None or (bound is not None and elapsed > bound):
+        last = streak = elapsed = None
+    elif not valid_seconds(elapsed) or not streak or (valid_seconds(bound) and elapsed > bound):
         status = "timeout"
     else:
         status = "recovered"
+    # Both ICMP arrival times and clock marks are relative to this stream's start.
     errors = {src: round(error["at_s"] - marks["inject"], 6)
-              for src, error in data.get("first_error_by_source", {}).items() if "inject" in marks}
+              for src, error in data.get("first_error_by_source", {}).items() if valid_seconds(marks.get("inject"))}
     return {
         "status": status, "probes": data.get("probes"), "lost": data.get("lost"),
         "duplicates": data.get("duplicates"), "gap_seqs": gap,
-        "last_seq": last["seq"] if last else previous.get("last_seq") if gap else None,
-        "streak_seq": recovered["seq"] if recovered else None,
+        "last_seq": last, "streak_seq": streak,
         "recovery_s": elapsed if status in ("recovered", "timeout") else None,
         "bound_s": bound, "icmp_s": errors,
     }
 
 
+def valid_window(win):
+    if any(type(win[k]) is not int or win[k] < 0 for k in ("probes", "lost", "duplicates")):
+        return False
+    if win["lost"] > win["probes"] or win["status"] in ("no observations", "timeout", "outage failed"):
+        return False
+    if win["status"] != "outage" and not (valid_seconds(win["bound_s"]) and win["bound_s"] > 0):
+        return False
+    if win["status"] == "zero observed loss":
+        return True
+    gap = win["gap_seqs"]
+    return (isinstance(gap, list) and len(gap) == 2 and all(type(n) is int for n in gap)
+            and 1 < gap[0] <= gap[1] and win["last_seq"] == gap[0] - 1
+            and (win["status"] == "outage" or win["streak_seq"] == gap[1] + 1))
+
+
+def stream_result(flow, checks, issues):
+    parts = {p: checks.get(f"{flow}.{p}", {}) for p in ("clock", "baseline", *WINDOWS)}
+    marks = observed(parts["clock"]).get("marks_s") or {}
+    times = [marks.get(k) for k in ("inject", "injected", "repair", "repaired", "stop")]
+    if (not all(map(valid_seconds, times)) or times != sorted(times) or times[0] >= times[2]
+            or marks != observed(parts["fault"]).get("marks_s", marks)):
+        issues.append(f"{flow}.clock invalid marks")
+    paths = observed(checks.get(f"paths.{flow}", {}))
+    if type(paths.get("sequences")) is not int or paths["sequences"] <= 0 or paths.get("errors") != []:
+        issues.append(f"paths.{flow} incomplete")
+    baseline = observed(parts["baseline"]).get("probes")
+    if type(baseline) is not int or baseline <= 0:
+        issues.append(f"{flow}.baseline incomplete")
+    fault_rule = parts["fault"].get("expected", {})
+    interval = fault_rule.get("interval_s")
+    outcome = fault_rule.get("outcome")
+    repair_outcome = "outage" if outcome == OUTAGE else outcome
+    stream = {"interval_s": interval}
+    for part in WINDOWS:
+        rule = parts[part].get("expected", {})
+        win = window(parts[part], marks, stream.get("fault", {}))
+        stream[part] = win
+        if (not valid_window(win) or not valid_seconds(interval) or not interval
+                or rule.get("interval_s") != interval or not rule.get("streak")
+                or not outcome or (part == "repair" and rule.get("outcome") != repair_outcome)):
+            reason = "timeout" if win["status"] == "timeout" else "incomplete"
+            issues.append(f"{flow}.{part} {reason}")
+    return stream
+
+
+def required_checks(scenario):
+    required = {"config.before", "path-selection", "path-confirmation", "state.before", "inject",
+                "state.during", "restore", "state.after", "config.restored", "capture"}
+    required.update(POLLS[k] for k in DETECTION.get(scenario, ()))
+    if scenario in (*OPTIONAL_CONVERGENCE, "mtu-too-small"):
+        required.update(("tc.preflight", "tc.cleanup"))
+    if scenario == "mtu-too-small":
+        required.add("outer-df")
+    for flow in FLOWS:
+        required.add("paths." + flow)
+        required.update(f"{flow}.{key}" for key in ("clock", "baseline", *WINDOWS))
+    return required
+
+
+def poll_times(checks, issues):
+    polls = {}
+    for key in (*POLLS.values(), "state.before", "state.after"):
+        check = checks.get(key, {})
+        if check.get("passed") is not True:
+            continue
+        elapsed = observed(check).get("after_s")
+        deadline = check.get("expected", {}).get("deadline_s")
+        if not valid_seconds(elapsed) or not valid_seconds(deadline):
+            issues.append(f"{key} missing time")
+        elif elapsed > deadline:
+            issues.append(f"{key} timeout")
+        else:
+            polls[key] = elapsed
+    return {label: polls[key] for label, key in POLLS.items() if key in polls}
+
+
 def attempt(run_id, stamp, events):
     scenario = next(iter(events.values()))["scenario"]
-    phases = {p: "missing" if p not in events else "pass" if events[p]["passed"] else "fail" for p in PHASES}
+    phases = {p: "missing" if p not in events else "pass" if events[p].get("passed") is True else "fail" for p in PHASES}
     failures = []
+    checks = {}
     for phase, event in events.items():
         if event.get("error"):
             failures.append(f"{phase} {event['error']}")
-        for check in event["checks"]:
-            if isinstance(check, dict) and not check.get("passed"):
-                name = check.get("id", "unknown")
+        if not event.get("checks"):
+            failures.append(f"{phase} missing checks")
+        for check in event.get("checks", []):
+            if not isinstance(check, dict) or not isinstance(check.get("id"), str):
+                failures.append(f"{phase} invalid check")
+                continue
+            name = check["id"]
+            if phase == "inject" and name.startswith("fault."):
+                key = name.removeprefix("fault.")
+                if key in checks:
+                    failures.append(f"duplicate {name}")
+                checks[key] = check
+            if check.get("passed") is not True or name.endswith(".timeout"):
                 reason = str(check.get("observed", "")).lower()
-                if "timeout" in reason or "timed out" in reason or "deadline exceeded" in reason:
+                if not name.endswith(".timeout") and any(t in reason for t in ("timeout", "timed out", "deadline exceeded")):
                     name += " timeout"
                 failures.append(f"{phase} {name}")
-    checks = {c["id"].removeprefix("fault."): c for c in events.get("inject", {}).get("checks", [])
-              if isinstance(c, dict) and isinstance(c.get("id"), str)}
-    polls = {label: observed(checks[key]).get("after_s") for label, key in POLLS.items()
-             if key in checks and checks[key]["passed"]}
-    row = dict(run_id=run_id, attempt=stamp, scenario=scenario, phases=phases, failures=failures,
-               spine=observed(checks.get("path-selection", {})).get("spine"), polls_s=polls)
-    complete = all(v == "pass" for v in phases.values()) and not failures
-    if polls.get("state") is None or not row["spine"]:
-        complete = False
+
+    missing = {key for key in required_checks(scenario) if not checks.get(key, {}).get("observed")}
+    issues = []
+    spine = observed(checks.get("path-selection", {})).get("spine")
+    confirmation = checks.get("path-confirmation", {})
+    if (spine not in ("spine1", "spine2") or observed(confirmation) != {"spine": spine}
+            or confirmation.get("expected") != {"spine": spine}):
+        issues.append("path-selection and path-confirmation disagree")
+    row = dict(run_id=run_id, attempt=stamp, scenario=scenario, phases=phases, spine=spine,
+               polls_s=poll_times(checks, issues))
     for flow in FLOWS:
-        parts = {p: checks.get(f"{flow}.{p}", {}) for p in ("clock", "baseline", *WINDOWS)}
-        marks = observed(parts["fault"]).get("marks_s", observed(parts["clock"]).get("marks_s", {}))
-        interval = parts["fault"].get("expected", {}).get("interval_s")
-        stream = {"interval_s": interval}
-        if not all(c.get("passed") for c in parts.values()) or not interval:
-            complete = False
-        for part in WINDOWS:
-            stream[part] = window(parts[part], marks, stream.get("fault", {}))
-            if stream[part]["status"] in ("no observations", "timeout"):
-                complete = False
-        row[flow] = stream
-    row["passed"] = complete
+        row[flow] = stream_result(flow, checks, issues)
+    if not failures and "inject" in events:
+        failures = ["missing " + ", ".join(sorted(missing))] if missing else issues
+    row["failures"] = failures
+    row["passed"] = all(v == "pass" for v in phases.values()) and not failures
     return row
 
 
@@ -147,7 +251,7 @@ def table(*labels):
 
 def describe(win):
     if win["status"] == "no observations":
-        return win["status"]
+        return win["status"] if win["bound_s"] is None else f"no observations, — / {fmt(win['bound_s'])} s"
     count = f"{win['lost']}/{win['probes']} lost" if win["lost"] else f"{win['probes']} sent"
     details = [f"{count}, {win['duplicates']} dup", win["status"]]
     if win["gap_seqs"]:
@@ -161,11 +265,13 @@ def describe(win):
 
 def markdown(rows, summary):
     print("# Lab 07 convergence")
-    print("\nLeaf 1 polls give first observation upper bounds from injection. State covers the full fabric.")
+    print("\nPoll times are upper bounds from injection. The vtep-down peer poll runs on leaf2.")
+    print("Other detection polls run on leaf1. State covers the nodes checked for each scenario.")
     print("ICMP times start at injection. Recovery shows elapsed / bound from injection or repair,")
     print("with the last success → first reply of the recovery streak. All times are in seconds.")
     print("A dash means no measurement. Dup counts duplicate replies.")
-    print("Only complete passing attempts contribute. Lossless windows contribute no recovery time.")
+    print("For deliberate outages, recovery starts at repair even if every subsequent probe succeeds.")
+    print("Without a gap, only the bound appears. Only complete passing attempts contribute to summaries.")
     print("\n## Attempts")
     table("ID", "Run", "Attempt", "Scenario", "Spine", "Pre / inject / post", "Result")
     for i, row in enumerate(rows, 1):
