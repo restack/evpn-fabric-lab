@@ -285,8 +285,9 @@ def _routes(session: Session, check_id: str, leaf: str, *, learned: bool) -> dic
         routes = sorted(
             [rd, key] for rd, value in table.items() if isinstance(value, dict) for key in value if key.startswith("[")
         )
-        observed = {"routes": routes, "zebra_neighbors": _vtysh(session, leaf, f"show evpn vni {vni} json")["numArpNd"]}
-        return _between(routes, required, allowed) and observed["zebra_neighbors"] == 0, observed
+        neighbors = _vtysh(session, leaf, f"show evpn vni {vni} json")["numArpNd"]
+        clean = type(neighbors) is int and neighbors == 0
+        return clean and _between(routes, required, allowed), {"routes": routes, "zebra_neighbors": neighbors}
 
     return session.check(check_id, leaf, expected, probe)
 

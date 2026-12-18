@@ -400,7 +400,12 @@ class Stage:
     def arp_cache(self, leaf: str, ip: str, fields: dict) -> dict | None:
         table = _dict(self.session.vtysh(leaf, f"show evpn arp-cache vni {self.evpn['vni']} json"))
         entry = table.get(ip)
-        return None if entry is None else {key: _dig(entry, key) for key in fields}
+        if entry is None:
+            return None
+        record = {key: _dig(entry, key) for key in fields}
+        if not isinstance(record["isDuplicate"], bool):
+            raise ValueError(f"Zebra reported a non-boolean isDuplicate for {ip}: {record['isDuplicate']!r}")
+        return record
 
     def self_vlan_holds(self, leaf: str) -> str:
         return OURS if self.self_vlan(leaf) else GONE

@@ -446,11 +446,12 @@ def extra_vxlan(responses):
         (static_destination, [("l2.tunnels-before-traffic", "leaf1")]),
         (static_remote_mac, [("l2.tunnels-before-traffic", "leaf2")]),
         (zebra_neighbor, [("l2.routes-before-traffic", "leaf1")]),
+        (lambda replies: replies["leaf1", ZEBRA].update(numArpNd=False), [("l2.routes-before-traffic", "leaf1")]),
         (extra_vxlan, [("l2.vxlan-inventory", "spine1")]),
         (inaccessible_imet, [("overlay.type3-paths", "leaf1")]),
     ],
     ids=["imet-withdrawn", "rt-mismatch", "svi-left-behind", "static-flood-entry", "static-remote-mac", "zebra-neighbor",
-         "extra-vxlan", "inaccessible-imet"],
+         "boolean-neighbor-count", "extra-vxlan", "inaccessible-imet"],
 )
 def test_a_broken_l2_baseline_sends_no_tenant_traffic(lab, change, failures):
     lab.responses = fabric(learned=True)
