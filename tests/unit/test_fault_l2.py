@@ -18,7 +18,6 @@ HEALTHY = {"route": True, "mac": True, "flood": True}
 DURING = {"imet-withdraw": {"route": True, "mac": True, "flood": False},
           "rt-mismatch": {"route": True, "mac": False, "flood": False},
           "vtep-withdraw": {"route": False, "mac": False, "flood": False}}
-# vtysh calls that changed and restored each fault on the FRR 10.7.1 pilot fabric
 OBSERVED = {
     "imet-withdraw": (
         "leaf2 vtysh -c 'configure terminal' -c 'router bgp 65102' -c 'address-family l2vpn evpn' -c 'vni 10010' "

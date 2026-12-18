@@ -22,11 +22,23 @@ WIRE = "ip and host 10.254.0.11 and host 10.254.0.12"
 ARPING = ["arping", "-b", "-s", A["ip"], "-c", "3", "-w", "4", "-I", "eth1", B["ip"]]
 CONTAINER = "clab-efl-e3-t-leaf1"
 
-# The pilot's leaf1 captures (observed/arping{before,during,after}/eth*.pcap), frame for frame: B is arping's broadcast,
-# K the kernel's own broadcast (target MAC zero), U a kernel unicast probe, R B's ARP reply, n or n-m echo pairs.
-DURING = {"eth3": "B 1-10 B 11-20 B 21-35", "eth1": "", "eth2": "1-35"}
-BEFORE = {"eth3": "B R K R 1-10 B R 11-35", "eth1": "", "eth2": "B R K R 1-10 B R 11-35"}
-AFTER = {"eth3": "1 B R 2-10 B R 11-20 B R 21-35", "eth1": "", "eth2": "1 B R 2-10 B R 11-20 B R 21-35"}
+
+def echo_pairs(first, last):
+    return range(first, last + 1)
+
+
+DURING = {"eth3": ("arping", echo_pairs(1, 10), "arping", echo_pairs(11, 20), "arping", echo_pairs(21, 35)),
+          "eth1": (), "eth2": (echo_pairs(1, 35),)}
+BEFORE = {"eth3": ("arping", "reply", "kernel-broadcast", "reply", echo_pairs(1, 10),
+                   "arping", "reply", echo_pairs(11, 35)),
+          "eth1": (),
+          "eth2": ("arping", "reply", "kernel-broadcast", "reply", echo_pairs(1, 10),
+                   "arping", "reply", echo_pairs(11, 35))}
+AFTER = {"eth3": (echo_pairs(1, 1), "arping", "reply", echo_pairs(2, 10), "arping", "reply", echo_pairs(11, 20),
+                  "arping", "reply", echo_pairs(21, 35)),
+         "eth1": (),
+         "eth2": (echo_pairs(1, 1), "arping", "reply", echo_pairs(2, 10), "arping", "reply", echo_pairs(11, 20),
+                  "arping", "reply", echo_pairs(21, 35))}
 HEAD = "ARPING 192.168.10.12 from 192.168.10.11 eth1\n"
 REPLY = "Unicast reply from 192.168.10.12 [02:00:00:00:10:12]  {}ms\n"
 ISOLATED = (1, HEAD + "Sent 3 probes (3 broadcast(s))\nReceived 0 response(s)\n")
@@ -75,31 +87,28 @@ def pcap(records):
 
 def build(window, ident, ends=LAB, **echo_args):
     a, b, (va, vb), vni = ends["a"], ends["b"], ends["vteps"], ends["vni"]
-    arps = {"B": lambda: arp(a, b), "K": lambda: arp(a, b, tha=ZERO), "U": lambda: arp(a, b, to=b["mac"], tha=ZERO),
-            "R": lambda: arp(b, a, 2, to=a["mac"], tha=a["mac"])}
+    arps = {"arping": arp(a, b), "kernel-broadcast": arp(a, b, tha=ZERO), "unicast": arp(a, b, to=b["mac"], tha=ZERO),
+            "reply": arp(b, a, 2, to=a["mac"], tha=a["mac"])}
 
-    def frames_of(tokens):
+    def frames_of(sequence):
         out = []
-        for token in tokens.split():
-            if token in arps:
-                out.append(arps[token]())
+        for item in sequence:
+            if item in arps:
+                out.append(arps[item])
                 continue
-            first, _, last = token.partition("-")
-            for seq in range(int(first), int(last or first) + 1):
+            for seq in item:
                 out += [echo(a, b, seq, ident=ident, **echo_args), echo(b, a, seq, 0, ident=ident, **echo_args)]
         return out
 
     held = {}
-    for iface, tokens in window.items():
-        inner = frames_of(tokens)
+    for iface, sequence in window.items():
+        inner = frames_of(sequence)
         held[iface] = inner if iface == ends["access"] else [
             vxlan(frame, *((va, vb) if frame[6:12] == mac(a["mac"]) else (vb, va)), vni) for frame in inner]
     return held
 
 
 class Leaf:
-    """leaf1's three taps and hosta's arping, holding frames and output the way the pilot recorded them."""
-
     def __init__(self, held, arping=ISOLATED):
         self.held, self.arping = held, arping
         self.counts, self.deaf, self.order, self.raises = {}, set(), [], None
@@ -243,7 +252,9 @@ def test_the_pilot_healthy_windows_fail(observe, window, ident, output, seen, ra
 
 
 def test_b_still_answering_a_kernel_unicast_probe_is_no_reply_to_the_broadcast(observe):
-    window = {"eth3": "B 1-10 U R B 11-20 B 21-35", "eth1": "U R", "eth2": "1-35"}
+    window = {"eth3": ("arping", echo_pairs(1, 10), "unicast", "reply", "arping", echo_pairs(11, 20),
+                       "arping", echo_pairs(21, 35)),
+              "eth1": ("unicast", "reply"), "eth2": (echo_pairs(1, 35),)}
 
     _, check = observe(Leaf(build(window, 62957), ONE_REPLY))
 
@@ -253,23 +264,26 @@ def test_b_still_answering_a_kernel_unicast_probe_is_no_reply_to_the_broadcast(o
 
 
 @pytest.mark.parametrize(("access", "seen"), [
-    ("B 1-10 U R 11-20 B 21-35", {"broadcasts": 2, "unicast_requests": 1}),
-    ("B 1-10 K 11-20 B 21-35", {"broadcasts": 3, "unicast_requests": 0}),
-    ("1-35", {"broadcasts": 0, "unicast_requests": 0}),
+    (("arping", echo_pairs(1, 10), "unicast", "reply", echo_pairs(11, 20), "arping", echo_pairs(21, 35)),
+     {"broadcasts": 2, "unicast_requests": 1}),
+    (("arping", echo_pairs(1, 10), "kernel-broadcast", echo_pairs(11, 20), "arping", echo_pairs(21, 35)),
+     {"broadcasts": 3, "unicast_requests": 0}),
+    ((echo_pairs(1, 35),), {"broadcasts": 0, "unicast_requests": 0}),
 ], ids=["unicast-probe-is-not-a-broadcast", "kernel-broadcast-counts", "no-broadcast"])
 def test_only_ethernet_broadcasts_from_a_for_b_count(observe, access, seen):
-    _, check = observe(Leaf(build({"eth3": access, "eth1": "", "eth2": "1-35"}, 62957)))
+    _, check = observe(Leaf(build({**DURING, "eth3": access}, 62957)))
 
     assert check["passed"] is (seen["broadcasts"] >= 3)
     assert {key: check["observed"][key] for key in seen} == seen
 
 
 @pytest.mark.parametrize(("access", "output", "seen"), [
-    ("B 1-10 R B 11-20 B 21-35", ISOLATED, {"replies": 1, "received": 0}),
-    ("B 1-10 B 11-20 B 21-35", ONE_REPLY, {"replies": 0, "received": 1}),
+    (("arping", echo_pairs(1, 10), "reply", "arping", echo_pairs(11, 20), "arping", echo_pairs(21, 35)), ISOLATED,
+     {"replies": 1, "received": 0}),
+    (DURING["eth3"], ONE_REPLY, {"replies": 0, "received": 1}),
 ], ids=["reply-on-the-access-port", "arping-heard-a-reply"])
 def test_any_answer_beyond_the_unicast_probes_fails(observe, access, output, seen):
-    _, check = observe(Leaf(build({"eth3": access, "eth1": "", "eth2": "1-35"}, 62957), output))
+    _, check = observe(Leaf(build({**DURING, "eth3": access}, 62957), output))
 
     assert not check["passed"]
     assert {"replies": check["observed"]["replies"], "received": check["observed"]["arping"]["received"]} == seen
@@ -308,10 +322,11 @@ def test_traffic_from_b_toward_a_is_not_judged(observe, frame):
 
 
 @pytest.mark.parametrize(("window", "echo_args", "pairs"), [
-    ({"eth3": "B B B", "eth1": "", "eth2": ""}, {}, 0),
-    ({"eth3": "B 1-10 B 11-20 B 21-35", "eth1": "", "eth2": ""}, {}, 0),
-    ({"eth3": "B 1 B 2 B", "eth1": "", "eth2": "1-2"}, {}, 2),
-    ({"eth3": "B 1-10 B 11-20 B 21-35", "eth1": "", "eth2": "1-35"}, {"to": BROADCAST}, 0),
+    ({"eth3": ("arping", "arping", "arping"), "eth1": (), "eth2": ()}, {}, 0),
+    ({**DURING, "eth2": ()}, {}, 0),
+    ({"eth3": ("arping", echo_pairs(1, 1), "arping", echo_pairs(2, 2), "arping"), "eth1": (),
+      "eth2": (echo_pairs(1, 2),)}, {}, 2),
+    (DURING, {"to": BROADCAST}, 0),
 ], ids=["no-stream", "stream-only-at-the-access-port", "two-pairs", "inner-broadcast-echoes"])
 def test_the_taps_must_see_matched_vxlan_unicast_echo_pairs(observe, window, echo_args, pairs):
     _, check = observe(Leaf(build(window, 62957, **echo_args)))
@@ -328,7 +343,7 @@ def test_the_taps_must_see_matched_vxlan_unicast_echo_pairs(observe, window, ech
     lambda held: held.update(eth3=[frame for frame in held["eth3"]
                                    if decode_access(frame)["kind"] != "icmp-echo-reply"]),
     lambda held: held.update(eth3=[frame for frame in held["eth3"] if frame[12:14] == b"\x08\x06"]
-                             + build({"eth3": "1-35"}, 4242)["eth3"]),
+                             + build({"eth3": (echo_pairs(1, 35),)}, 4242)["eth3"]),
 ], ids=["another-vni", "swapped-vteps", "requests-only", "replies-only", "no-reply-at-the-access-port",
          "another-stream-at-the-access-port"])
 def test_echoes_that_do_not_match_end_to_end_are_no_pairs(observe, spoil):
@@ -342,7 +357,10 @@ def test_echoes_that_do_not_match_end_to_end_are_no_pairs(observe, spoil):
 
 
 def test_three_pairs_are_enough(observe):
-    _, check = observe(Leaf(build({"eth3": "B 1 B 2 B 3", "eth1": "", "eth2": "1-3"}, 62957)))
+    window = {"eth3": ("arping", echo_pairs(1, 1), "arping", echo_pairs(2, 2), "arping", echo_pairs(3, 3)), "eth1": (),
+              "eth2": (echo_pairs(1, 3),)}
+
+    _, check = observe(Leaf(build(window, 62957)))
 
     assert check["passed"], check["observed"]
     assert check["observed"]["echo_pairs"] == fault_imet.MIN_PAIRS == 3
@@ -427,7 +445,7 @@ def test_no_cache_is_flushed_and_nothing_but_arping_runs(observe):
 
 
 def test_every_value_comes_from_the_manifest(observe, alternative):
-    alt = Leaf(build({ALT["access"] if iface == "eth3" else iface: tokens for iface, tokens in DURING.items()},
+    alt = Leaf(build({ALT["access"] if iface == "eth3" else iface: sequence for iface, sequence in DURING.items()},
                      62957, ALT))
     wire = "ip and host 172.31.9.11 and host 172.31.9.12"
 

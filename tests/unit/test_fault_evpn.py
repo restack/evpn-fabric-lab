@@ -24,7 +24,6 @@ def rendered(tmp_path_factory):
 
 
 def alternative(m):
-    """The same lab with every value the layer derives from the manifest changed."""
     text = json.dumps(m)
     for old, new in (("65530", "64999"), ("10010", "20020"), ("10.254.0.", "172.31.9."), ("10.255.0.", "172.31.8."),
                      ("02:00:00:00:10:", "02:aa:bb:cc:dd:"), ('"eth3"', '"eth7"'), ('"vx0"', '"vxlan7"'),
@@ -36,8 +35,6 @@ def alternative(m):
 
 
 class Net:
-    """Leaf, spine and kernel state rendered in the JSON shapes FRR 10.7 and iproute2 printed in the pilot."""
-
     def __init__(self, path, manifest):
         self.path, self.manifest = path, copy.deepcopy(manifest)
         m, rt = self.manifest, manifest["evpn"]["rt"]
