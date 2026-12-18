@@ -76,6 +76,7 @@ ARP_EXCHANGES = {
     "arp.suppressed-exchange": ("ARP", " with ARP suppression on"),
 }
 ROUTE_KINDS = {"overlay.type2-paths": "MAC-only Type 2", "svi.macip-paths": "MAC/IP Type 2", "overlay.type3-paths": "IMET Type 3"}
+CONTROL_FLOWS = {"vtep-withdraw": "router ID control probes", "type5-withdraw": "internal host control probes"}
 
 
 def now() -> str:
@@ -530,7 +531,7 @@ def observation(check: dict, lab: str, scenario: str | None) -> str | None:
             phase = "during the fault" if check["id"].endswith(".fault") else "after repair"
             flow = "probes"
             if check["id"].startswith("fault.control."):
-                flow = "router ID control probes" if scenario == "vtep-withdraw" else "VTEP control probes"
+                flow = CONTROL_FLOWS.get(scenario, "VTEP control probes")
             line = f"{node} lost {lost}/{count} {flow} {phase} ({duplicates} duplicates)"
             if window.get("recovered") and window.get("recovery_s") is not None:
                 line += f", first sustained reply after {window['recovery_s']:.3f} s"
@@ -594,7 +595,9 @@ def observation(check: dict, lab: str, scenario: str | None) -> str | None:
             "zebra": [{"ip": str(dst), "flood": "HER"}], "fdb": [{"dst": fdb_dst, "ifname": str(dev), "src_vni": int(vni)}]
         } if LABS[lab].svi and fdb_dst == dst:
             return f"{node} has a HER flood entry to {dst} for VNI {vni} on {dev}"
-        case "fault.state.during", _, {"value": {"view": str(view)}} if LABS[lab].svi and view.startswith(f"faults/{scenario}/"):
+        case "fault.state.during", _, {"value": {"view": str(view)}} if (
+            (LABS[lab].svi or LABS[lab].case) and view.startswith(f"faults/{scenario}/")
+        ):
             return f"{node} state during the fault is saved in {view}"
         case "svi.restore", _, {"events": [*events]} if LABS[lab].svi and (ran := sum(
             isinstance(event, dict) and event.get("ok") is True and "skipped" not in event for event in events

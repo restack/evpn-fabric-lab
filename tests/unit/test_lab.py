@@ -884,6 +884,45 @@ def test_cli_prints_no_imet_line_from_an_incomplete_record(host, monkeypatch, ca
     assert l2_fault_lines(monkeypatch, capsys, "imet-withdraw", [check]) == []
 
 
+LAB04_FAULTS = [(lab_name, scenario) for lab_name in ("04-symmetric-irb", "04-irb-external") for scenario in LABS[lab_name].scenarios]
+
+
+def irb_fault_lines(monkeypatch, capsys, lab_name, scenario, checks):
+    monkeypatch.setenv("LAB", lab_name)
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    use_modules(monkeypatch, fault=lambda run, name: checks)
+    assert lab.main(["fault", "--scenario", scenario]) == 0
+    return [line[2:] for line in capsys.readouterr().out.splitlines() if line.startswith("  ")]
+
+
+def probe_window(flow, node, phase, count, lost):
+    return {"id": f"fault.{flow}.{phase}", "passed": True, "node": node, "evidence": f"{flow}.json", "expected": {},
+            "observed": {"lost": lost, "probes": count, "duplicates": 0}}
+
+
+@pytest.mark.parametrize(("lab_name", "scenario", "control"), [
+    ("04-symmetric-irb", "l3vni-unbind", "leaf1 lost 0/41 VTEP"),
+    ("04-symmetric-irb", "l3rt-mismatch", "leaf1 lost 0/41 VTEP"),
+    ("04-irb-external", "type5-withdraw", "hosta lost 0/41 internal host"),
+])
+def test_cli_names_the_control_stream_each_lab04_fault_measured(host, monkeypatch, capsys, lab_name, scenario, control):
+    node = control.split()[0]
+    checks = [probe_window("probe", "hosta", "fault", 41, 40), probe_window("control", node, "fault", 41, 0)]
+    assert irb_fault_lines(monkeypatch, capsys, lab_name, scenario, checks) == [
+        "hosta lost 40/41 probes during the fault (0 duplicates)",
+        f"{control} control probes during the fault (0 duplicates)",
+    ]
+
+
+@pytest.mark.parametrize(("lab_name", "scenario"), LAB04_FAULTS)
+def test_cli_points_at_the_state_observed_during_each_lab04_fault(host, monkeypatch, capsys, lab_name, scenario):
+    folder = f"faults/{scenario}/20261218T101500Z-7c1e"
+    checks = [state_check(phase, f"{folder}/fault.state.{phase}/observed.json") for phase in ("before", "during", "after")]
+    assert irb_fault_lines(monkeypatch, capsys, lab_name, scenario, checks) == [
+        f"leaf1,leaf2 state during the fault is saved in {folder}/fault.state.during/observed.json"
+    ]
+
+
 def test_verify_refuses_a_run_whose_containers_are_gone(host, monkeypatch, capsys):
     assert lab.main(["up", "--run-id", "demo"]) == 0
     calls = use_modules(monkeypatch)
