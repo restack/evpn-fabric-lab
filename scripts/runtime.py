@@ -26,6 +26,7 @@ class LabSpec:
     kernel_options: tuple[str, ...] = ()
     svi: bool = False
     case: Literal["routed", "external", "stretched"] | None = None
+    tenant_case: Literal["routed", "stretched"] | None = None
 
 
 LINK_FAULTS = ("active-uplink-down", "both-uplinks-down", "spine-down")
@@ -44,6 +45,8 @@ LABS = {
     "04-symmetric-irb": LabSpec("i4a", "ibgp", IRB_MODULES, ("l3vni-unbind", "l3rt-mismatch"), IRB_OPTIONS, case="routed"),
     "04-irb-external": LabSpec("i4b", "ibgp", IRB_MODULES, ("type5-withdraw",), IRB_OPTIONS, case="external"),
     "04-irb-stretched": LabSpec("i4c", "ibgp", (*IRB_MODULES, "macvlan"), (), IRB_OPTIONS, case="stretched"),
+    "05-multi-tenancy": LabSpec("t5r", "ibgp", IRB_MODULES, ("tenant-import-withdraw",), IRB_OPTIONS, tenant_case="routed"),
+    "05-multi-tenancy-stretched": LabSpec("t5s", "ibgp", (*IRB_MODULES, "macvlan"), (), IRB_OPTIONS, tenant_case="stretched"),
 }
 SCENARIOS = {lab: spec.scenarios for lab, spec in LABS.items()}
 _RUN_ID = re.compile(r"[a-z0-9]{1,12}")

@@ -29,8 +29,10 @@ CYCLES = [
     ("04-symmetric-irb", "i4a", ("l3vni-unbind", "l3rt-mismatch")),
     ("04-irb-external", "i4b", ("type5-withdraw",)),
     ("04-irb-stretched", "i4c", ()),
+    ("05-multi-tenancy", "t5r", ("tenant-import-withdraw",)),
+    ("05-multi-tenancy-stretched", "t5s", ()),
 ]
-NODES = {"04-irb-external": 8}
+NODES = {"04-irb-external": 8, "05-multi-tenancy": 8, "05-multi-tenancy-stretched": 8}
 VETHS = ("ip", "-j", "link", "show", "type", "veth")
 FDB = ("bridge", "-j", "fdb", "show")
 ZERO_MAC = "00:00:00:00:00:00"

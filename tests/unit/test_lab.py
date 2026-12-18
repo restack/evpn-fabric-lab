@@ -231,6 +231,15 @@ def test_up_generates_a_fresh_run_id(host):
         ({"LAB": "04-irb-external", "SCENARIO": "rt-mismatch"}, "not one of 04-irb-external's scenarios"),
         ({"LAB": "04-irb-stretched", "SCENARIO": "l3vni-unbind"}, "04-irb-stretched has no fault scenarios"),
         ({"LAB": "04-irb-stretched", "SCENARIO": ""}, "04-irb-stretched has no fault scenarios"),
+        (
+            {"LAB": "05-multi-tenancy", "SCENARIO": "l3rt-mismatch"},
+            "not one of 05-multi-tenancy's scenarios: tenant-import-withdraw",
+        ),
+        (
+            {"LAB": "05-multi-tenancy-stretched", "SCENARIO": "tenant-import-withdraw"},
+            "05-multi-tenancy-stretched has no fault scenarios",
+        ),
+        ({"LAB": "05-multi-tenancy-stretched", "SCENARIO": ""}, "05-multi-tenancy-stretched has no fault scenarios"),
     ],
 )
 def test_unsafe_inputs_fail_before_any_command_runs(host, monkeypatch, capsys, env, message):
@@ -249,6 +258,7 @@ def test_unsafe_inputs_fail_before_any_command_runs(host, monkeypatch, capsys, e
     ("04-symmetric-irb", "efl-i4a-s", "l3vni-unbind"),
     ("04-symmetric-irb", "efl-i4a-s", "l3rt-mismatch"),
     ("04-irb-external", "efl-i4b-s", "type5-withdraw"),
+    ("05-multi-tenancy", "efl-t5r-s", "tenant-import-withdraw"),
 ])
 def test_the_selected_lab_runs_each_of_its_scenarios_through_the_lifecycle(host, monkeypatch, lab_name, name, scenario):
     monkeypatch.setenv("LAB", lab_name)
@@ -431,7 +441,9 @@ def test_down_refuses_when_a_container_with_the_run_name_was_deployed_elsewhere(
     assert run_state("demo")["state"] == "up"
 
 
-def test_commands_need_run_id_when_several_runs_are_active(host, monkeypatch, capsys):
+@pytest.mark.parametrize("lab_name", ["01-l3-clos", "05-multi-tenancy", "05-multi-tenancy-stretched"])
+def test_commands_need_run_id_when_several_runs_are_active(host, monkeypatch, capsys, lab_name):
+    monkeypatch.setenv("LAB", lab_name)
     assert lab.main(["up", "--run-id", "one"]) == 0
     assert lab.main(["up", "--run-id", "two"]) == 0
     use_modules(monkeypatch)
@@ -1212,6 +1224,7 @@ def test_fault_verifies_before_and_after_a_failed_injection(host, monkeypatch):
 @pytest.mark.parametrize(("lab_name", "scenario", "options"), [
     *(("03-evpn-l2", scenario, {"learn": False}) for scenario in LABS["03-evpn-l2"].scenarios),
     ("00-compatibility", "overlay-peer-down", {}),
+    ("05-multi-tenancy", "tenant-import-withdraw", {}),
 ])
 def test_only_lab03_faults_verify_without_the_svi_stage(host, monkeypatch, lab_name, scenario, options):
     monkeypatch.setenv("LAB", lab_name)
@@ -1509,6 +1522,8 @@ HELP_LABS = [
     "  04-symmetric-irb: l3vni-unbind l3rt-mismatch",
     "  04-irb-external: type5-withdraw",
     "  04-irb-stretched: no fault scenarios",
+    "  05-multi-tenancy: tenant-import-withdraw",
+    "  05-multi-tenancy-stretched: no fault scenarios",
 ]
 
 
@@ -1521,7 +1536,7 @@ def test_make_help_lists_every_lab_with_its_scenarios_without_reading_selectors(
         return subprocess.run(["make", "--no-print-directory", *argv], cwd=root, env=env, capture_output=True, text=True, check=True).stdout
 
     assert "marker" not in make("-n", "help", "LAB=lab-marker;touch pwned", "RUN_ID=run-marker", "SCENARIO=scenario-marker")
-    assert make("help").splitlines()[-7:] == HELP_LABS
+    assert make("help").splitlines()[-len(HELP_LABS):] == HELP_LABS
 
 
 @pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
@@ -1538,7 +1553,7 @@ def test_make_help_needs_only_the_standard_library_before_the_virtualenv_exists(
     env["PATH"] = f"{tmp_path / 'bin'}{os.pathsep}{env['PATH']}"
     result = subprocess.run(["make", "--no-print-directory", "help"], cwd=tmp_path / "repo", env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines()[-7:] == HELP_LABS
+    assert result.stdout.splitlines()[-len(HELP_LABS):] == HELP_LABS
 
 
 @pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")

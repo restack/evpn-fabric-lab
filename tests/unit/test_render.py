@@ -183,7 +183,7 @@ def test_lab01_hosts_stay_idle_and_unaddressed(lab, host):
 @pytest.mark.parametrize(
     ("lab_name", "run_id"),
     [
-        ("05-multi-tenancy", "ok"),
+        ("unknown-lab", "ok"),
         (LAB, ""),
         (LAB, "Demo"),
         (LAB, "a" * 13),

@@ -53,9 +53,12 @@ def test_rejects_unsafe_run_ids(run_id):
 
 
 def test_rejects_unknown_lab():
-    expected = "00-compatibility, 01-l3-clos, 02-static-vxlan, 03-evpn-l2, 04-symmetric-irb, 04-irb-external, 04-irb-stretched"
+    expected = (
+        "00-compatibility, 01-l3-clos, 02-static-vxlan, 03-evpn-l2, 04-symmetric-irb, 04-irb-external, "
+        "04-irb-stretched, 05-multi-tenancy, 05-multi-tenancy-stretched"
+    )
     with pytest.raises(ValueError, match=expected):
-        check_lab("05-multi-tenancy")
+        check_lab("unknown-lab")
 
 
 def test_topology_names_follow_the_contract():
@@ -66,6 +69,8 @@ def test_topology_names_follow_the_contract():
     assert topology_name("04-symmetric-irb", "x4") == "efl-i4a-x4"
     assert topology_name("04-irb-external", "x4") == "efl-i4b-x4"
     assert topology_name("04-irb-stretched", "x4") == "efl-i4c-x4"
+    assert topology_name("05-multi-tenancy", "x5") == "efl-t5r-x5"
+    assert topology_name("05-multi-tenancy-stretched", "x5") == "efl-t5s-x5"
     assert len({topology_name(lab, "x") for lab in LABS}) == len(LABS)
 
 
@@ -78,6 +83,8 @@ def test_scenarios_follow_the_contract():
         "04-symmetric-irb": ("l3vni-unbind", "l3rt-mismatch"),
         "04-irb-external": ("type5-withdraw",),
         "04-irb-stretched": (),
+        "05-multi-tenancy": ("tenant-import-withdraw",),
+        "05-multi-tenancy-stretched": (),
     }
 
 
@@ -90,18 +97,22 @@ def test_kernel_prerequisites_follow_the_contract():
         "04-symmetric-irb": (IRB_MODULES, IRB_OPTIONS),
         "04-irb-external": (IRB_MODULES, IRB_OPTIONS),
         "04-irb-stretched": ((*IRB_MODULES, "macvlan"), IRB_OPTIONS),
+        "05-multi-tenancy": (IRB_MODULES, IRB_OPTIONS),
+        "05-multi-tenancy-stretched": ((*IRB_MODULES, "macvlan"), IRB_OPTIONS),
     }
 
 
-def test_lab04_cases_share_the_ibgp_overlay_without_the_lab03_svi():
-    assert {lab: (spec.overlay, spec.svi, spec.case) for lab, spec in LABS.items()} == {
-        "00-compatibility": ("ibgp", False, None),
-        "01-l3-clos": ("none", False, None),
-        "02-static-vxlan": ("static", False, None),
-        "03-evpn-l2": ("ibgp", True, None),
-        "04-symmetric-irb": ("ibgp", False, "routed"),
-        "04-irb-external": ("ibgp", False, "external"),
-        "04-irb-stretched": ("ibgp", False, "stretched"),
+def test_lab04_and_lab05_use_separate_cases_without_the_lab03_svi():
+    assert {lab: (spec.overlay, spec.svi, spec.case, spec.tenant_case) for lab, spec in LABS.items()} == {
+        "00-compatibility": ("ibgp", False, None, None),
+        "01-l3-clos": ("none", False, None, None),
+        "02-static-vxlan": ("static", False, None, None),
+        "03-evpn-l2": ("ibgp", True, None, None),
+        "04-symmetric-irb": ("ibgp", False, "routed", None),
+        "04-irb-external": ("ibgp", False, "external", None),
+        "04-irb-stretched": ("ibgp", False, "stretched", None),
+        "05-multi-tenancy": ("ibgp", False, None, "routed"),
+        "05-multi-tenancy-stretched": ("ibgp", False, None, "stretched"),
     }
 
 
