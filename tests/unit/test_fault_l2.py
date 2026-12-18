@@ -265,6 +265,61 @@ def test_an_imet_observer_that_records_nothing_fails_the_fault_and_still_restore
     assert lab03.changes() == APPLIED["imet-withdraw"] and not lab03.bgp["leaf2"]["flooding"]
 
 
+def crash(lab):
+    raise RuntimeError("tcpdump: eth2: No such device exists")
+
+
+def break_view(fabric, phase, fail):
+    view = fabric.view
+    fabric.view = lambda: fail() if fabric.phases[-1][0] == phase else view()
+
+
+def disk_full():
+    raise OSError("No space left on device")
+
+
+def test_an_imet_observer_that_raises_restores_then_records_the_after_state(lab03, monkeypatch):
+    monkeypatch.setitem(sys.modules, "scripts.fault_imet", types.SimpleNamespace(observe=crash))
+    before = lab03.config()
+    checks = run_fault(lab03, "imet-withdraw")
+    order = [c["id"] for c in checks]
+    assert order.index("fault.restore") < order.index("fault.error") < order.index("fault.state.after")
+    assert by_id(checks)["fault.error"]["observed"] == "RuntimeError: tcpdump: eth2: No such device exists"
+    assert by_id(checks)["fault.state.after"]["passed"]
+    assert lab03.changes() == APPLIED["imet-withdraw"]
+    assert [phase for phase, _ in lab03.phases] == ["before", "during", "after"] and lab03.phases[2][1] == before
+
+
+@pytest.mark.parametrize("scenario", L2_FAULTS)
+def test_a_during_state_that_raises_restores_then_records_the_after_state(lab03, scenario):
+    break_view(lab03, "during", disk_full)
+    checks = by_id(run_fault(lab03, scenario))
+    assert checks["fault.error"]["observed"] == "OSError: No space left on device"
+    assert checks["fault.restore"]["passed"] and checks["fault.state.after"]["passed"]
+    assert lab03.changes() == APPLIED[scenario] and "fault.state.during" not in checks
+
+
+def test_an_after_state_that_also_raises_is_reported_beside_the_observer_error(lab03, monkeypatch):
+    monkeypatch.setitem(sys.modules, "scripts.fault_imet", types.SimpleNamespace(observe=crash))
+    break_view(lab03, "after", disk_full)
+    checks = by_id(run_fault(lab03, "imet-withdraw"))
+    assert checks["fault.error"]["observed"] == "RuntimeError: tcpdump: eth2: No such device exists"
+    assert checks["fault.after.error"]["observed"] == "OSError: No space left on device"
+    assert checks["fault.restore"]["passed"] and lab03.changes() == APPLIED["imet-withdraw"]
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_a_signal_during_the_after_state_of_a_failed_fault_stops_it_and_keeps_the_error(lab03, monkeypatch, signum):
+    monkeypatch.setitem(sys.modules, "scripts.fault_imet", types.SimpleNamespace(observe=crash))
+    break_view(lab03, "after", lambda: signal.raise_signal(signum))
+    with pytest.raises(KeyboardInterrupt) as interrupted:
+        run_fault(lab03, "imet-withdraw")
+    checks = by_id(interrupted.value.checks)
+    assert checks["fault.error"]["observed"] == "RuntimeError: tcpdump: eth2: No such device exists"
+    assert "fault.state.after" not in checks and "fault.after.error" not in checks
+    assert checks["fault.restore"]["passed"] and lab03.changes() == APPLIED["imet-withdraw"]
+
+
 def test_vtep_withdrawal_needs_leaf1_to_lose_every_kernel_route_to_the_vtep(lab03):
     path = by_id(run_fault(lab03, "vtep-withdraw"))["fault.path.unreachable"]
     assert path["passed"] and "Network is unreachable" in path["observed"]["value"]["error"]
@@ -427,7 +482,7 @@ def test_a_failed_second_change_restores_both_in_reverse(lab03):
     assert [(e["argv"][-1], e["ok"]) for e in events] == [
         ("route-target import 65530:10011", True), ("no route-target import 65530:10010", False),
         ("route-target import 65530:10010", True), ("no route-target import 65530:10011", True)]
-    assert checks["fault.restore"]["passed"] and lab03.config() == before
+    assert checks["fault.restore"]["passed"] and checks["fault.state.after"]["passed"] and lab03.config() == before
 
 
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])

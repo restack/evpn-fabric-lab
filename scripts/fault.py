@@ -127,6 +127,9 @@ class FaultRun:
                             "expected": expected, "observed": observed, "evidence": evidence})
         return bool(passed)
 
+    def error(self, exc: Exception, check_id: str = "fault.error") -> None:
+        self.add(check_id, False, LEAF, "the scenario runs to completion", f"{type(exc).__name__}: {exc}")
+
     def json(self, node: str, *argv: str) -> object:
         return json.loads(self.run.exec(node, *argv) or "null")
 
@@ -483,6 +486,7 @@ def _inject(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan) -> None
     if stopped:
         raise RuntimeError(f"the {' and '.join(stopped)} stream exited before injection")
     applied: list[Action] = []
+    failure: Exception | None = None
     nodes = ",".join(sorted({a.node for a in plan.actions}))
     try:
         lab.since = stream.mark("inject")
@@ -502,6 +506,10 @@ def _inject(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan) -> None
                         + (probe.SUSTAINED_REPLIES + 1) * probe.INTERVAL_S + probe.REPLY_DEADLINE_S)
             for s in streams.values():
                 s.wait_streak(stream.marks["injected"], probe.SUSTAINED_REPLIES, deadline)
+    except Exception as exc:
+        if not applied or lab.scenario not in L2_FAULTS:
+            raise
+        failure = exc
     finally:
         deferred: list[int] = []
         with handling(lambda signum, frame: deferred.append(signum), signal.SIGINT, signal.SIGTERM):
@@ -519,6 +527,13 @@ def _inject(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan) -> None
                     {"restored": restored, "events": done})
         if deferred:
             signal.raise_signal(deferred[0])
+    if failure is not None:
+        lab.error(failure)
+        try:
+            plan.after()
+        except Exception as exc:
+            lab.error(exc, "fault.after.error")
+        return
     plan.after()
     repair = stream.marks["repair"]
     deadline = repair + probe.RESTORE_BOUND_S + (probe.SUSTAINED_REPLIES + 1) * probe.INTERVAL_S + probe.REPLY_DEADLINE_S
@@ -579,7 +594,7 @@ def fault(run: Run, scenario: str) -> list[dict]:
                 if plan:
                     _inject(lab, streams, plan)
             except Exception as exc:
-                lab.add("fault.error", False, LEAF, "the scenario runs to completion", f"{type(exc).__name__}: {exc}")
+                lab.error(exc)
             finally:
                 _record(lab, streams, plan)
     except KeyboardInterrupt as exc:
