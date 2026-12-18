@@ -205,6 +205,22 @@ def attempt(run_id, stamp, events):
     return row
 
 
+def verification_issue(event):
+    if event.get("error"):
+        return event["error"]
+    checks = event.get("checks")
+    if not isinstance(checks, list) or not checks:
+        return "no checks"
+    if any(not isinstance(c, dict) or not isinstance(c.get("id"), str) for c in checks):
+        return "invalid check"
+    failed = [c["id"] for c in checks if c.get("passed") is not True]
+    if failed:
+        return ", ".join(failed)
+    if event.get("passed") is not True:
+        return "missing pass verdict"
+    return None
+
+
 def read_runs(paths):
     grouped = defaultdict(dict)
     issues = {}
@@ -221,9 +237,7 @@ def read_runs(paths):
         errors = []
         verifications = (e for e in run["events"] if e["command"] == "verify")
         for index, event in enumerate(verifications, 1):
-            if event.get("passed") is False:
-                failed = [c["id"] for c in event.get("checks", []) if c.get("passed") is not True]
-                reason = event.get("error") or ", ".join(failed) or "no checks"
+            if reason := verification_issue(event):
                 errors.append(f"verify {index} failed ({reason})")
         if not any(e["command"] == "fault" for e in run["events"]):
             errors.append("no fault attempts")

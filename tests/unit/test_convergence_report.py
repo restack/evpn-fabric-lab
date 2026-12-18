@@ -144,7 +144,7 @@ def test_failed_and_aborted_deployments_stay_visible_beside_complete_trials(tmp_
     failure = {"command": "verify", "passed": False, "error": "timeout", "checks": []}
     full = save(tmp_path / "full", [failure, *events])
     baseline = save(tmp_path / "baseline", [dict(failure, error=None, checks=[{"id": "irb.vni", "passed": False}])])
-    empty = save(tmp_path / "empty", [{"command": "verify", "passed": True}])
+    empty = save(tmp_path / "empty", [{"command": "verify", "passed": True, "checks": events[0]["checks"]}])
     args = [full, baseline, empty, baseline, "--require-complete"]
     assert report.main([*args, "--json"]) == 1
     result = json.loads(capsys.readouterr().out)
@@ -159,6 +159,26 @@ def test_failed_and_aborted_deployments_stay_visible_beside_complete_trials(tmp_
     assert report.main(args) == 1
     text = capsys.readouterr().out
     assert "verify 1 failed (timeout)" in text and "irb.vni" in text and "no fault attempts" in text
+
+
+def test_contradictory_standalone_checks_cannot_certify_a_complete_batch(tmp_path, capsys):
+    events = [event for s in CORE_CONVERGENCE for i in range(3) for event in trial(f"{s}{i}", s)]
+    good = {"command": "verify", "passed": True, "checks": [{"id": "ce.return", "passed": True}]}
+    verifies = [good, dict(good, passed=None), dict(good, checks=[]), dict(good, error="interrupted"),
+                dict(good, checks=[{"id": "ce.return", "passed": False}]),
+                dict(good, checks=[{"passed": True}]), dict(good, checks=[None])]
+    path = save(tmp_path, verifies + events)
+    assert report.main([path, "--require-complete", "--json"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert all(row["passed"] for row in result["attempts"])
+    assert result["run_issues"][tmp_path.name] == [
+        "verify 2 failed (missing pass verdict)",
+        "verify 3 failed (no checks)",
+        "verify 4 failed (interrupted)",
+        "verify 5 failed (ce.return)",
+        "verify 6 failed (invalid check)",
+        "verify 7 failed (invalid check)",
+    ]
 
 
 def test_deployment_without_results_has_no_invented_attempt(tmp_path, capsys):
