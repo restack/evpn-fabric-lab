@@ -10,8 +10,10 @@ I repeated the injection with an additional capture on A's `eth1`. Both streams 
 
 | Development run | Change | Passing injections | What the recordings show |
 | --- | --- | ---: | --- |
-| `f71d0743fc94` | Launch the streams together | 4/8 | Three gaps already at A, one small request seen only on leaf1's access port |
+| `f71d0743fc94` | Launch the streams together | 4/8 | Three gaps already at A. One small request reached leaf1's access port and neither uplink. |
 | `f75829b0c4c2` | Expire cached MTUs after two seconds on A and leaf1, omit cache flush | 7/8 | One missing small request at A, sequence 24 |
 | `f7b673cc8fe6` | Restore the original cache handling and launch the small stream 50 ms later | 10/10 | Median separation between large requests and their nearest small requests ranged from 47.97 to 48.02 ms across the ten trials |
+
+In the seventh trial of `f71d0743fc94`, echo ID 39202, sequence 61, appears in frame 242 on both A's `eth1` and leaf1's `eth3`. The request is absent from leaf1's `eth1` and `eth2` captures.
 
 The runner uses the staggered start. These trials do not establish a kernel cause. The sequence, loss and MTU checks stayed in place.
