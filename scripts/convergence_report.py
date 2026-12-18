@@ -17,6 +17,7 @@ WINDOWS = ("fault", "repair")
 POLLS = {"carrier": "detect.carrier", "bfd": "detect.bfd", "peer": "detect.peer",
          "route": "detect.route", "state": "state.during"}
 OUTAGE = "no reply while the fault holds"
+TIMESTAMP_RESOLUTION_S = 0.001
 
 
 def valid_seconds(value):
@@ -28,15 +29,24 @@ def observed(check):
     return value if isinstance(value, dict) else {}
 
 
+def consistent_recovery(data, recovered):
+    start, end = data.get("from_s"), data.get("to_s")
+    sent, reply = recovered.get("sent_s"), recovered.get("reply_s")
+    if not all(map(valid_seconds, (start, end, sent, reply))) or not start <= sent <= reply <= end:
+        return False
+    return abs((reply - start) - data["recovery_s"]) <= TIMESTAMP_RESOLUTION_S
+
+
 def window(check, marks, previous):
     data = observed(check)
     rule = check.get("expected", {})
     outage = previous.get("status") in ("outage", "outage failed")
     gap = data.get("gap_seqs") or (previous.get("gap_seqs") if outage else None)
-    last = (data.get("last_ok_before_gap") or {}).get("seq")
+    before, recovered = data.get("last_ok_before_gap"), data.get("recovered")
+    last = before.get("seq") if isinstance(before, dict) else None
     if last is None and outage:
         last = previous.get("last_seq")
-    streak = (data.get("recovered") or {}).get("seq")
+    streak = recovered.get("seq") if isinstance(recovered, dict) else None
     elapsed = data.get("recovery_s")
     bound = rule.get("recovery_bound_s")
     if not data.get("probes"):
@@ -50,6 +60,8 @@ def window(check, marks, previous):
         last = streak = elapsed = None
     elif not valid_seconds(elapsed) or not streak or (valid_seconds(bound) and elapsed > bound):
         status = "timeout"
+    elif not consistent_recovery(data, recovered):
+        status = "inconsistent recovery time"
     else:
         status = "recovered"
     # Both ICMP arrival times and clock marks are relative to this stream's start.
@@ -65,7 +77,7 @@ def window(check, marks, previous):
 
 
 def valid_window(win):
-    if win["status"] in ("no observations", "timeout", "outage failed"):
+    if win["status"] not in ("outage", "recovered", "zero observed loss"):
         return False
     if win["status"] != "outage" and not (valid_seconds(win["bound_s"]) and win["bound_s"] > 0):
         return False
@@ -77,9 +89,32 @@ def valid_window(win):
             and (win["status"] == "outage" or win["streak_seq"] == gap[1] + 1))
 
 
-def consistent_counts(parts, paths, flow):
+def consistent_losses(data, offset, carry):
+    ranges = data.get("lost_seqs")
+    if not isinstance(ranges, list):
+        return False
+    end = offset + data["probes"]
+    cursor, lost = offset + 1, 0
+    for span in ranges:
+        if not isinstance(span, list) or len(span) != 2 or any(type(n) is not int for n in span):
+            return False
+        first, last = span
+        if not cursor <= first <= last <= end:
+            return False
+        lost += last - first + 1
+        cursor = last + 2
+    if lost != data["lost"]:
+        return False
+    gap = data.get("gap_seqs")
+    if not ranges:
+        return gap is None or (carry is not None and gap == [carry, offset])
+    return gap == [carry or ranges[0][0], ranges[-1][1]] and data["tail_streak"] <= end - ranges[-1][1]
+
+
+def consistent_windows(parts, paths, flow, marks):
     total = 0
-    for phase in ("baseline", *WINDOWS):
+    start, carry = 0, None
+    for phase, boundary in (("baseline", "inject"), ("fault", "repair"), ("repair", "stop")):
         data = observed(parts[phase])
         rule = parts[phase].get("expected", {})
         counts = ("probes", "lost", "replied", "duplicates", "estimated_sends", "tail_streak")
@@ -88,7 +123,14 @@ def consistent_counts(parts, paths, flow):
         if (not data["probes"] or data["lost"] + data["replied"] != data["probes"]
                 or data["duplicates"] or data["estimated_sends"] or data["tail_streak"] > data["replied"]):
             return False
+        if data.get("from_s") != start or data.get("to_s") != marks.get(boundary):
+            return False
+        if not consistent_losses(data, total, carry):
+            return False
+        start = marks.get(boundary)
         total += data["probes"]
+        ranges = data["lost_seqs"]
+        carry = ranges[-1][0] if ranges and ranges[-1][1] == total else None
         if phase != "baseline" and (flow == "control" or rule.get("lossless")) and data["lost"]:
             return False
         if rule.get("outcome") == OUTAGE:
@@ -96,6 +138,7 @@ def consistent_counts(parts, paths, flow):
             if (not isinstance(dark, dict) or type(dark.get("probes")) is not int
                     or not MIN_OUTAGE_PROBES <= dark["probes"] <= data["lost"]
                     or dark.get("lost") != dark["probes"] or dark.get("replied") != 0
+                    or dark.get("lost_seqs") != [[total - dark["probes"] + 1, total]]
                     or dark.get("late_before_repair", 0) != 0):
                 return False
         elif type(rule.get("tail_streak_min")) is not int or not 0 < rule["tail_streak_min"] <= data["tail_streak"]:
@@ -111,8 +154,8 @@ def stream_result(flow, checks, issues):
             or marks != observed(parts["fault"]).get("marks_s", marks)):
         issues.append(f"{flow}.clock invalid marks")
     paths = observed(checks.get(f"paths.{flow}", {}))
-    if not consistent_counts(parts, paths, flow):
-        issues.append(f"{flow} counts incomplete or inconsistent with captured sequences")
+    if not consistent_windows(parts, paths, flow, marks):
+        issues.append(f"{flow} windows disagree with timestamps, counts or sequence ranges")
     fault_rule = parts["fault"].get("expected", {})
     interval = fault_rule.get("interval_s")
     outcome = fault_rule.get("outcome")

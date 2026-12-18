@@ -99,6 +99,61 @@ def test_paired_results_and_conditional_median(tmp_path, capsys):
         assert value in md
 
 
+@pytest.mark.parametrize("change", [
+    {"recovery_s": 0},
+    {"recovery_s": 0.2489},
+    {"recovered": {"seq": 23, "sent_s": 2.2, "reply_s": 2.26}},
+    {"recovered": {"seq": 23, "sent_s": 2.26, "reply_s": 2.25}},
+    {"recovered": {"seq": 23, "sent_s": 2.2}},
+    {"recovered": "23"},
+    {"from_s": 1.999},
+    {"to_s": 5.001},
+    {"lost_seqs": [[43, 44]]},
+    {"lost_seqs": [[21, 21]]},
+    {"lost_seqs": [[21, 22], [22, 22]]},
+    {"lost_seqs": [[21, 22.0]]},
+    {"lost_seqs": [[21]]},
+    {"lost_seqs": None},
+])
+def test_report_rejects_a_recovery_that_disagrees_with_the_stream(tmp_path, capsys, change):
+    events = trial("1", recovery=0.25)
+    check(events, "probe.fault")["observed"].update(change)
+    report.main([save(tmp_path, events), "--json"])
+    result = json.loads(capsys.readouterr().out)
+    assert not result["attempts"][0]["passed"]
+    assert result["summary"]["spine-down"]["metrics"] == {}
+
+
+def test_recovery_allows_rounding_of_both_timestamps(tmp_path, capsys):
+    events = trial("1", recovery=0.25)
+    check(events, "probe.fault")["observed"]["recovery_s"] = 0.249001
+    report.main([save(tmp_path, events), "--json"])
+    row, = json.loads(capsys.readouterr().out)["attempts"]
+    assert row["passed"]
+    assert row["probe"]["fault"]["recovery_s"] == 0.249001
+
+
+def test_outage_losses_include_every_sequence_after_settling(tmp_path, capsys):
+    events = trial("1", "type5-withdraw")
+    dark = check(events, "probe.fault")["observed"]["dark"]
+    dark["lost_seqs"] = [[21, 20 + dark["probes"]]]
+    report.main([save(tmp_path, events), "--json"])
+    assert not json.loads(capsys.readouterr().out)["attempts"][0]["passed"]
+
+
+@pytest.mark.parametrize(("name", "change"), [
+    ("probe.fault", {"lost_seqs": [[20, 49]]}),
+    ("probe.repair", {"recovery_s": 0}),
+    ("probe.repair", {"lost_seqs": [[51, 51]]}),
+    ("control.fault", {"lost_seqs": [[21, 21]]}),
+])
+def test_report_checks_both_streams_and_the_repair_clock(tmp_path, capsys, name, change):
+    events = trial("1", "type5-withdraw")
+    check(events, name)["observed"].update(change)
+    report.main([save(tmp_path, events), "--json"])
+    assert not json.loads(capsys.readouterr().out)["attempts"][0]["passed"]
+
+
 def test_outage_repair_without_additional_loss(tmp_path, capsys):
     events = trial("1", "type5-withdraw")
     repair = check(events, "probe.repair")["observed"]
