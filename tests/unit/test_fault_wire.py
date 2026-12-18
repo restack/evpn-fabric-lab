@@ -136,6 +136,20 @@ def flood():
     return fabric
 
 
+def reverse(vni, seqs=range(1, 5)):
+    requests = [echo(B, A, ident=77, seq=seq) for seq in seqs]
+    return [("leaf2", "eth3", tuple(requests)), ("leaf2", "eth2", tuple(vxlan(f, L2, L1, vni=vni) for f in requests))]
+
+
+def mismatch():
+    """leaf2 bridges B into VNI 10011. A's stream still arrives in 10010, on one uplink only."""
+    fabric = Fabric()
+    fabric.carry("leaf2", "eth2", *[vxlan(echo(A, B, seq=seq)) for seq in range(1, 6)], underlay(L1, L2),
+                 underlay(L2, L1), vxlan(ipv6(B), L2, L1, vni=VNI + 1), vxlan(arp(B, A), L2, L1, vni=VNI + 1))
+    fabric.reactions["hostb", B["ip"]] = reverse(VNI + 1)
+    return fabric
+
+
 @pytest.fixture(scope="module")
 def rendered(tmp_path_factory):
     path = tmp_path_factory.mktemp("lab02")
@@ -325,6 +339,45 @@ def test_captures_survive_an_aborted_stimulus(lab_for):
     assert {path.name for path in lab.dir.glob("wire-leaf1-eth?.*")} == {
         f"wire-leaf1-{iface}.{kind}" for iface in ("eth1", "eth2", "eth3") for kind in ("pcap", "log")}
     assert lab.checks == []
+
+
+def test_mismatch_shows_both_vnis_on_leaf2(observe):
+    fabric = mismatch()
+
+    lab, checks = observe("vni-mismatch", fabric)
+
+    assert list(checks) == ["fault.wire.window", "fault.wire.baseline-vni-arrives", "fault.wire.not-delivered",
+                            "fault.wire.reverse-vni"]
+    assert failed(checks) == []
+    assert lab.events == []
+    assert pings(fabric) == [("hostb", ping(B["ip"], A["ip"], 120))]
+    assert [step[1:3] for step in fabric.order if step[0] == "capture"] == [
+        ("leaf2", "eth3"), ("leaf2", "eth1"), ("leaf2", "eth2")]
+    assert checks["fault.wire.baseline-vni-arrives"]["observed"] == {"echo_requests": 5}
+    assert checks["fault.wire.reverse-vni"]["observed"]["missing"] == []
+
+
+@pytest.mark.parametrize(("change", "fails"), [
+    (lambda fabric: fabric.reactions.update({("hostb", B["ip"]): reverse(VNI)}), ["fault.wire.reverse-vni"]),
+    (lambda fabric: fabric.reactions.update({("hostb", B["ip"]): reverse(VNI + 1, [1])}),
+     ["fault.wire.not-delivered", "fault.wire.reverse-vni"]),
+    (lambda fabric: fabric.reactions.update({("hostb", B["ip"]): reverse(VNI + 1)[1:]}),
+     ["fault.wire.not-delivered", "fault.wire.reverse-vni"]),
+    (lambda fabric: fabric.carry("leaf2", "eth3", echo(A, B)), ["fault.wire.not-delivered"]),
+    (lambda fabric: fabric.carry("leaf2", "eth3", arp(A, B)), ["fault.wire.not-delivered"]),
+    (lambda fabric: fabric.frames.update({("leaf2", "eth2"): [vxlan(arp(A, B))]}),
+     ["fault.wire.baseline-vni-arrives"]),
+    (lambda fabric: fabric.frames.update({("leaf2", "eth2"): [vxlan(echo(A, B), vni=VNI + 1)]}),
+     ["fault.wire.baseline-vni-arrives"]),
+], ids=["leaf2-still-in-baseline-vni", "one-probe-only", "access-tap-idle", "a-reaches-b", "a-arp-reaches-b",
+        "a-arrives-only-as-arp", "a-sent-in-wrong-vni"])
+def test_mismatch_fails_without_its_evidence(observe, change, fails):
+    fabric = mismatch()
+    change(fabric)
+
+    _, checks = observe("vni-mismatch", fabric)
+
+    assert failed(checks) == fails
 
 
 @pytest.mark.parametrize(("scenario", "lab"), [("spine-down", "02-static-vxlan"), ("flood-entry-down", "01-l3-clos")])

@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 WINDOW_S = 8
 ECHOES = 4
 PIN_PAYLOAD = 200
+SMALL_PAYLOAD = 120
 ICMP_IPV4_HEADERS = 28
 ACCESS_BPF = "arp or icmp"
 
@@ -70,6 +71,16 @@ def _ping(lab: FaultRun, node: str, name: str, argv: list[str]) -> dict:
 def _pins(lab: FaultRun, near: Edge, far: Edge) -> dict[str, dict]:
     return {f"pin-{iface}": _ping(lab, near.leaf, f"pin-{iface}", _echo(near.vtep, far.vtep, PIN_PAYLOAD, "-I", iface))
             for iface in near.uplinks}
+
+
+def _echoes(packets: list[dict], kind: str, inner: tuple[str, str],
+            outer: tuple[str, str] | None = None) -> set[tuple[int, int]]:
+    return {(p["icmp_id"], p["icmp_seq"]) for p in packets if p.get("kind") == kind
+            and (p["inner_src"], p["inner_dst"]) == inner and (outer is None or (p["outer_src"], p["outer_dst"]) == outer)}
+
+
+def _every_probe(echoes: set[tuple[int, int]]) -> bool:
+    return len({ident for ident, _ in echoes}) == 1 and sorted(seq for _, seq in echoes) == list(range(1, ECHOES + 1))
 
 
 def _watch(lab: FaultRun, near: Edge, far: Edge,
@@ -151,6 +162,32 @@ def _flood(lab: FaultRun, a: Edge, b: Edge, vni: int) -> None:
             {"frames": carrying, "unreadable": unreadable, "uplinks_live": live})
 
 
+def _vni(lab: FaultRun, a: Edge, b: Edge, vni: int) -> None:
+    reverse = _echo(b.ip, a.ip, SMALL_PAYLOAD)
+    seen, _, sound = _watch(lab, b, a, lambda: {"reverse": _ping(lab, b.host, "reverse", reverse)})
+    wire = [p for iface in b.uplinks for p in seen[iface]]
+    access = seen[b.access]
+    tagged = _echoes([p for p in wire if p.get("vni") == vni], "icmp-echo-request", (a.ip, b.ip), (a.vtep, b.vtep))
+    lab.add("fault.wire.baseline-vni-arrives", sound and bool(tagged), b.leaf,
+            {"taps": list(b.uplinks), "echo_requests": {"outer": [a.vtep, b.vtep], "vni": vni, "inner": [a.ip, b.ip]},
+             "count": "at least 1"}, {"echo_requests": len(tagged)})
+    requests = _echoes(access, "icmp-echo-request", (b.ip, a.ip))
+    every = f"one identifier with sequences 1 to {ECHOES}"
+    from_a = sum(p["inner_src_mac"] == a.mac or p["inner_src"] == a.ip for p in access)
+    lab.add("fault.wire.not-delivered", sound and _every_probe(requests) and from_a == 0, b.leaf,
+            {"tap": b.access, "frames_from": {"mac": a.mac, "ip": a.ip}, "frames": 0,
+             "tap_alive": {"reverse_requests": [b.ip, a.ip], "probes": every}},
+            {"frames": from_a, "reverse_requests": sorted(requests)})
+    encapsulated = _echoes([p for p in wire if p.get("vni") == vni + 1], "icmp-echo-request", (b.ip, a.ip),
+                           (b.vtep, a.vtep))
+    lab.add("fault.wire.reverse-vni", sound and _every_probe(requests) and requests <= encapsulated, b.leaf,
+            {"access": b.access, "uplinks": list(b.uplinks), "requests": [b.ip, a.ip], "at_access": every,
+             "each_encapsulated": {"outer": [b.vtep, a.vtep], "vni": vni + 1}},
+            {"at_access": sorted(requests), "encapsulated": sorted(encapsulated),
+             "missing": sorted(requests - encapsulated)})
+
+
 SCENARIOS: dict[str, Callable[[FaultRun, Edge, Edge, int], None]] = {
     "flood-entry-down": _flood,
+    "vni-mismatch": _vni,
 }
