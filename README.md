@@ -44,6 +44,8 @@ Lab 05 adds host C to leaf1 and host D to leaf2. It leaves out the border and CE
 
 Lab 07 combines both routed tenants with the filtered border on a fresh 12-node fabric. Hosts E and F use a separate stretched VLAN. [Follow F's move](labs/07-failure-convergence/README.md#move-f-from-leaf2-to-border1) and compare the route, bridge entry and captured path. The [measurement guide](docs/concepts/convergence.md) explains how to read the clocks.
 
+[See the measured results](labs/07-failure-convergence/measurements.md). The final batch passed all 27 core trials and 10 silent-link trials. Across both batches, the median time to sustained replies after a silent link failure was 7.95 seconds with BGP alone and 1.12 seconds with BFD. The [per-attempt report](labs/07-failure-convergence/results.md) retains two earlier preparation timeouts.
+
 ## Prepare the host
 
 Use a dedicated x86-64 Linux host or VM with Docker Engine, [Containerlab 0.78.0](https://containerlab.dev/install/), GNU Make, Python 3.11 or newer, `venv` and `pip`. The live labs run privileged containers. Use trusted code and an account with access to the local Docker daemon and permission to deploy with Containerlab. Preflight checks for root or [sudo-less Containerlab](https://containerlab.dev/install/) with the setuid binary and `clab_admins` membership.
