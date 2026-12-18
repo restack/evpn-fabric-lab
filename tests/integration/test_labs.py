@@ -9,10 +9,10 @@ import pytest
 
 from scripts.fault import PHASES
 from scripts.fault_probe import assess, parse_ping
-from scripts.lab import check_identity, digest, input_files, now, open_run, require_running, write_json
+from scripts.lab import check_identity, digest, input_files, now, open_run, require_running, tenants_state, write_json
 from scripts.runtime import LABS
 from scripts.verify_capture import frames
-from tests.integration import fault_states, irb_export, lab03, lab04
+from tests.integration import fault_states, irb_export, lab03, lab04, lab05, tenant_import
 
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.skipif(
@@ -275,13 +275,16 @@ def check_evidence(path, scenarios, verify_count):
     manifest = json.loads((path / "manifest.json").read_text())
     assert [event["command"] for event in events[:verify_count]] == ["verify"] * verify_count
     assert all(event["passed"] and event["checks"] for event in events)
-    evpn, irb = manifest["lab"] == lab03.LAB, LABS[manifest["lab"]].case
+    spec = LABS[manifest["lab"]]
+    evpn, irb = manifest["lab"] == lab03.LAB, spec.case
     if evpn:
         lab03.check_cold(path, manifest, events[0])
     if irb:
         lab04.check_case(manifest)
     if irb == "external" and verify_count == 2:
         irb_export.replay(path, manifest)
+    if spec.tenant_case == "routed" and verify_count == 2:
+        tenant_import.replay(path, manifest)
     assert [(event["scenario"], event["phase"]) for event in events[verify_count:]] == [
         (scenario, phase) for scenario in scenarios for phase in ("pre", "inject", "post")
     ]
@@ -302,12 +305,16 @@ def check_evidence(path, scenarios, verify_count):
                 replay_streams(path, checks, {flow: (dst, outcome) for flow, (_, _, dst, outcome) in streams.items()})
                 lab04.check_fault(path, manifest, event)
                 fault_states.check_irb(path, manifest, event)
+            elif spec.tenant_case:
+                replay_streams(path, checks, fault_states.check_tenants(path, manifest, event))
         elif manifest["overlay"] == "static":
             check_static_verify(path, manifest, event)
         elif evpn:
             lab03.check_verify(path, manifest, event, learn=event["command"] == "verify")
         elif irb:
             lab04.check_verify(path, manifest, event)
+        elif spec.tenant_case:
+            lab05.check_verify(path, manifest, event)
     if evpn:
         lab03.check_repeats(events)
     [snapshot] = (path / "collect").iterdir()
@@ -317,6 +324,12 @@ def check_evidence(path, scenarios, verify_count):
     assert sorted(metadata["nodes"]) == sorted(manifest["nodes"]) and len(manifest["nodes"]) == NODES.get(manifest["lab"], 6)
     commands = json.loads((snapshot / "index.json").read_text())
     assert commands and all(c["returncode"] == 0 for c in commands)
+    if spec.tenant_case:
+        index = {c["file"]: c["argv"] for c in commands}
+        assert len(index) == len(commands)
+        for node in ("leaf1", "leaf2"):
+            for file, argv in tenants_state(manifest, node):
+                assert index[f"{node}/{file}"] == ["docker", "exec", f"clab-{manifest['name']}-{node}", *argv]
     for command in commands:
         output = snapshot / command["file"]
         if output.suffix == ".json":
@@ -350,7 +363,8 @@ def test_deploy_faults_and_clean_redeploy(lab, slug, scenarios):
             make("up", reject=True)
             assert resources(name)[0] == nodes
             origin_trial = lab == "00-compatibility" and index == 1
-            repeat = index == 1 and (lab == lab03.LAB or LABS[lab].case is not None)
+            spec = LABS[lab]
+            repeat = index == 1 and (spec.svi or spec.case is not None or spec.tenant_case is not None)
             if origin_trial:
                 check_origin_withdrawal(path, make)
             elif lab == "02-static-vxlan" and index == 1:
@@ -360,11 +374,14 @@ def test_deploy_faults_and_clean_redeploy(lab, slug, scenarios):
                     lab03.record_cold(path)
                 make("verify")
                 if repeat:
-                    if LABS[lab].case == "external":
+                    if spec.case == "external" or spec.tenant_case == "routed":
                         run = open_run(path, lab)
                         check_identity(run)
                         require_running(run)
-                        irb_export.exercise(run)
+                        if spec.tenant_case == "routed":
+                            tenant_import.exercise(run)
+                        else:
+                            irb_export.exercise(run)
                     make("verify")
             for scenario in faults:
                 make("fault", f"SCENARIO={scenario}")
