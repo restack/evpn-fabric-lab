@@ -3,10 +3,11 @@ from __future__ import annotations
 import importlib
 import json
 import re
-import secrets
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from scripts import fault_irb as irb
@@ -121,9 +122,10 @@ class FaultRun:
         if scenario == "mtu-too-small":
             self.payload, self.pmtu = static.access_mtu(m, self.probe[0]) - ICMP_IPV4_HEADERS, "probe"
         self.remote_mac = nodes["hostb"].get("mac")
-        uid = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + secrets.token_hex(2)
-        self.dir = run.path / "faults" / scenario / uid
-        self.dir.mkdir(parents=True)
+        attempts = run.path / "faults" / scenario
+        attempts.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%dT%H%M%SZ-", time.gmtime())
+        self.dir = Path(tempfile.mkdtemp(prefix=stamp, dir=attempts))
         self.checks: list[dict] = []
         self.events: list[dict] = []
         self.origin = self.since = time.monotonic()

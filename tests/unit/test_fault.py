@@ -1,4 +1,5 @@
 import json
+import os
 import signal
 import subprocess
 import threading
@@ -234,6 +235,28 @@ def assert_recorded(fabric, checks, scenario):
         assert (fabric.path / c["evidence"]).is_file(), c
     saved = json.loads(next((fabric.path / "faults" / scenario).glob("*/checks.json")).read_text())
     assert saved == json.loads(json.dumps(checks))
+
+
+def test_an_attempt_never_reuses_another_attempts_evidence(tmp_path, monkeypatch):
+    scenario = "both-uplinks-down"
+    attempts = tmp_path / "faults" / scenario
+    attempts.mkdir(parents=True)
+    mkdir = os.mkdir
+    taken = []
+
+    def race(path, *args, **kwargs):
+        if not taken and Path(path).parent == attempts:
+            mkdir(path)
+            taken.append(Path(path))
+            (taken[0] / "checks.json").write_text("previous")
+        return mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "mkdir", race)
+    attempt = fault.FaultRun(FakeRun(tmp_path), scenario)
+    attempt.save("checks.json", [])
+    assert set(attempts.iterdir()) == {taken[0], attempt.dir}
+    assert (taken[0] / "checks.json").read_text() == "previous"
+    assert json.loads((attempt.dir / "checks.json").read_text()) == []
 
 
 def test_active_uplink_down_fails_the_carrying_link_until_restored(fabric):
