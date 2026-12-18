@@ -12,7 +12,7 @@ import pytest
 import yaml
 
 from scripts import lab, preflight
-from scripts.runtime import LABS, topology_name
+from scripts.runtime import LABS, Interrupted, topology_name
 
 ROLES = {"spine1": "spine", "spine2": "spine", "leaf1": "leaf", "leaf2": "leaf", "hosta": "host", "hostb": "host"}
 LINKS = [
@@ -684,6 +684,29 @@ def test_interrupted_fault_still_runs_post_verification(host, monkeypatch, capsy
     assert lab.main(["fault", "--scenario", "both-uplinks-down"]) == 130
     assert "fault interrupted" in capsys.readouterr().err
     assert [(e["phase"], e["error"]) for e in events("demo")] == [("pre", None), ("inject", "interrupted"), ("post", None)]
+
+
+UP, DEL = ["leaf2", "ip", "link", "set", "dev", "vxlan10010", "up"], ["leaf2", "ip", "link", "del", "dev", "vxlan10011"]
+
+
+@pytest.mark.parametrize("restored", [[UP, DEL], [DEL]])
+def test_an_interrupted_fault_reports_the_checks_it_saved(host, monkeypatch, capsys, restored):
+    monkeypatch.setenv("LAB", "02-static-vxlan")
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    restore = {"id": "fault.restore", "passed": restored == [UP, DEL], "node": "leaf2", "expected": {"restored": [UP, DEL]},
+               "observed": {"restored": restored}, "evidence": "faults/vni-mismatch/u/fault.restore.json"}
+
+    def fault(run, scenario):
+        raise Interrupted([restore])
+
+    use_modules(monkeypatch, fault=fault)
+    assert lab.main(["fault", "--scenario", "vni-mismatch"]) == 130
+    out, err = capsys.readouterr()
+    pre, inject, post = events("demo", "02-static-vxlan")
+    assert (pre["passed"], post["passed"]) == (True, True) and "fault interrupted" in err
+    assert (inject["passed"], inject["error"], inject["checks"]) == (False, "interrupted", [restore])
+    assert f"FAIL fault vni-mismatch inject: {int(restore['passed'])}/1 checks passed\n" in out
+    assert ("FAIL fault.restore on leaf2" in out) is not restore["passed"] and "  error: interrupted\n" in out
 
 
 def test_collect_saves_metadata_with_input_hash_and_node_state(host, monkeypatch):

@@ -15,7 +15,7 @@ from scripts import fault_parse as parse
 from scripts import fault_probe as probe
 from scripts import fault_static as static
 from scripts import fault_wire
-from scripts.runtime import LABS
+from scripts.runtime import LABS, Interrupted
 from scripts.verify_static import ICMP_IPV4_HEADERS, VXLAN_IPV4_OVERHEAD, ZERO_MAC
 
 if TYPE_CHECKING:
@@ -514,22 +514,25 @@ def fault(run: Run, scenario: str) -> list[dict]:
     lab = FaultRun(run, scenario)
     streams: dict[str, probe.Stream] = {}
     plan = None
-    with _handling(_interrupt, signal.SIGTERM):
-        try:
-            node, src, dst = lab.probe
-            streams["probe"] = probe.Stream(run, node, src, dst, lab.dir / "probe.log", lab.payload, lab.pmtu)
-            lab.origin = lab.since = streams["probe"].marks["start"]
-            if lab.control:
-                node, src, dst = lab.control
-                streams["control"] = probe.Stream(run, node, src, dst, lab.dir / "control.log")
-            for name, s in streams.items():
-                if not s.wait_streak(lab.origin, probe.SUSTAINED_REPLIES, lab.origin + BASELINE_DEADLINE_S):
-                    raise TimeoutError(f"{name} baseline did not stabilize before the injection deadline")
-            plan = SCENARIOS[scenario](lab)
-            if plan:
-                _inject(lab, streams, plan)
-        except Exception as exc:
-            lab.add("fault.error", False, LEAF, "the scenario runs to completion", f"{type(exc).__name__}: {exc}")
-        finally:
-            _record(lab, streams, plan)
+    try:
+        with _handling(_interrupt, signal.SIGTERM):
+            try:
+                node, src, dst = lab.probe
+                streams["probe"] = probe.Stream(run, node, src, dst, lab.dir / "probe.log", lab.payload, lab.pmtu)
+                lab.origin = lab.since = streams["probe"].marks["start"]
+                if lab.control:
+                    node, src, dst = lab.control
+                    streams["control"] = probe.Stream(run, node, src, dst, lab.dir / "control.log")
+                for name, s in streams.items():
+                    if not s.wait_streak(lab.origin, probe.SUSTAINED_REPLIES, lab.origin + BASELINE_DEADLINE_S):
+                        raise TimeoutError(f"{name} baseline did not stabilize before the injection deadline")
+                plan = SCENARIOS[scenario](lab)
+                if plan:
+                    _inject(lab, streams, plan)
+            except Exception as exc:
+                lab.add("fault.error", False, LEAF, "the scenario runs to completion", f"{type(exc).__name__}: {exc}")
+            finally:
+                _record(lab, streams, plan)
+    except KeyboardInterrupt as exc:
+        raise Interrupted(lab.checks) from exc
     return lab.checks

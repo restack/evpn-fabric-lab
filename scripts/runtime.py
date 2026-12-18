@@ -33,6 +33,12 @@ SCENARIOS = {lab: spec.scenarios for lab, spec in LABS.items()}
 _RUN_ID = re.compile(r"[a-z0-9]{1,12}")
 
 
+class Interrupted(KeyboardInterrupt):
+    def __init__(self, checks: list[dict]) -> None:
+        super().__init__("interrupted")
+        self.checks = checks
+
+
 def check_lab(lab: str) -> str:
     if lab not in LABS:
         raise ValueError(f"unknown LAB {lab!r}; expected one of: {', '.join(LABS)}")

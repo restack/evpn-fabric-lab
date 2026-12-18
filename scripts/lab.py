@@ -20,7 +20,7 @@ from pathlib import Path
 import yaml
 
 from scripts import preflight
-from scripts.runtime import ARTIFACTS, ROOT, SCENARIOS, Run, check_lab, check_run_id, docker, tail, topology_name
+from scripts.runtime import ARTIFACTS, ROOT, SCENARIOS, Interrupted, Run, check_lab, check_run_id, docker, tail, topology_name
 
 BUILD = ROOT / "build"
 ACTIVE = ("deploying", "up", "failed")
@@ -508,6 +508,8 @@ def run_step(run: Run, step: dict, produce) -> dict:
             event["checks"] = checks
         else:
             event["error"] = f"expected a list of checks, got {type(checks).__name__}"
+    except Interrupted as exc:
+        event["checks"], event["error"], interrupted = exc.checks, "interrupted", exc
     except KeyboardInterrupt as exc:
         event["error"], interrupted = "interrupted", exc
     except Exception as exc:
