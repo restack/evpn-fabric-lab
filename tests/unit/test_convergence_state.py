@@ -35,6 +35,7 @@ def test_poll_preserves_individual_command_replies_and_last_timing(lab):
     assert view["good"] is True
     check, = lab.checks
     assert check["passed"] and check["observed"]["attempts"] == 4
+    assert "previous_mismatch" not in check["observed"]
     assert check["observed"]["after_s"] == pytest.approx(0.72)
     assert check["observed"]["first_at_s"] == pytest.approx(0.03)
     history = json.loads((lab.run.path / check["evidence"]).read_text())
@@ -47,6 +48,28 @@ def test_poll_preserves_individual_command_replies_and_last_timing(lab):
         assert cmd["node"] == "leaf1" and cmd["end_s"] >= cmd["start_s"]
         assert (lab.run.path / cmd["file"]).read_text() == raw
     assert json.loads((lab.run.path / check["observed"]["value"]["view"]).read_text()) == view
+
+
+def test_deadline_error_keeps_latest_completed_mismatch(lab):
+    replies = iter(['{"fdb":true}', '{"routes":true}'])
+
+    def query(node, *args, timeout):
+        if reply := next(replies, None):
+            return reply
+        raise TimeoutError("read timed out")
+
+    lab.run.exec = query
+    assert state.poll(lab, "fault.state.before",
+                      lambda s: ({"routes": True, "fdb": True}, s.vtysh("leaf1", "show test json")),
+                      since=10.0, deadline=10.75) is None
+    check, = lab.checks
+    result = check["observed"]
+    assert not check["passed"] and result["attempts"] == 4
+    assert "read timed out" in result["value"]["error"]
+    previous = result["previous_mismatch"]
+    assert previous["attempt"] == 2 and previous["mismatch"] == ["fdb"]
+    assert json.loads((lab.run.path / previous["view"]).read_text()) == {"routes": True}
+    assert json.loads((lab.run.path / previous["expected"]).read_text()) == {"routes": True, "fdb": True}
 
 
 def test_a_late_positive_sample_does_not_extend_the_deadline(lab):

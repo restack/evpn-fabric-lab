@@ -95,6 +95,15 @@ def poll_many(lab: fault.FaultRun, checks: dict[str, Observation], *, since: flo
         result = {"value": {k: entry[k] for k in ("view", "mismatch", "error") if k in entry},
                   "attempts": len(samples), "first_at_s": samples[0]["end_s"],
                   "at_s": entry["end_s"], "after_s": entry["end_s"] - (since - lab.origin)}
+        if "error" in entry and "mismatch" not in entry:
+            for attempt in range(len(samples) - 1, 0, -1):
+                previous = samples[attempt - 1]
+                if previous.get("mismatch"):
+                    result["previous_mismatch"] = {
+                        "attempt": attempt, "mismatch": previous["mismatch"],
+                        "expected": previous["expected"], "view": previous["view"],
+                    }
+                    break
         lab.add(key, entry["passed"], ",".join(routers) or "leaf1", rule, result, lab.rel(key + ".json"))
     return completed
 
