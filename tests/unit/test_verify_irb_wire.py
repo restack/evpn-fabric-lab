@@ -445,7 +445,8 @@ def test_an_interrupt_keeps_finished_checks_and_closes_and_saves_every_started_t
 
 
 @pytest.mark.parametrize("stage", ["start", "finish"])
-def test_signals_during_capture_setup_or_cleanup_preserve_every_started_tap(lab, tmp_path, monkeypatch, stage):
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP])
+def test_signals_during_capture_setup_or_cleanup_preserve_every_started_tap(lab, tmp_path, monkeypatch, stage, signum):
     feed(lab, ROUTED)
     capture = verify_irb_wire.Capture
 
@@ -453,11 +454,11 @@ def test_signals_during_capture_setup_or_cleanup_preserve_every_started_tap(lab,
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             if stage == "start":
-                signal.raise_signal(signal.SIGTERM)
+                signal.raise_signal(signum)
 
         def finish(self):
             if stage == "finish" and not lab.finished:
-                signal.raise_signal(signal.SIGTERM)
+                signal.raise_signal(signum)
             return super().finish()
 
     monkeypatch.setattr(verify_irb_wire, "Capture", Signaled)

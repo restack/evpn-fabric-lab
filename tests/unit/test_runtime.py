@@ -1,11 +1,12 @@
 import json
 import os
+import signal
 import subprocess
 import sys
 
 import pytest
 
-from scripts.runtime import LABS, SCENARIOS, Run, check_lab, check_run_id, read_versions, topology_name
+from scripts.runtime import LABS, SCENARIOS, Run, check_lab, check_run_id, handle_termination, read_versions, topology_name
 
 IRB_MODULES = ("veth", "bridge", "vxlan", "8021q", "vrf")
 IRB_OPTIONS = ("CONFIG_BRIDGE_VLAN_FILTERING", "CONFIG_NET_L3_MASTER_DEV")
@@ -134,6 +135,17 @@ def test_exec_passes_argv_to_docker_without_shell_or_tty(tmp_path, docker_calls)
     assert kwargs["timeout"] == 3
     assert kwargs["stdin"] is subprocess.DEVNULL
     assert not kwargs.get("shell")
+
+
+def test_a_run_started_with_nohup_keeps_ignoring_hangups():
+    previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        with handle_termination(), handle_termination(defer=True) as pending:
+            signal.raise_signal(signal.SIGHUP)
+            assert pending == []
+        assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGHUP, previous)
 
 
 def test_restore_command_is_outside_the_terminal_interrupt_group(tmp_path, monkeypatch):

@@ -4,7 +4,6 @@ import importlib
 import json
 import re
 import secrets
-import signal
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -15,7 +14,7 @@ from scripts import fault_parse as parse
 from scripts import fault_probe as probe
 from scripts import fault_static as static
 from scripts import fault_wire
-from scripts.runtime import LABS, Interrupted, handling, interrupt
+from scripts.runtime import LABS, Interrupted, handle_termination
 from scripts.verify_static import ICMP_IPV4_HEADERS, VXLAN_IPV4_OVERHEAD, ZERO_MAC
 
 if TYPE_CHECKING:
@@ -574,8 +573,7 @@ def _inject(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan) -> None
             raise
         failure = exc
     finally:
-        deferred: list[int] = []
-        with handling(lambda signum, frame: deferred.append(signum), signal.SIGINT, signal.SIGTERM):
+        with handle_termination(defer=True):
             lab.since = stream.mark("repair")
             first = len(lab.events)
             undo = [(a.node, a.restore, a.owned) for a in reversed(applied)]
@@ -588,8 +586,6 @@ def _inject(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan) -> None
             restored = [[e["node"], *e["argv"]] for e in done if e["ok"]]
             lab.add("fault.restore", restored == expected, nodes, {"restored": expected},
                     {"restored": restored, "events": done})
-        if deferred:
-            signal.raise_signal(deferred[0])
     if failure is not None:
         lab.error(failure)
         try:
@@ -605,8 +601,7 @@ def _inject(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan) -> None
 
 
 def _record(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan | None) -> None:
-    deferred: list[int] = []
-    with handling(lambda signum, frame: deferred.append(signum), signal.SIGINT, signal.SIGTERM):
+    with handle_termination(defer=True):
         for name, s in streams.items():
             try:
                 s.stop()
@@ -626,8 +621,6 @@ def _record(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan | None) 
                         evidence)
         lab.save("events.json", lab.events)
         lab.save("checks.json", lab.checks)
-    if deferred:
-        signal.raise_signal(deferred[0])
 
 
 def fault(run: Run, scenario: str) -> list[dict]:
@@ -642,7 +635,7 @@ def fault(run: Run, scenario: str) -> list[dict]:
     streams: dict[str, probe.Stream] = {}
     plan = None
     try:
-        with handling(interrupt, signal.SIGTERM):
+        with handle_termination():
             try:
                 node, src, dst = lab.probe
                 streams["probe"] = probe.Stream(run, node, src, dst, lab.dir / "probe.log", lab.payload, lab.pmtu)

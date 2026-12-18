@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import signal
 from ipaddress import IPv4Network
 from typing import TYPE_CHECKING
 
 from scripts import verify_ce, verify_irb_routes, verify_irb_wire, verify_overlay, verify_underlay, verify_vrf
-from scripts.runtime import LABS, Interrupted, handling, interrupt
+from scripts.runtime import LABS, Interrupted, handle_termination
 from scripts.verify_static import _ports, _up, link_mtu
 from scripts.verify_underlay import PING_COUNT, node_links, nodes, ping
 
@@ -41,7 +40,7 @@ def checks(session: Session) -> list[dict]:
         raise ValueError(f"{lab} has inconsistent border and CE membership")
     results: list[dict] = []
     try:
-        with handling(interrupt, signal.SIGTERM):
+        with handle_termination():
             _sequence(session, results)
     except KeyboardInterrupt as exc:
         raise Interrupted(results + getattr(exc, "checks", [])) from exc

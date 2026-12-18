@@ -5,13 +5,12 @@ import ipaddress
 import json
 import re
 import secrets
-import signal
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from scripts.runtime import Interrupted, handling, interrupt
+from scripts.runtime import Interrupted, handle_termination
 from scripts.verify_overlay import _path, _reflected, advertised, reflected_paths
 from scripts.verify_underlay import PING_COUNT, node_links, nodes, ping
 
@@ -43,7 +42,7 @@ class Step(NamedTuple):
 def checks(session: Session) -> list[dict]:
     stage = Stage(session)
     try:
-        with handling(interrupt, signal.SIGTERM):
+        with handle_termination():
             stage.run()
     except KeyboardInterrupt as exc:
         raise Interrupted(stage.results) from exc
@@ -81,13 +80,10 @@ class Stage:
             message = f"{type(exc).__name__}: {exc}"
             self.once("svi.error", ",".join(self.leaves), "the SVI stage runs to completion", lambda: (False, message))
         finally:
-            deferred: list[int] = []
-            with handling(lambda signum, frame: deferred.append(signum), signal.SIGINT, signal.SIGTERM):
+            with handle_termination(defer=True):
                 for leaf in self.events:
                     self.record_setup(leaf)
                 self.restore()
-            if deferred:
-                signal.raise_signal(deferred[0])
         self.after()
 
     def before(self) -> bool:

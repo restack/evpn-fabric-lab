@@ -6,7 +6,7 @@ import shlex
 import signal
 import subprocess
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,21 +55,30 @@ class Interrupted(KeyboardInterrupt):
         self.checks = checks
 
 
-def interrupt(signum: int, frame: object) -> None:
-    raise KeyboardInterrupt(f"signal {signum}")
-
-
 @contextmanager
-def handling(handler: Callable[[int, object], object], *signums: int) -> Iterator[None]:
+def handle_termination(*, defer: bool = False) -> Iterator[list[int]]:
+    pending: list[int] = []
     if threading.current_thread() is not threading.main_thread():
-        yield
+        yield pending
         return
-    previous = {signum: signal.signal(signum, handler) for signum in signums}
+
+    def handle(signum: int, frame: object) -> None:
+        if defer:
+            pending.append(signum)
+        else:
+            raise KeyboardInterrupt(f"signal {signum}")
+
+    previous = {}
     try:
-        yield
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(signum) != signal.SIG_IGN:
+                previous[signum] = signal.signal(signum, handle)
+        yield pending
     finally:
         for signum, old in previous.items():
             signal.signal(signum, old)
+    if pending:
+        signal.raise_signal(pending[0])
 
 
 def check_lab(lab: str) -> str:

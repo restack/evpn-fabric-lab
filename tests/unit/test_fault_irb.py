@@ -759,7 +759,7 @@ def test_a_during_observer_that_raises_restores_then_records_the_after_state(mak
     assert by_id(checks)["fault.state.after"]["passed"] and "fault.state.during" not in order and restored(fabric)
 
 
-@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
 @pytest.mark.parametrize("scenario", ROUTED + EXTERNAL)
 def test_an_interrupt_while_the_fault_holds_restores_and_hands_over_the_checks(make, scenario, signum):
     fabric = make(manifest(case_of(scenario)))
@@ -773,15 +773,15 @@ def test_an_interrupt_while_the_fault_holds_restores_and_hands_over_the_checks(m
     assert saved(fabric, scenario, "checks.json") == json.loads(json.dumps(interrupted.value.checks))
 
 
-@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
 def test_a_signal_during_the_first_restore_cannot_skip_the_second(make, signum):
-    handlers = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
+    handler = signal.getsignal(signum)
     fabric = make(manifest())
     fabric.signal_on = (" ".join(APPLIED["l3rt-mismatch"][2]), signum)
     with pytest.raises(KeyboardInterrupt) as interrupted:
         run_fault(fabric, "l3rt-mismatch")
     assert fabric.changes() == APPLIED["l3rt-mismatch"] and restored(fabric)
-    assert (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)) == handlers
+    assert signal.getsignal(signum) == handler
     assert by_id(interrupted.value.checks)["fault.restore"]["passed"]
 
 

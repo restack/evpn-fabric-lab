@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import ipaddress
 import json
-import signal
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -11,7 +10,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from scripts import fault_probe
 from scripts.fault_wire import ACCESS_BPF, Edge, edge
-from scripts.runtime import Interrupted, handling, interrupt
+from scripts.runtime import Interrupted, handle_termination
 from scripts.verify_capture import VXLAN_PORT, Capture, capture_frames_and_status, decode_access, decode_wire
 from scripts.verify_static import ICMP_IPV4_HEADERS, VXLAN_IPV4_OVERHEAD
 from scripts.verify_underlay import node_links
@@ -122,7 +121,7 @@ def gateways(session: Session) -> list[dict]:
 def _run(session: Session, windows: list[Window]) -> list[dict]:
     results: list[dict] = []
     try:
-        with handling(interrupt, signal.SIGTERM):
+        with handle_termination():
             for window in windows:
                 expected = _expected(window)
                 results.append(session.check(window.check_id, window.node, expected,
@@ -319,10 +318,9 @@ def _capture(session: Session, taps: tuple[Tap, ...],
         statuses[tap.name] = {**status, "malformed": seen[tap].count(None)}
 
     stimuli: dict[str, dict] = {}
-    deferred: list[int] = []
     opened = time.monotonic()
     stimuli_s = None
-    with handling(lambda signum, frame: deferred.append(signum), signal.SIGINT, signal.SIGTERM), ExitStack() as stack:
+    with handle_termination(defer=True) as deferred, ExitStack() as stack:
         for tap in taps:
             capture = Capture(session.run.container(tap.node), tap.iface, WINDOW_S,
                               bpf=UPLINK_BPF if tap.uplink else ACCESS_BPF)
@@ -330,11 +328,9 @@ def _capture(session: Session, taps: tuple[Tap, ...],
             if deferred or not capture.listening:
                 break
         else:
-            with handling(interrupt, signal.SIGINT, signal.SIGTERM):
+            with handle_termination():
                 stimuli = stimulate()
                 stimuli_s = time.monotonic() - opened
-    if deferred:
-        signal.raise_signal(deferred[0])
     observed = {"taps": statuses, "stimuli": stimuli, "stimuli_s": stimuli_s,
                 "timely": stimuli_s is not None and stimuli_s < WINDOW_S}
     return seen, observed
