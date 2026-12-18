@@ -147,6 +147,19 @@ In a separate disposable deployment at `618f2fd`, run `e3030939`, both hosts use
 
 This records duplicate detection on the pinned build. It does not test a controlled MAC move or prove traffic was blocked. Normal verification leaves the host MACs unchanged.
 
+## Does a successful gateway ping prove the gateway is local?
+
+In two extra [Lab 04 case C](../labs/04-symmetric-irb/README.md#case-c--stretch-one-subnet-across-both-leaves) deployments, A moved from leaf1 to leaf2 with its IP, MAC and ARP cache intact. Each deployment gave A an extra port. The two ports were isolated on a host bridge. Only one leaf connected A to VLAN 10 at a time. Before the move, A learned `192.168.10.1` at `02:00:00:00:00:0a` on leaf1.
+
+| Run | Gateway MAC on leaf2 | Replies to A with the cached MAC | Requests and replies through VNI 10010 |
+| --- | --- | --- | --- |
+| `mvd99f8dafa4` | Same as leaf1 | 3/3 | 0 and 0 |
+| `mv244e0fd5fb` | `02:00:00:00:00:0b` | 3/3 | 3 and 3 |
+
+In the second run, leaf2 used the new MAC on both `gw10` and the local VLAN 10 FDB entry. A still sent to the old MAC. Leaf2 encapsulated each request to `10.254.0.11` and leaf1 answered over the tunnel. The inner TTL stayed at 64. After clearing only A's gateway entry, A learned the local MAC in each run and all three new exchanges stayed on the access link.
+
+The captures on leaf2's new access port and both uplinks matched ICMP IDs and sequence numbers. A separate VTEP request left on each uplink in every window. These moves used a temporary topology. The regular case C check resolves the gateway afresh on both hosts.
+
 ## Why check both sides of a repair?
 
 In a separate Lab 01 `spine-down` trace, the stream lost 0 of 22 probes during the cut and 11 of 32 after repair started. On leaf1 the two next hops returned before the restored spine had a route to leaf2. The first sustained reply came 1.267 seconds after the first repair command started.

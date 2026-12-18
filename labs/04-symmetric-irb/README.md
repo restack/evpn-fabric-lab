@@ -577,7 +577,9 @@ Both leaves present the same gateway, and leaf1 learns B only as a MAC.
 
 - Both hosts resolve `192.168.10.1` to `02:00:00:00:00:0a`. The `irb.wire.gateways` captures show that each answer came from the host's own access port.
 - Each leaf holds the anycast MAC as a permanent entry on `br0` in VLAN 10.
-- Leaf1 holds only B's MAC-only route, with the L2 RT and VNI 10010. Leaf1 bridges to B and needs no host route.
+- In this run, leaf1 learned B's MAC-only route with the L2 RT and VNI 10010. Leaf1 bridges to B and needs no host route.
+
+The captures matter even when every ping succeeds. In a [separate host move](../../docs/compatibility.md#does-a-successful-gateway-ping-prove-the-gateway-is-local), A kept its cached gateway MAC and reached its old leaf through the tunnel.
 
 ### Compare the bridged echo with case A
 
