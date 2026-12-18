@@ -65,6 +65,20 @@ EXTERNAL = {
     },
 }
 APPROVED = "[5]:[0]:[24]:[203.0.113.0]"
+BGP_VRF = ("vtysh", "-c", "show bgp vrf tenant-a ipv4 unicast json")
+FIB = ("vtysh", "-c", "show ip route vrf tenant-a json")
+KERNEL = ("ip", "-j", "route", "show", "vrf", "tenant-a")
+NEIGH = ("ip", "-j", "neigh", "show", "vrf", "tenant-a")
+FDB = ("bridge", "-j", "fdb", "show")
+TENANT = {"bgp": BGP_VRF, "fib": FIB, "kernel": KERNEL, "neigh": NEIGH, "fdb": FDB}
+IMPORTS = {
+    "routed": {"leaf1": {"192.168.20.12/32": "leaf2"}, "leaf2": {"192.168.10.11/32": "leaf1"}},
+    "external": {
+        "leaf1": {"192.168.20.12/32": "leaf2", "203.0.113.0/24": "border1"},
+        "leaf2": {"192.168.10.11/32": "leaf1", "203.0.113.0/24": "border1"},
+        "border1": {"192.168.10.11/32": "leaf1", "192.168.20.12/32": "leaf2", "203.0.113.0/24": "ce1"},
+    },
+}
 HOSTB = "[2]:[0]:[48]:[02:00:00:00:10:12]:[32]:[192.168.20.12]"
 HOSTA = "[2]:[0]:[48]:[02:00:00:00:10:11]:[32]:[192.168.10.11]"
 
@@ -151,6 +165,68 @@ def type5_routes(manifest):
     return [(external["border"], border["l3rd"], APPROVED, str(irb["l3vni"]), communities, asns)]
 
 
+def recount(table):
+    table.update(totalRoutes=len(table["routes"]), totalPaths=sum(map(len, table["routes"].values())))
+    return table
+
+
+def own_rows(rmac, vlans):
+    rows = [{"mac": "ce:a8:6b:85:41:cd", "ifname": "vx0", "flags": [], "master": "br0", "state": "permanent"},
+            {"mac": rmac, "ifname": "br0", "flags": [], "master": "br0", "state": "permanent"}]
+    return [*rows, *({**row, "vlan": vlan} for vlan in vlans for row in rows)]
+
+
+def tenant(manifest, vtep, imports):
+    info = manifest["nodes"]
+    access = manifest["irb"]["access"].get(vtep)
+    if access:
+        host = info[access["host"]]
+        connected, local, dev = access["subnet"], f"{access['gateway']}/32", access["svi"]
+        neighbors = [{"dst": host["ip"], "dev": dev, "lladdr": host["mac"], "state": ["REACHABLE"]}]
+    else:
+        connected, local, dev = "10.1.0.0/31", "10.1.0.0/32", "eth3"
+        neighbors = [{"dst": "10.1.0.1", "dev": dev, "lladdr": "02:00:00:00:04:05", "state": ["REACHABLE"]}]
+    fib = {
+        "0.0.0.0/0": [{"protocol": "kernel", "selected": True, "installed": True, "table": 1001,
+                       "nexthops": [{"flags": 3, "fib": True, "active": True, "weight": 1}]}],
+        connected: [{"protocol": "connected", "selected": True, "installed": True, "table": 1001,
+                     "nexthops": [{"flags": 3, "fib": True, "interfaceName": dev, "active": True}]}],
+        local: [{"protocol": "local", "selected": True, "installed": True, "table": 1001,
+                 "nexthops": [{"flags": 3, "fib": True, "interfaceName": dev, "active": True}]}],
+    }
+    kernel = [{"type": "unreachable", "dst": "default", "metric": 4278198272, "flags": []},
+              {"dst": connected, "dev": dev, "protocol": "kernel", "scope": "link", "flags": []}]
+    bgp, fdb = {}, own_rows(info[vtep]["rmac"], [4001, *([access["vlan"]] if access else [])])
+    for prefix, origin in imports.items():
+        fabric = origin != "ce1"
+        nexthop, dev = (info[origin]["vtep"], "vlan4001") if fabric else ("10.1.0.1", "eth3")
+        reflected = {"locPrf": 175} if fabric else {}
+        bgp[prefix] = [
+            {"valid": True, "pathFrom": "external", "network": prefix, "peerId": peer, "origin": "IGP",
+             "path": "65201" if prefix == "203.0.113.0/24" else "", **reflected,
+             "nexthops": [{"ip": nexthop, "afi": "ipv4", "used": True}]}
+            for peer in (RRS if fabric else ["10.1.0.1"])
+        ]
+        used = {"flags": 3, "fib": True, "ip": nexthop, "afi": "ipv4", "interfaceName": dev, "active": True, "weight": 1}
+        if fabric:
+            used.update(flags=267, onLink=True)
+        hops = [used, *([{**used, "flags": 281, "duplicate": True, "fib": None}] if fabric else [])]
+        fib[prefix] = [{"protocol": "bgp", "selected": True, "destSelected": True, "installed": True, "table": 1001,
+                        "distance": 200 if fabric else 20, "vrfName": "tenant-a",
+                        "nexthops": [{key: value for key, value in hop.items() if value is not None} for hop in hops]}]
+        kernel.append({"dst": prefix.removesuffix("/32"), "nhid": 30, "gateway": nexthop, "dev": dev, "protocol": "bgp",
+                       "metric": 20, "flags": ["onlink"] if fabric else []})
+        rmac = fabric and info[origin]["rmac"]
+        if fabric and not any(row["mac"] == rmac for row in fdb):
+            neighbors.append({"dst": nexthop, "dev": "vlan4001", "lladdr": rmac, "extern_learn": None,
+                              "state": ["NOARP"], "protocol": "zebra"})
+            fdb += [{"mac": rmac, "ifname": "vx0", "vlan": 4001, "flags": ["extern_learn"], "master": "br0", "state": ""},
+                    {"mac": rmac, "ifname": "vx0", "dst": nexthop, "src_vni": 50001, "flags": ["self", "extern_learn"],
+                     "state": ""}]
+    table = recount({"vrfId": 4, "vrfName": "tenant-a", "routerId": info[vtep]["router_id"], "routes": bgp})
+    return {BGP_VRF: {**table, "numRoutes": table["totalRoutes"]}, FIB: fib, KERNEL: kernel, NEIGH: neighbors, FDB: fdb}
+
+
 def healthy(manifest):
     responses = {}
     for node, info in manifest["nodes"].items():
@@ -158,6 +234,8 @@ def healthy(manifest):
             responses[node, TYPE5] = evpn_table(manifest, node, type5_routes(manifest))
         if info["role"] == "leaf":
             responses[node, TYPE2] = evpn_table(manifest, node, type2_routes(manifest))
+    for vtep, imports in IMPORTS.get(manifest["irb"]["case"], {}).items():
+        responses.update({(vtep, command): reply for command, reply in tenant(manifest, vtep, imports).items()})
     return responses
 
 
@@ -179,11 +257,12 @@ def paths_of(responses, node, command, rd, prefix):
 
 
 ROUTERS = ["leaf1", "leaf2", "spine1", "spine2"]
+TENANT_IDS = ("irb.type2-macip", "irb.vrf-bgp", "irb.vrf-fib", "irb.vrf-kernel", "irb.rmac-neighbors", "irb.rmac-fdb")
 CASES = {
     "routed": (routed, [("irb.type5-routes", node) for node in ROUTERS]
-               + [("irb.type2-macip", leaf) for leaf in ("leaf1", "leaf2")]),
+               + [(check_id, leaf) for leaf in ("leaf1", "leaf2") for check_id in TENANT_IDS]),
     "external": (lambda: copy.deepcopy(EXTERNAL), [("irb.type5-routes", node) for node in ["border1", *ROUTERS]]
-                 + [("irb.type2-macip", leaf) for leaf in ("border1", "leaf1", "leaf2")]
+                 + [(check_id, leaf) for leaf in ("border1", "leaf1", "leaf2") for check_id in TENANT_IDS]
                  + [("irb.type5-paths", leaf) for leaf in ("leaf1", "leaf2")]),
     "stretched": (stretched, [("irb.type5-routes", node) for node in ROUTERS]),
 }
@@ -358,3 +437,183 @@ def test_a_mac_only_route_does_not_stand_in_for_the_macip_route(tmp_path):
     assert failed(checks) == [("irb.type2-macip", "border1")]
     [check] = [check for check in checks if not check["passed"]]
     assert check["observed"][HOSTA] == {"rds": [], "paths": []}
+
+
+def kernel_route(state, dst):
+    [route] = [route for route in state["kernel"] if route["dst"] == dst]
+    return route
+
+
+def neighbor(state, dst):
+    [found] = [entry for entry in state["neigh"] if entry["dst"] == dst]
+    return found
+
+
+def fdb_row(state, mac, key):
+    [row] = [row for row in state["fdb"] if row["mac"] == mac and key in row]
+    return row
+
+
+def remove_fdb(key):
+    return lambda state: state["fdb"].remove(fdb_row(state, "02:00:00:00:04:02", key))
+
+
+def fib_hop(state, prefix):
+    return state["fib"][prefix][0]["nexthops"][0]
+
+
+def other_protocol(protocol):
+    def change(state):
+        state["fib"]["198.51.100.0/24"] = [{**copy.deepcopy(state["fib"]["203.0.113.0/24"][0]), "protocol": protocol}]
+    return change
+
+
+HOST_IN_L3 = [
+    {"mac": "02:00:00:00:10:12", "ifname": "vx0", "vlan": 4001, "flags": ["extern_learn"], "master": "br0", "state": ""},
+    {"mac": "02:00:00:00:10:12", "ifname": "vx0", "dst": "10.254.0.12", "src_vni": 50001,
+     "flags": ["self", "extern_learn"], "state": ""},
+]
+TENANT_FAULTS = {
+    "bgp-missing": ("irb.vrf-bgp", "leaf1", lambda state: state["bgp"]["routes"].pop("192.168.20.12/32")),
+    "bgp-rejected": ("irb.vrf-bgp", "leaf1", lambda state: state["bgp"]["routes"].update(
+        {"198.51.100.0/24": copy.deepcopy(state["bgp"]["routes"]["203.0.113.0/24"])})),
+    "bgp-one-reflector": ("irb.vrf-bgp", "leaf1", lambda state: state["bgp"]["routes"]["203.0.113.0/24"].pop()),
+    "bgp-other-nexthop": ("irb.vrf-bgp", "leaf1",
+                          lambda state: state["bgp"]["routes"]["192.168.20.12/32"][0]["nexthops"][0].update(ip="10.254.0.13")),
+    "bgp-aspath": ("irb.vrf-bgp", "leaf1", lambda state: state["bgp"]["routes"]["203.0.113.0/24"][1].update(path="")),
+    "bgp-invalid": ("irb.vrf-bgp", "leaf1", lambda state: state["bgp"]["routes"]["192.168.20.12/32"][1].update(valid=False)),
+    "bgp-ce-through-fabric": ("irb.vrf-bgp", "border1",
+                              lambda state: state["bgp"]["routes"]["203.0.113.0/24"][0].update(peerId="10.255.0.1")),
+    "fib-missing": ("irb.vrf-fib", "leaf1", lambda state: state["fib"].pop("192.168.20.12/32")),
+    "fib-not-installed": ("irb.vrf-fib", "leaf1", lambda state: state["fib"]["192.168.20.12/32"][0].update(installed=False)),
+    "fib-not-selected": ("irb.vrf-fib", "leaf1", lambda state: state["fib"]["203.0.113.0/24"][0].update(selected=False)),
+    "fib-other-table": ("irb.vrf-fib", "leaf1", lambda state: state["fib"]["203.0.113.0/24"][0].update(table=254)),
+    "fib-off-link": ("irb.vrf-fib", "leaf1", lambda state: fib_hop(state, "203.0.113.0/24").pop("onLink")),
+    "fib-other-interface": ("irb.vrf-fib", "leaf1",
+                            lambda state: fib_hop(state, "192.168.20.12/32").update(interfaceName="vlan10")),
+    "fib-unused-nexthop": ("irb.vrf-fib", "leaf1", lambda state: fib_hop(state, "192.168.20.12/32").pop("fib")),
+    "fib-static": ("irb.vrf-fib", "leaf1", other_protocol("static")),
+    "fib-kernel": ("irb.vrf-fib", "leaf1", other_protocol("kernel")),
+    "fib-ce-on-link": ("irb.vrf-fib", "border1", lambda state: fib_hop(state, "203.0.113.0/24").update(onLink=True)),
+    "kernel-missing": ("irb.vrf-kernel", "leaf1", lambda state: state["kernel"].remove(kernel_route(state, "192.168.20.12"))),
+    "kernel-off-link": ("irb.vrf-kernel", "leaf1", lambda state: kernel_route(state, "203.0.113.0/24").update(flags=[])),
+    "kernel-other-dev": ("irb.vrf-kernel", "leaf1", lambda state: kernel_route(state, "192.168.20.12").update(dev="vlan10")),
+    "kernel-other-gateway": ("irb.vrf-kernel", "leaf1",
+                             lambda state: kernel_route(state, "203.0.113.0/24").update(gateway="10.254.0.12")),
+    "kernel-boot-route": ("irb.vrf-kernel", "leaf1", lambda state: state["kernel"].append(
+        {"dst": "198.51.100.0/24", "gateway": "10.254.0.13", "dev": "vlan4001", "flags": ["onlink"]})),
+    "kernel-blackhole": ("irb.vrf-kernel", "leaf1",
+                         lambda state: state["kernel"].append({"type": "blackhole", "dst": "198.51.100.0/24", "flags": []})),
+    "kernel-ce-on-link": ("irb.vrf-kernel", "border1",
+                          lambda state: kernel_route(state, "203.0.113.0/24").update(flags=["onlink"])),
+    "neigh-missing": ("irb.rmac-neighbors", "leaf1", lambda state: state["neigh"].remove(neighbor(state, "10.254.0.13"))),
+    "neigh-reachable": ("irb.rmac-neighbors", "leaf1", lambda state: neighbor(state, "10.254.0.12").update(state=["REACHABLE"])),
+    "neigh-not-extern": ("irb.rmac-neighbors", "leaf1", lambda state: neighbor(state, "10.254.0.13").pop("extern_learn")),
+    "neigh-other-mac": ("irb.rmac-neighbors", "leaf1",
+                        lambda state: neighbor(state, "10.254.0.13").update(lladdr="02:00:00:00:04:02")),
+    "neigh-host-on-l3svi": ("irb.rmac-neighbors", "leaf1", lambda state: state["neigh"].append(
+        {"dst": "192.168.20.12", "dev": "vlan4001", "lladdr": "02:00:00:00:10:12", "extern_learn": None,
+         "state": ["NOARP"], "protocol": "zebra"})),
+    "fdb-no-tunnel": ("irb.rmac-fdb", "leaf1", remove_fdb("dst")),
+    "fdb-no-bridge": ("irb.rmac-fdb", "leaf1", remove_fdb("vlan")),
+    "fdb-other-dst": ("irb.rmac-fdb", "leaf1", lambda state: fdb_row(state, "02:00:00:00:04:02", "dst").update(dst="10.254.0.13")),
+    "fdb-other-vni": ("irb.rmac-fdb", "leaf1",
+                      lambda state: fdb_row(state, "02:00:00:00:04:02", "dst").update(src_vni=10020)),
+    "fdb-not-extern": ("irb.rmac-fdb", "leaf1", lambda state: fdb_row(state, "02:00:00:00:04:03", "vlan").update(flags=[])),
+    "fdb-host-in-l3": ("irb.rmac-fdb", "leaf1", lambda state: state["fdb"].extend(copy.deepcopy(HOST_IN_L3))),
+}
+
+
+def tenant_state(responses, node):
+    return {name: responses[node, command] for name, command in TENANT.items()}
+
+
+@pytest.mark.parametrize("fault", TENANT_FAULTS)
+def test_tenant_tables_hold_exactly_the_authorized_imports(tmp_path, fault):
+    check_id, node, mutate = TENANT_FAULTS[fault]
+    responses = healthy(EXTERNAL)
+    state = tenant_state(responses, node)
+    mutate(state)
+    recount(state["bgp"])
+    assert failed(run_checks(tmp_path, EXTERNAL, responses)) == [(check_id, node)]
+
+
+def same_mac_elsewhere(state):
+    for vlan, vni in ((10, 10010), (20, 10020)):
+        state["fdb"] += [
+            {"mac": "02:00:00:00:04:02", "ifname": "vx0", "vlan": vlan, "flags": ["extern_learn"], "master": "br0", "state": ""},
+            {"mac": "02:00:00:00:04:02", "ifname": "vx0", "dst": "10.254.0.12", "src_vni": vni,
+             "flags": ["self", "extern_learn"], "state": ""},
+        ]
+    state["fdb"].append({"mac": "02:00:00:00:04:03", "ifname": "eth3", "vlan": 4001, "flags": [], "master": "br0", "state": ""})
+
+
+IGNORED = {
+    "connected-and-local": lambda state: (
+        state["fib"].update({"192.168.30.0/24": [{"protocol": "connected", "installed": True, "nexthops": []}],
+                             "192.168.30.1/32": [{"protocol": "local", "installed": True, "nexthops": []}]}),
+        state["kernel"].append({"dst": "192.168.30.0/24", "dev": "vlan30", "protocol": "kernel", "scope": "link", "flags": []}),
+    ),
+    "default": lambda state: state["fib"]["0.0.0.0/0"][0].update(protocol="static"),
+    "access-neighbor": lambda state: neighbor(state, "192.168.10.11").update(state=["STALE"]),
+    "same-mac-elsewhere": same_mac_elsewhere,
+}
+
+
+@pytest.mark.parametrize("change", IGNORED)
+def test_tenant_checks_leave_connected_default_and_l2_state_to_other_checks(tmp_path, change):
+    responses = healthy(EXTERNAL)
+    IGNORED[change](tenant_state(responses, "leaf1"))
+    assert failed(run_checks(tmp_path, EXTERNAL, responses)) == []
+
+
+def test_border_vrf_holds_the_ce_route_from_the_ce_and_both_host_routes(tmp_path):
+    checks = run_checks(tmp_path, EXTERNAL, healthy(EXTERNAL))
+    assert find(checks, "irb.vrf-bgp", "border1")["expected"]["203.0.113.0/24"] == [
+        {"peer": "10.1.0.1", "nexthops": ["10.1.0.1"], "path": "65201", "valid": True}
+    ]
+    assert sorted(find(checks, "irb.vrf-kernel", "border1")["expected"]) == [
+        "192.168.10.11/32", "192.168.20.12/32", "203.0.113.0/24"
+    ]
+    assert find(checks, "irb.rmac-neighbors", "border1")["expected"] == [
+        {"dst": "10.254.0.11", "lladdr": "02:00:00:00:04:01", "state": ["NOARP"], "extern_learn": True},
+        {"dst": "10.254.0.12", "lladdr": "02:00:00:00:04:02", "state": ["NOARP"], "extern_learn": True},
+    ]
+
+
+VRF_FAULTS = {
+    "true-routes": lambda reply: reply.update(totalRoutes=True),
+    "string-paths": lambda reply: reply.update(totalPaths="2"),
+    "null-routes": lambda reply: reply.update(totalRoutes=None),
+    "no-paths": lambda reply: reply.pop("totalPaths"),
+    "uncounted-path": lambda reply: reply.update(totalPaths=1),
+    "other-vrf": lambda reply: reply.update(vrfName="default"),
+    "no-routes": lambda reply: reply.pop("routes"),
+    "list-routes": lambda reply: reply.update(routes=[]),
+}
+
+
+@pytest.mark.parametrize("fault", VRF_FAULTS)
+def test_vrf_bgp_needs_the_named_vrf_and_integer_counters(tmp_path, fault):
+    manifest = routed()
+    responses = healthy(manifest)
+    VRF_FAULTS[fault](responses["leaf1", BGP_VRF])
+    assert failed(run_checks(tmp_path, manifest, responses)) == [("irb.vrf-bgp", "leaf1")]
+
+
+@pytest.mark.parametrize("command", [BGP_VRF, FIB])
+def test_tenant_frr_replies_must_be_objects(tmp_path, command):
+    manifest = routed()
+    responses = healthy(manifest)
+    responses["leaf2", command] = []
+    check_id = "irb.vrf-bgp" if command == BGP_VRF else "irb.vrf-fib"
+    assert failed(run_checks(tmp_path, manifest, responses)) == [(check_id, "leaf2")]
+
+
+def test_an_import_lost_on_leaf1_fails_every_tenant_check_there(tmp_path):
+    manifest = routed()
+    responses = healthy(manifest)
+    responses.update({("leaf1", command): reply for command, reply in tenant(manifest, "leaf1", {}).items()})
+    assert failed(run_checks(tmp_path, manifest, responses)) == [
+        (check_id, "leaf1") for check_id in ("irb.rmac-fdb", "irb.rmac-neighbors", "irb.vrf-bgp", "irb.vrf-fib", "irb.vrf-kernel")
+    ]

@@ -1,12 +1,25 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+import json
+from ipaddress import ip_network
+from typing import TYPE_CHECKING, Any, NamedTuple
 
-from scripts.verify_overlay import _path, reflected_paths
-from scripts.verify_underlay import nodes
+from scripts.verify_overlay import _fdb, _path, reflected_paths
+from scripts.verify_underlay import node_links, nodes
 
 if TYPE_CHECKING:
     from scripts.verify import Session
+
+CONNECTED = ("connected", "local")
+
+
+class Import(NamedTuple):
+    origin: str
+    nexthop: str
+    dev: str
+    onlink: bool
+    peers: list[str]
+    aspath: str
 
 
 def checks(session: Session) -> list[dict]:
@@ -20,7 +33,32 @@ def checks(session: Session) -> list[dict]:
         results.append(_macip(session, vtep))
         if external and vtep != external["border"]:
             results.append(_type5_paths(session, vtep))
+        imports = _imports(manifest, vtep)
+        results += [check(session, vtep, imports) for check in (_vrf_bgp, _vrf_fib, _vrf_kernel, _neighbors, _l3_fdb)]
     return results
+
+
+def _imports(manifest: dict, vtep: str) -> dict[str, Import]:
+    irb, info = manifest["irb"], manifest["nodes"]
+    rrs = sorted(info[spine]["router_id"] for spine in nodes(manifest, "spine"))
+
+    def fabric(origin: str, aspath: str) -> Import:
+        return Import(origin, info[origin]["vtep"], irb["l3svi"], True, rrs, aspath)
+
+    found = {f"{info[access['host']]['ip']}/32": fabric(leaf, "") for leaf, access in irb["access"].items() if leaf != vtep}
+    external = irb["external"]
+    if external:
+        asn = str(info[external["ce"]]["asn"])
+        if vtep == external["border"]:
+            [link] = [link for link in node_links(manifest, vtep) if link.peer == external["ce"]]
+            found[external["approved"]] = Import(external["ce"], link.peer_ip, link.interface, False, [link.peer_ip], asn)
+        else:
+            found[external["approved"]] = fabric(external["border"], asn)
+    return found
+
+
+def _sorted(rows: Any) -> list[dict]:
+    return sorted(rows, key=lambda row: json.dumps(row, sort_keys=True))
 
 
 def _object(value: Any, what: str) -> dict:
@@ -93,7 +131,9 @@ def _evpn_paths(session: Session, check_id: str, node: str, route_type: int, wan
         observed = {
             prefix: {
                 "rds": sorted(key for key, found in routes.items() if prefix in found),
-                "paths": sorted((_row(path, vni) for path in routes.get(rd, {}).get(prefix, [])), key=lambda row: row["peer"]),
+                "paths": sorted(
+                    (_row(path, vni) for path in routes.get(rd, {}).get(prefix, [])), key=lambda row: row["peer"]
+                ),
             }
             for prefix, rd, vni, _ in wanted
         }
@@ -124,3 +164,133 @@ def _type5_paths(session: Session, vtep: str) -> dict:
     l3rd = manifest["nodes"][external["border"]]["l3rd"]
     wanted = [(_type5_prefix(external["approved"]), l3rd, str(irb["l3vni"]), paths)]
     return _evpn_paths(session, "irb.type5-paths", vtep, 5, wanted)
+
+
+def _vrf_bgp(session: Session, vtep: str, imports: dict[str, Import]) -> dict:
+    vrf = session.manifest["irb"]["vrf"]
+    expected = {
+        prefix: _sorted(
+            {"peer": peer, "nexthops": [route.nexthop], "path": route.aspath, "valid": True} for peer in route.peers
+        )
+        for prefix, route in imports.items()
+    }
+
+    def probe() -> tuple[bool, Any]:
+        reply = _object(session.vtysh(vtep, f"show bgp vrf {vrf} ipv4 unicast json"), "VRF BGP table")
+        if reply.get("vrfName") != vrf:
+            raise ValueError(f"VRF BGP table is for VRF {reply.get('vrfName')!r}, not {vrf!r}")
+        routes = _object(reply["routes"], "VRF BGP routes")
+        _counted(reply, {"totalRoutes": len(routes), "totalPaths": sum(map(len, routes.values()))}, "VRF BGP table")
+        observed = {
+            prefix: _sorted(
+                {"peer": path.get("peerId"), "nexthops": [hop.get("ip") for hop in path["nexthops"]],
+                 "path": path.get("path"), "valid": path.get("valid")}
+                for path in paths
+            )
+            for prefix, paths in routes.items()
+        }
+        return observed == expected, observed
+
+    return session.check("irb.vrf-bgp", vtep, expected, probe)
+
+
+def _vrf_fib(session: Session, vtep: str, imports: dict[str, Import]) -> dict:
+    irb = session.manifest["irb"]
+    expected = {
+        prefix: [{"protocol": "bgp", "selected": True, "installed": True, "table": irb["table"],
+                  "nexthops": [{"ip": route.nexthop, "interface": route.dev, "onLink": route.onlink}]}]
+        for prefix, route in imports.items()
+    }
+
+    def probe() -> tuple[bool, Any]:
+        table = _object(session.vtysh(vtep, f"show ip route vrf {irb['vrf']} json"), "VRF route table")
+        observed = {
+            prefix: [_fib_route(route) for route in routes if route.get("protocol") not in CONNECTED]
+            for prefix, routes in table.items()
+            if prefix != "0.0.0.0/0"
+        }
+        observed = {prefix: routes for prefix, routes in observed.items() if routes}
+        return observed == expected, observed
+
+    return session.check("irb.vrf-fib", vtep, expected, probe)
+
+
+def _fib_route(route: dict) -> dict:
+    hops = [hop for hop in route["nexthops"] if hop.get("fib")]
+    return {
+        **{key: route.get(key) for key in ("protocol", "selected", "installed", "table")},
+        "nexthops": [
+            {"ip": hop.get("ip"), "interface": hop.get("interfaceName"), "onLink": hop.get("onLink", False)} for hop in hops
+        ],
+    }
+
+
+def _vrf_kernel(session: Session, vtep: str, imports: dict[str, Import]) -> dict:
+    vrf = session.manifest["irb"]["vrf"]
+    expected = {
+        prefix: [
+            {"gateway": route.nexthop, "dev": route.dev, "protocol": "bgp", "flags": ["onlink"] if route.onlink else []}
+        ]
+        for prefix, route in imports.items()
+    }
+
+    def probe() -> tuple[bool, Any]:
+        observed: dict[str, list[dict]] = {}
+        for route in session.iproute_json(vtep, "ip", "route", "show", "vrf", vrf):
+            if route["dst"] != "default" and route.get("protocol") != "kernel":
+                found = {key: route.get(key) for key in ("gateway", "dev", "protocol")}
+                observed.setdefault(str(ip_network(route["dst"])), []).append({**found, "flags": sorted(route["flags"])})
+        return observed == expected, observed
+
+    return session.check("irb.vrf-kernel", vtep, expected, probe)
+
+
+def _origins(manifest: dict, imports: dict[str, Import]) -> dict[str, dict]:
+    return {route.origin: manifest["nodes"][route.origin] for route in imports.values() if route.onlink}
+
+
+def _neighbors(session: Session, vtep: str, imports: dict[str, Import]) -> dict:
+    irb = session.manifest["irb"]
+    origins = _origins(session.manifest, imports)
+    expected = _sorted(
+        {"dst": info["vtep"], "lladdr": info["rmac"], "state": ["NOARP"], "extern_learn": True} for info in origins.values()
+    )
+
+    def probe() -> tuple[bool, Any]:
+        observed = _sorted(
+            {"dst": entry.get("dst"), "lladdr": entry.get("lladdr"), "state": entry.get("state"),
+             "extern_learn": "extern_learn" in entry}
+            for entry in session.iproute_json(vtep, "ip", "neigh", "show", "vrf", irb["vrf"])
+            if entry.get("dev") == irb["l3svi"]
+        )
+        return observed == expected, observed
+
+    return session.check("irb.rmac-neighbors", vtep, expected, probe)
+
+
+def _l3_fdb(session: Session, vtep: str, imports: dict[str, Import]) -> dict:
+    manifest = session.manifest
+    irb, evpn = manifest["irb"], manifest["evpn"]
+    rmacs = {info["rmac"]: info["vtep"] for info in _origins(manifest, imports).values()}
+    tunnel = {"ifname": evpn["vxlan"], "flags": ["extern_learn"]}
+    expected = {
+        mac: _fdb(
+            [{**tunnel, "mac": mac, "vlan": irb["l3vlan"], "master": evpn["bridge"]},
+             {**tunnel, "mac": mac, "dst": ip, "src_vni": irb["l3vni"], "flags": ["self", "extern_learn"]}],
+            mac,
+        )
+        for mac, ip in sorted(rmacs.items())
+    }
+
+    def probe() -> tuple[bool, Any]:
+        entries = [
+            entry
+            for entry in session.iproute_json(vtep, "bridge", "fdb", "show")
+            if entry.get("ifname") == evpn["vxlan"]
+            and (entry.get("vlan") == irb["l3vlan"] or entry.get("src_vni") == irb["l3vni"])
+            and "extern_learn" in entry["flags"]
+        ]
+        observed = {mac: _fdb(entries, mac) for mac in sorted({entry["mac"] for entry in entries})}
+        return observed == expected, observed
+
+    return session.check("irb.rmac-fdb", vtep, expected, probe)
