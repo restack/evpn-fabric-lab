@@ -4,12 +4,10 @@ import json
 import re
 import time
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Callable
+from typing import Any, Callable
 
-from scripts import verify_overlay, verify_static, verify_underlay
-
-if TYPE_CHECKING:
-    from scripts.runtime import Run
+from scripts import verify_l2, verify_overlay, verify_static, verify_underlay
+from scripts.runtime import LABS, Interrupted, Run
 
 POLL_INTERVAL = 1.0
 PROBE_ERRORS = (OSError, RuntimeError, LookupError, ValueError, TypeError)
@@ -89,14 +87,28 @@ class Session:
         return result
 
 
-def verify(run: Run, *, timeout: float = 45) -> list[dict]:
+def verify(run: Run, *, timeout: float = 45, learn: bool = True) -> list[dict]:
     session = Session(run, timeout)
-    checks = verify_underlay.checks(session)
-    if run.manifest["overlay"] == "none":
-        checks += verify_underlay.overlay_absent(session)
-    elif run.manifest["overlay"] == "static":
-        checks += verify_static.checks(session)
-    else:
-        checks += verify_overlay.checks(session)
-    (session.dir / "checks.json").write_text(json.dumps(checks, indent=2) + "\n")
+    try:
+        checks = _checks(session, learn)
+    except Interrupted as exc:
+        _record(session, exc.checks)
+        raise
+    _record(session, checks)
     return checks
+
+
+def _record(session: Session, checks: list[dict]) -> None:
+    (session.dir / "checks.json").write_text(json.dumps(checks, indent=2) + "\n")
+
+
+def _checks(session: Session, learn: bool) -> list[dict]:
+    manifest = session.manifest
+    if LABS[manifest["lab"]].svi:
+        return verify_l2.checks(session, learn=learn)
+    checks = verify_underlay.checks(session)
+    if manifest["overlay"] == "none":
+        return checks + verify_underlay.overlay_absent(session)
+    if manifest["overlay"] == "static":
+        return checks + verify_static.checks(session)
+    return checks + verify_overlay.checks(session)

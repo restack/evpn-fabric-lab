@@ -3,6 +3,8 @@ import ipaddress
 import json
 import stat
 import struct
+import sys
+import types
 
 import pytest
 
@@ -511,6 +513,19 @@ def test_verify_runs_overlay_checks_for_phase0(tmp_path, wire):
 
     assert {"underlay.bgp-sessions", "overlay.type3-paths", "overlay.vxlan-capture"} <= ids
     assert "underlay.no-overlay" not in ids
+
+
+def test_phase0_ignores_learn_and_never_loads_lab03_stages(tmp_path, wire, monkeypatch):
+    def refuse(session):
+        raise AssertionError("Phase 0 ran a Lab 03 stage")
+
+    for module in ("scripts.verify_arp", "scripts.verify_svi"):
+        monkeypatch.setitem(sys.modules, module, types.SimpleNamespace(checks=refuse))
+
+    ids = [check["id"] for check in verify(FakeRun(tmp_path, healthy_overlay()), timeout=0, learn=True)]
+
+    assert "overlay.vxlan-capture" in ids
+    assert not [check_id for check_id in ids if check_id.startswith(("l2.", "arp.", "svi."))]
 
 
 def test_flood_list_reads_a_zebra_vni_without_remote_vteps(tmp_path, wire):
