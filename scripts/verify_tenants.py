@@ -53,6 +53,16 @@ def gateway_frames(packets: list, addresses: set[str]) -> list[dict]:
     ]
 
 
+def gateway_echoes(packets: list, node: dict, row: dict) -> bool:
+    echoes = [p for p in packets if p and p["kind"] not in wire.ARP]
+    host, gateway = (node["ip"], node["mac"]), (row["gateway"], row["gateway_mac"])
+    expected = {(kind, src, dst, seq) for seq in range(1, verify_underlay.PING_COUNT + 1)
+                for kind, src, dst in (("icmp-echo-request", host, gateway), ("icmp-echo-reply", gateway, host))}
+    observed = {(p["kind"], (p["inner_src"], p["inner_src_mac"]), (p["inner_dst"], p["inner_dst_mac"]),
+                 p.get("icmp_seq")) for p in echoes if p["inner_vlan"] is None}
+    return len(echoes) == len(expected) and observed == expected and len({p["icmp_id"] for p in echoes}) == 1
+
+
 def gateways(session: Session) -> dict:
     m = session.manifest
     ports = {Tap(leaf, row["port"]): row for tenant in m["tenancy"]["tenants"] for leaf, row in tenant["access"].items()}
@@ -81,6 +91,11 @@ def gateways(session: Session) -> dict:
         observed["resolution"] = {row["host"]: gateway_frames(seen.get(tap, []), addresses) for tap, row in ports.items()}
         if stray := wire.stray_arp(m, seen):
             observed["stray"] = stray
+            return False, observed
+        invalid = [row["host"] for tap, row in ports.items()
+                   if not gateway_echoes(seen.get(tap, []), m["nodes"][row["host"]], row)]
+        if invalid:
+            observed["invalid_echoes"] = invalid
             return False, observed
         complete = all(t["complete"] and not t["malformed"] for t in observed["taps"].values())
         passed = complete and observed["timely"] and observed["stimuli"] == pings and observed["resolution"] == resolution

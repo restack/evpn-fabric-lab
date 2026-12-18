@@ -6,7 +6,7 @@ from scripts import verify_tenants_routes as routes, verify_tenants_wire as wire
 from scripts.tenants import LEAVES, pair
 from scripts.verify_capture import capture_frames_and_status, decode_access
 from scripts.verify_irb_wire import BROADCAST, WINDOW_S, Tap
-from scripts.verify_tenants import gateway_frames
+from scripts.verify_tenants import gateway_echoes, gateway_frames
 from scripts.verify_underlay import PING, PING_COUNT, nodes, ping_counts
 
 
@@ -99,6 +99,7 @@ def replay_gateways(path, manifest, check):
             {"kind": "arp-reply", "src": gw, "dst": ip, "src_mac": row["gateway_mac"], "dst_mac": mac, "vlan": None},
         ]
         assert gateway_frames(seen[tap], addresses) == resolution[host], host
+        assert gateway_echoes(seen[tap], node, row), host
         stimuli[host] = {"src": ip, "dst": gw, "transmitted": PING_COUNT, "received": PING_COUNT}
         flush = command_name("ip", "neigh", "flush", "to", gw, "dev", row["host_if"])
         saved.pop((host, flush + ".txt"))

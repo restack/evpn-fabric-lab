@@ -1,5 +1,6 @@
 import pytest
 from test_verify_arp import arp, tagged
+from test_verify_capture import echo
 from test_verify_overlay import FakeRun, pcap
 from test_verify_static import tcpdump_log
 
@@ -23,6 +24,8 @@ def network(monkeypatch, tmp_path):
             replies[host, ("ip", "neigh", "flush", "to", gw["ip"], "dev", "eth2")] = ""
             replies[host, (*PING, "-I", node["ip"], gw["ip"])] = "3 packets transmitted, 3 received"
             captures[leaf, port] = [arp(1, node, gw), arp(2, gw, node), arp(1, gw, node, node["mac"]), arp(2, node, gw)]
+            for seq in (1, 2, 3):
+                captures[leaf, port].extend([echo(node, gw, seq=seq, size=56), echo(gw, node, 0, seq=seq, size=56)])
     listening = set()
 
     class Capture:
@@ -85,3 +88,25 @@ def test_missing_ambiguous_or_foreign_resolution_fails(network, fault):
     assert not check["passed"]
     assert check["attempts"] == 1
     assert all((session.run.path / path).is_file() for path in check["evidence"].split())
+
+
+@pytest.mark.parametrize("damage", ["extra", "wrong-gateway", "missing", "duplicate", "tagged", "id"])
+def test_echoes_must_match_the_local_gateway_even_when_ping_succeeds(network, damage):
+    session, taps = network
+    frames = taps["leaf2", "eth6"]
+    if damage == "extra":
+        frames.append(taps["leaf2", "eth5"][-1])
+    elif damage == "wrong-gateway":
+        frames[-1] = taps["leaf2", "eth5"][-1]
+    elif damage == "missing":
+        frames.pop()
+    elif damage == "duplicate":
+        frames[-1] = frames[-3]
+    elif damage == "tagged":
+        frames[-1] = tagged(frames[-1])
+    else:
+        frames[-1] = frames[-1][:38] + b"\x01\x02" + frames[-1][40:]
+
+    check = verify_tenants.gateways(session)
+    assert not check["passed"]
+    assert check["observed"]["invalid_echoes"] == ["hostd"]

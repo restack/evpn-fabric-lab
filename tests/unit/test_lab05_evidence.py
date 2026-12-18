@@ -77,6 +77,16 @@ def test_replay_checks_gateway_mac_per_access_port(gateway_network, reply):
         lab05.replay_gateways(session.run.path, session.manifest, check)
 
 
+def test_replay_rejects_a_duplicated_local_gateway_echo(gateway_network):
+    session, frames = gateway_network
+    check = verify_tenants.gateways(session)
+    packets = frames["leaf1", "eth6"]
+    packets[-1] = packets[-3]
+    verify_tenants.gateways(session)
+    with pytest.raises(AssertionError, match="hostc"):
+        lab05.replay_gateways(session.run.path, session.manifest, check)
+
+
 @pytest.mark.parametrize("case,fault", [("routed", "foreign"), ("routed", "rr"), ("stretched", "missing")])
 def test_routes_replayed_against_raw_per_leaf_evidence(tmp_path, case, fault):
     m = route_manifest(case)
