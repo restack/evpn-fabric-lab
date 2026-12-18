@@ -86,7 +86,9 @@ docker exec "$leaf1" vtysh -c 'show evpn mac vni 10010'
 docker exec "$leaf1" bridge fdb show dev vx0
 ```
 
-Verification first requires the Type 3 routes and flood rows. It then captures A's first ARP request for B on leaf1's access port and both uplinks, followed by five full-size echoes. After the hosts ping each other, leaf1 holds the MAC-only route `[2]:[0]:[48]:[02:00:00:00:10:12]` with two paths, RT `65530:10010` and next hop `10.254.0.12`. Zebra reports B as remote. The FDB has B's row with `dst 10.254.0.12` and `extern_learn`. A second row for B carries `vlan 10` and `master br0`.
+Compare the `IMET Type 3` and `HER flood entry` lines in the output. Both must name the same VTEP, `10.254.0.12`. The first lists the two reflectors. The second identifies the tunnel device `vx0` and VNI 10010.
+
+Once both leaves have their flood rows, the verifier captures A's first ARP request for B on leaf1's access port and both uplinks, followed by five full-size echoes. After the hosts ping each other, leaf1 holds the MAC-only route `[2]:[0]:[48]:[02:00:00:00:10:12]` with two paths, RT `65530:10010` and next hop `10.254.0.12`. Zebra reports B as remote. The FDB has B's row with `dst 10.254.0.12` and `extern_learn`. A second row for B carries `vlan 10` and `master br0`.
 
 With the L2 checks passed, `make verify` adds a temporary switched virtual interface (SVI) named `vlan10` on each leaf. Leaf1 uses `192.168.10.2/24` and leaf2 uses `192.168.10.3/24`. Each host pings its local SVI, so each leaf learns its own host's IP binding and advertises a MAC/IP route. A resolves B twice more, once with the SVIs up and once with [`neigh_suppress`](https://man7.org/linux/man-pages/man8/bridge.8.html) on `vx0`. Verification then turns suppression off and deletes the SVIs. The MAC/IP routes must disappear while both MAC-only paths remain.
 
@@ -157,7 +159,7 @@ Each fault command first verifies the L2 baseline without the SVI stage. It star
 | `rt-mismatch` | Leaf1 adds [import RT](https://docs.frrouting.org/en/stable-10.7/bgp.html#evpn-mac-vrf-l2vni-route-targets) `65530:10011`, then removes `65530:10010`. | Lost until repair | Ping from `10.254.0.11` to `10.254.0.12` |
 | `vtep-withdraw` | Leaf2 removes `network 10.254.0.12/32` from IPv4 unicast. | Lost until repair | Ping from `10.255.0.11` to `10.255.0.12` |
 
-The CLI prints the loss of each stream during the fault and after repair. Compare leaf1's saved state in each phase.
+The CLI prints the loss of each stream during the fault and after repair. The path ending in `fault.state.during/observed.json` is relative to `$run`. Compare leaf1's saved state in each phase.
 
 ```bash
 python3 - "$run" <<'PY'
@@ -231,7 +233,13 @@ make down
 | Did broadcast stop at leaf1 during `imet-withdraw`? | `fault.imet-broadcast.json`, `imet-hosta-arping.txt` and `imet-leaf1-eth*.pcap` with decoded JSON |
 | Was the VTEP unreachable during `vtep-withdraw`? | `fault.path.unreachable.json` records the failed route lookup on leaf1. |
 
-The loop stops at the first failed fault so the next one cannot obscure its evidence. If a fault is interrupted, check `fault.restore` in the attempt's `checks.json` and the `post` result in `$run/results.json`. If the wait for Type 3 fails, check `show bgp l2vpn evpn summary` on leaf1 and the spines before host traffic. After a failed repair, run `make collect`, then `make down`, and start a fresh run ID.
+The loop stops at the first failed fault so the next one cannot obscure its evidence.
+
+- If the wait for Type 3 fails, check `show bgp l2vpn evpn summary` on leaf1 and the spines before host traffic.
+- If you interrupt the SVI experiment, look for `svi.restore` in `$run/results.json`. A full cleanup runs six commands. An earlier interruption can leave fewer changes to undo.
+- If you interrupt a fault, check `fault.restore` in the attempt's `checks.json` and the `post` result in `$run/results.json`.
+
+After a failed repair, run `make collect`, then `make down`, and start a fresh run ID.
 
 ## Optional comparisons
 

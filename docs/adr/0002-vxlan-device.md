@@ -26,6 +26,8 @@ The interface uses its own bridge's MAC while active. In an interruption test, t
 
 Removing the SVIs must withdraw the MAC/IP routes while both reflected MAC-only paths remain. The [fault scenarios](../../scripts/fault_evpn.py) use that L2 state so a cached answer on an SVI cannot hide a change in flooding.
 
+Cleanup runs in reverse order. It checks ownership before deleting each temporary interface. If a check cannot read the device state, cleanup skips that deletion and reports failure. If the check can read the state but cannot save its log, cleanup still undoes the changes it owns and reports the write error in `svi.restore`.
+
 ## Static comparison
 
 [Lab 02](../../labs/02-static-vxlan/README.md) uses one ordinary bridge and a fixed-VNI device for VNI 10010. The bootstrap script installs one permanent all-zero entry pointing to the other VTEP. With both forms of remote learning disabled, the entry also carries unknown unicast frames. Removing it breaks forwarding while the two VTEP addresses remain reachable. This comparison uses no EVPN sessions.
