@@ -2,6 +2,26 @@
 
 The [walkthrough](README.md) shows how to repeat the experiment. The [timing guide](../../docs/concepts/convergence.md#how-precise-is-the-recovery-time) explains how to interpret the probes and the router polls.
 
+## Where did reply 24 stop?
+
+In run `itfa04c5627c`, the runner cut the active link between leaf1 and spine1. Requests 23, 24 and 25 all reached B. Only two replies reached A. Read the [recording](../../tests/fixtures/README.md#lab-07-uplink-cut) from the repository root with GNU tar and jq.
+
+```bash
+archive=tests/fixtures/convergence/uplink.tar.xz
+trial=faults/active-uplink-down/20261218T153758Z-u06zqj6i
+tar -xOJf "$archive" "$trial/probe.paths.json" |
+  jq -r '.[] | select(.seq >= 23 and .seq <= 25)
+    | [.seq, .req_spine, .reply_spine, .delivered, (.replies_s | length)] | @tsv'
+```
+
+| Sequence | Request | Reply | Reached B | Replies at A |
+| --- | --- | --- | --- | ---: |
+| 23 | spine1 | spine1 | true | 1 |
+| 24 | spine2 | spine1 | true | 0 |
+| 25 | spine2 | spine2 | true | 1 |
+
+Request 24 already used the surviving spine. Leaf2 sent the reply toward spine1. The last observation was frame 47 in `wire/leaf2-eth1.pcap`. No copy reached leaf1. Reply 25 began the recovery streak **169 ms after injection**. The control flow received all 128 replies.
+
 ## MTU pilot
 
 The first CLI trial (`f74dd16b75a3`) counted 82 transmissions and 81 replies on the small A-to-B control. Sequence 62 was missing from leaf1's access capture. The path check failed even though the large packets stopped at the reduced MTU and the control's other packets succeeded. All 127 checks passed after repair.

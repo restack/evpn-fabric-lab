@@ -8,6 +8,8 @@ import pytest
 from scripts import convergence, convergence_capture, convergence_mtu, convergence_paths, fault_probe, render
 from scripts.runtime import CORE_CONVERGENCE, OPTIONAL_CONVERGENCE
 from scripts.verify_capture import decode_access
+from tests.integration import convergence_paths as path_evidence
+from tests.integration import convergence_states
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "convergence"
 
@@ -23,6 +25,27 @@ def pilots(tmp_path_factory):
 @pytest.fixture(scope="module")
 def manifest(tmp_path_factory):
     return render.render("07-failure-convergence", "plan", tmp_path_factory.mktemp("render"))
+
+
+def test_cut_uplink_loses_the_reply_on_the_old_path(tmp_path, manifest):
+    scenario = "active-uplink-down"
+    with tarfile.open(FIXTURES / "uplink.tar.xz") as archive:
+        archive.extractall(tmp_path, filter="data")
+    folder, = (tmp_path / "faults" / scenario).iterdir()
+    checks = json.loads((folder / "checks.json").read_bytes())
+    event = {"phase": "inject", "passed": True, "scenario": scenario, "checks": checks}
+    path_evidence.check_paths(tmp_path, manifest, event)
+    convergence_states.check_states(tmp_path, manifest, event)
+
+    before, lost, recovered = json.loads((folder / "probe.paths.json").read_bytes())[22:25]
+    assert [(r["seq"], r["req_spine"], r["reply_spine"]) for r in (before, lost, recovered)] == [
+        (23, "spine1", "spine1"), (24, "spine2", "spine1"), (25, "spine2", "spine2"),
+    ]
+    assert lost["delivered"] and lost["reply"] == ["leaf2-eth3", "leaf2-eth1"] and not lost["replies_s"]
+    measured = json.loads((folder / "probe.json").read_bytes())["result"]["fault"][2]
+    assert measured["lost_seqs"] == [[24, 24]]
+    assert measured["recovered"]["seq"] == 25
+    assert measured["recovery_s"] == pytest.approx(0.169075, abs=1e-6)
 
 
 @pytest.mark.parametrize("scenario", CORE_CONVERGENCE + OPTIONAL_CONVERGENCE)

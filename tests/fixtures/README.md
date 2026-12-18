@@ -139,6 +139,18 @@ done
 jq '.outputs' "$R/foreign-import/both.json" > tests/fixtures/tenants/foreign-import.json
 ```
 
+## Lab 07 uplink cut
+
+[`convergence/uplink.tar.xz`](convergence/uplink.tar.xz) preserves the complete injection directory from run `itfa04c5627c` at `0cdb5ee`. Both baseline verifications passed. The [replay test](../unit/test_convergence_recordings.py) checks the captures, clocks, ping logs, raw router replies, fault commands and restoration. [Trace request 24 and its missing reply](../../labs/07-failure-convergence/measurements.md#where-did-reply-24-stop).
+
+To rebuild the archive with GNU tar, set `run` to the original run directory and start at the repository root.
+
+```bash
+LC_ALL=C tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --mode='u=rwX,go=rX' \
+    -cJf tests/fixtures/convergence/uplink.tar.xz -C "${run:?set run to the original itfa04c5627c directory}" \
+    faults/active-uplink-down/20261218T153758Z-u06zqj6i
+```
+
 ## Lab 07 convergence pilots
 
 [The replay tests](../unit/test_convergence_recordings.py) render Lab 07 offline and replay both ping streams for nine core faults plus `silent-link` and `bfd-link`. Run them with `.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/unit/test_convergence_recordings.py`.
