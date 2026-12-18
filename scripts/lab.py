@@ -59,6 +59,11 @@ OVERLAY_STATE = {
         ("frr-evpn-mac.json", "show evpn mac vni all json"),
     ),
 }
+ARP_EXCHANGES = {
+    "arp.first-exchange": ("the first ARP", ""),
+    "arp.svi-exchange": ("ARP", " with the temporary SVIs up"),
+    "arp.suppressed-exchange": ("ARP", " with ARP suppression on"),
+}
 
 
 def now() -> str:
@@ -437,7 +442,14 @@ def well_formed(check) -> bool:
     )
 
 
-def observation(check: dict) -> str | None:
+def echo_legs(echoes: dict) -> str | None:
+    if not all(isinstance(seen, dict) and isinstance(seen.get("request"), list) and isinstance(seen.get("reply"), list)
+               for seen in echoes.values()):
+        return None
+    return ", ".join(f"{dev} {len(seen['request'])}/{len(seen['reply'])}" for dev, seen in echoes.items())
+
+
+def observation(check: dict, lab: str, scenario: str | None) -> str | None:
     node = check["node"]
     match check["id"], check["expected"], check["observed"]:
         case "underlay.kernel-ecmp", _, {"nexthops": hops}:
@@ -471,7 +483,9 @@ def observation(check: dict) -> str | None:
             "lost": lost, "probes": count, "duplicates": duplicates
         } as window:
             phase = "during the fault" if check["id"].endswith(".fault") else "after repair"
-            flow = "VTEP control probes" if check["id"].startswith("fault.control.") else "probes"
+            flow = "probes"
+            if check["id"].startswith("fault.control."):
+                flow = "router ID control probes" if scenario == "vtep-withdraw" else "VTEP control probes"
             line = f"{node} lost {lost}/{count} {flow} {phase} ({duplicates} duplicates)"
             if window.get("recovered") and window.get("recovery_s") is not None:
                 line += f", first sustained reply after {window['recovery_s']:.3f} s"
@@ -506,6 +520,43 @@ def observation(check: dict) -> str | None:
             "frames": 0, "fragments": 0, "uplinks_live": True
         }:
             return f"{node} captured no VTEP IPv4 packet over {size} bytes and no fragments on live uplinks {', '.join(taps)}"
+        case "arp.first-exchange" | "arp.svi-exchange" | "arp.suppressed-exchange", {
+            "arp": {"request": {"fabric": {"vni": vni}}}
+        }, {
+            "ping": {"src": src, "dst": dst, "size": size},
+            "arp": {"request": {"access": int(asked), "fabric": int(asked_vni)},
+                    "reply": {"access": int(answered), "fabric": int(answered_vni)}},
+            "paired": [*paired],
+            "echoes": {**echoes},
+        } if legs := echo_legs(echoes):
+            what, when = ARP_EXCHANGES[check["id"]]
+            return (
+                f"{node} matched {what} from {src} for {dst}{when} (requests/replies on access {asked}/{answered}, "
+                f"in VNI {vni} on the uplinks {asked_vni}/{answered_vni}), then paired {len(paired)} echoes "
+                f"with {size}-byte payloads (requests/replies {legs})"
+            )
+        case "overlay.type2-paths" | "svi.macip-paths", {"rd": rd, "prefix": prefix}, {"paths": [_, *_] as paths} if (
+            LABS[lab].svi and all(isinstance(path, dict) and isinstance(path.get("rts"), list) for path in paths)
+        ):
+            kind = "MAC/IP" if check["id"] == "svi.macip-paths" else "MAC-only"
+            rts = ", ".join(sorted({str(rt) for path in paths for rt in path["rts"]}))
+            vteps = ", ".join(sorted({str(path.get("nexthop")) for path in paths}))
+            peers = ", ".join(str(path.get("peer")) for path in paths)
+            return f"{node} received {kind} Type 2 route {prefix} with RD {rd}, RT {rts} and VTEP {vteps}, reflected by {peers}"
+        case "fault.imet-broadcast", {
+            "broadcasts": {"tap": tap, "inner_src": src, "inner_dst": dst}, "crossed": {"taps": [*taps]},
+            "echo_pairs": {"vni": vni},
+        }, {
+            "broadcasts": int(broadcasts), "crossed": int(crossed), "echo_pairs": int(pairs),
+            "unicast_requests": int(unicast), "replies": int(replies),
+        }:
+            line = (
+                f"{node} captured {broadcasts} broadcast ARP requests from {src} for {dst} on {tap} and {crossed} in VXLAN "
+                f"on {', '.join(taps)}. {pairs} echo pairs of the running probe crossed VNI {vni} in the same window"
+            )
+            if unicast:
+                line += f", and {dst} answered {replies} of {unicast} unicast ARP requests"
+            return line
     return None
 
 
@@ -542,7 +593,7 @@ def run_step(run: Run, step: dict, produce) -> dict:
     print(f"{'PASS' if event['passed'] else 'FAIL'} {label}: {passed}/{len(checks)} checks passed", flush=True)
     for check in checks:
         if well_formed(check) and check["passed"]:
-            if line := observation(check):
+            if line := observation(check, run.lab, step.get("scenario")):
                 print(f"  {line}")
         elif isinstance(check, dict):
             detail = check.get("error") or repr(check.get("observed"))

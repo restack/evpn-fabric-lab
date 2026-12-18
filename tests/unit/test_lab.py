@@ -641,6 +641,144 @@ def test_cli_prints_no_static_fault_line_from_incomplete_records(host, monkeypat
     assert fault_lines(monkeypatch, capsys, "flood-entry-down", [("leaf1", name, expected, observed)]) == []
 
 
+FIVE = [1, 2, 3, 4, 5]
+
+
+def arp_exchange(check_id, vni, over_vni, echoes=None, **observed):
+    def leg(kind, src, dst):
+        return {"access": {"kind": kind, "inner_src": src, "inner_dst": dst},
+                "fabric": {"kind": kind, "inner_src": src, "inner_dst": dst, "vni": vni}, "copies": {"access": 1, "fabric": over_vni}}
+
+    echoes = echoes or {"eth3": {"request": FIVE, "reply": FIVE}, "eth1": {"request": FIVE, "reply": [1, 2, 3]},
+                        "eth2": {"request": [], "reply": [4, 5]}}
+    return {
+        "id": check_id, "passed": True, "node": "leaf1", "evidence": "verify/leaf1/decoded.json",
+        "expected": {"arp": {"request": leg("arp-request", A, B), "reply": leg("arp-reply", B, A)}, "paired": FIVE, "vnis": [vni]},
+        "observed": {
+            "arp": {"request": {"access": 1, "fabric": over_vni}, "reply": {"access": 1, "fabric": over_vni}},
+            "ping": {"src": A, "dst": B, "size": 1472, "transmitted": 5, "received": 5},
+            "paired": FIVE, "echoes": echoes, "vnis": [vni], "fragments": [], "mismatched": [], "malformed": [], **observed,
+        },
+    }
+
+
+def verify_lines(monkeypatch, capsys, lab_name, checks):
+    monkeypatch.setenv("LAB", lab_name)
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    use_modules(monkeypatch, checks=lambda _: checks)
+    assert lab.main(["verify"]) == 0
+    return [line[2:] for line in capsys.readouterr().out.splitlines() if line.startswith("  ")]
+
+
+ECHO_LEGS = "then paired 5 echoes with 1472-byte payloads (requests/replies eth3 5/5, eth1 5/3, eth2 0/2)"
+
+
+@pytest.mark.parametrize(("check_id", "vni", "over_vni", "line"), [
+    ("arp.first-exchange", 10010, 1,
+     f"leaf1 matched the first ARP from {A} for {B} (requests/replies on access 1/1, in VNI 10010 on the uplinks 1/1)"),
+    ("arp.svi-exchange", 20030, 1,
+     f"leaf1 matched ARP from {A} for {B} with the temporary SVIs up (requests/replies on access 1/1, "
+     "in VNI 20030 on the uplinks 1/1)"),
+    ("arp.suppressed-exchange", 10010, 0,
+     f"leaf1 matched ARP from {A} for {B} with ARP suppression on (requests/replies on access 1/1, "
+     "in VNI 10010 on the uplinks 0/0)"),
+])
+def test_cli_shows_where_each_lab03_arp_exchange_was_matched(host, monkeypatch, capsys, check_id, vni, over_vni, line):
+    lines = verify_lines(monkeypatch, capsys, "03-evpn-l2", [arp_exchange(check_id, vni, over_vni)])
+    assert lines == [f"{line}, {ECHO_LEGS}"]
+
+
+@pytest.mark.parametrize("check", [
+    arp_exchange("arp.first-exchange", 10010, 1, echoes={"eth3": {"request": FIVE}}),
+    arp_exchange("arp.first-exchange", 10010, 1, echoes={"eth3": {"request": FIVE, "reply": 5}}),
+    arp_exchange("arp.first-exchange", 10010, 1, ping={"src": A, "dst": B}),
+    arp_exchange("arp.first-exchange", 10010, 1, arp={"request": {"access": 1, "fabric": 1}}),
+    arp_exchange("arp.first-exchange", 10010, 1, arp={"request": {"access": "1", "fabric": 1}, "reply": {"access": 1, "fabric": 1}}),
+    arp_exchange("arp.first-exchange", 10010, 1, paired=None),
+])
+def test_cli_prints_no_arp_line_from_an_incomplete_record(host, monkeypatch, capsys, check):
+    assert verify_lines(monkeypatch, capsys, "03-evpn-l2", [check]) == []
+
+
+def type2(check_id, prefix, rd="10.255.0.12:10010", rt="65530:10010", vtep="10.254.0.12", reflectors=("10.255.0.1", "10.255.0.2")):
+    paths = [{"peer": rr, "nexthop": vtep, "rts": [rt], "originator": rd.split(":")[0], "clusters": [rr],
+              "locPrf": 175, "valid": True} for rr in reflectors]
+    rds = ["10.255.0.11:10010", rd]
+    return {"id": check_id, "passed": True, "node": "leaf1", "evidence": "verify/leaf1/type-2.json",
+            "expected": {"rd": rd, "prefix": prefix, "paths": paths}, "observed": {"rds": rds, "prefixes": [prefix], "paths": paths}}
+
+
+MAC_ONLY, MAC_IP = "[2]:[0]:[48]:[02:00:00:00:10:12]", "[2]:[0]:[48]:[02:00:00:00:20:22]:[32]:[172.16.20.22]"
+TYPE2 = [type2("overlay.type2-paths", MAC_ONLY),
+         type2("svi.macip-paths", MAC_IP, "10.255.1.22:20030", "65000:20030", "10.254.1.22", ("10.255.1.9",))]
+
+
+def test_cli_names_the_rd_rt_and_vtep_of_each_lab03_type2_route(host, monkeypatch, capsys):
+    assert verify_lines(monkeypatch, capsys, "03-evpn-l2", TYPE2) == [
+        f"leaf1 received MAC-only Type 2 route {MAC_ONLY} with RD 10.255.0.12:10010, RT 65530:10010 and VTEP 10.254.0.12, "
+        "reflected by 10.255.0.1, 10.255.0.2",
+        f"leaf1 received MAC/IP Type 2 route {MAC_IP} with RD 10.255.1.22:20030, RT 65000:20030 and VTEP 10.254.1.22, "
+        "reflected by 10.255.1.9",
+    ]
+
+
+def test_cli_keeps_phase0_type2_checks_silent(host, monkeypatch, capsys):
+    assert verify_lines(monkeypatch, capsys, "00-compatibility", TYPE2) == []
+
+
+def imet_check(unicast, replies):
+    return {
+        "id": "fault.imet-broadcast", "passed": True, "node": "leaf1", "evidence": "faults/imet-withdraw/u/checks.json",
+        "expected": {"broadcasts": {"tap": "eth3", "kind": "arp-request", "inner_src": A, "inner_dst": B, "count": "at least 3"},
+                     "crossed": {"taps": UPLINKS, "count": 0}, "echo_pairs": {"vni": 10010, "count": "at least 3"}},
+        "observed": {"broadcasts": 3, "unicast_requests": unicast, "replies": replies, "crossed": 0, "unreadable": 0,
+                     "echo_pairs": 34, "timely": True},
+    }
+
+
+def l2_fault_lines(monkeypatch, capsys, scenario, checks):
+    monkeypatch.setenv("LAB", "03-evpn-l2")
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    svd = {"id": "l2.svd", "passed": True, "node": "leaf1", "expected": 1, "observed": 1, "evidence": "verify/x.json"}
+    monkeypatch.setitem(sys.modules, "scripts.verify", types.SimpleNamespace(verify=lambda run, timeout, learn: [svd]))
+    monkeypatch.setitem(sys.modules, "scripts.fault", types.SimpleNamespace(fault=lambda run, name: checks))
+    assert lab.main(["fault", "--scenario", scenario]) == 0
+    return [line[2:] for line in capsys.readouterr().out.splitlines() if line.startswith("  ")]
+
+
+@pytest.mark.parametrize(("scenario", "control"), [
+    ("imet-withdraw", "VTEP"), ("rt-mismatch", "VTEP"), ("vtep-withdraw", "router ID"),
+])
+def test_cli_names_the_control_stream_each_lab03_fault_measured(host, monkeypatch, capsys, scenario, control):
+    def window(flow, node, phase, count, lost):
+        return {"id": f"fault.{flow}.{phase}", "passed": True, "node": node, "evidence": f"{flow}.json", "expected": {},
+                "observed": {"lost": lost, "probes": count, "duplicates": 0}}
+
+    checks = [window("probe", "hosta", "fault", 39, 37), window("control", "leaf1", "fault", 39, 0),
+              window("control", "leaf1", "repair", 22, 0)]
+    assert l2_fault_lines(monkeypatch, capsys, scenario, checks) == [
+        "hosta lost 37/39 probes during the fault (0 duplicates)",
+        f"leaf1 lost 0/39 {control} control probes during the fault (0 duplicates)",
+        f"leaf1 lost 0/22 {control} control probes after repair (0 duplicates)",
+    ]
+
+
+@pytest.mark.parametrize(("unicast", "replies", "tail"), [
+    (0, 0, ""), (2, 1, f", and {B} answered 1 of 2 unicast ARP requests"),
+])
+def test_cli_counts_broadcast_arp_that_stayed_local_during_imet_withdrawal(host, monkeypatch, capsys, unicast, replies, tail):
+    assert l2_fault_lines(monkeypatch, capsys, "imet-withdraw", [imet_check(unicast, replies)]) == [
+        f"leaf1 captured 3 broadcast ARP requests from {A} for {B} on eth3 and 0 in VXLAN on eth1, eth2. "
+        f"34 echo pairs of the running probe crossed VNI 10010 in the same window{tail}"
+    ]
+
+
+def test_cli_prints_no_imet_line_from_an_incomplete_record(host, monkeypatch, capsys):
+    check = imet_check(0, 0)
+    del check["observed"]["echo_pairs"]
+    assert l2_fault_lines(monkeypatch, capsys, "imet-withdraw", [check]) == []
+
+
 def test_verify_refuses_a_run_whose_containers_are_gone(host, monkeypatch, capsys):
     assert lab.main(["up", "--run-id", "demo"]) == 0
     calls = use_modules(monkeypatch)
