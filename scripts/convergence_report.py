@@ -7,6 +7,7 @@ from math import isfinite
 from pathlib import Path
 from statistics import median
 
+from scripts.fault_probe import MIN_OUTAGE_PROBES
 from scripts.runtime import CONVERGENCE_POLLS, CORE_CONVERGENCE, OPTIONAL_CONVERGENCE
 
 LAB = "07-failure-convergence"
@@ -64,9 +65,7 @@ def window(check, marks, previous):
 
 
 def valid_window(win):
-    if any(type(win[k]) is not int or win[k] < 0 for k in ("probes", "lost", "duplicates")):
-        return False
-    if win["lost"] > win["probes"] or win["status"] in ("no observations", "timeout", "outage failed"):
+    if win["status"] in ("no observations", "timeout", "outage failed"):
         return False
     if win["status"] != "outage" and not (valid_seconds(win["bound_s"]) and win["bound_s"] > 0):
         return False
@@ -78,6 +77,32 @@ def valid_window(win):
             and (win["status"] == "outage" or win["streak_seq"] == gap[1] + 1))
 
 
+def consistent_counts(parts, paths, flow):
+    total = 0
+    for phase in ("baseline", *WINDOWS):
+        data = observed(parts[phase])
+        rule = parts[phase].get("expected", {})
+        counts = ("probes", "lost", "replied", "duplicates", "estimated_sends", "tail_streak")
+        if any(type(data.get(k)) is not int or data[k] < 0 for k in counts):
+            return False
+        if (not data["probes"] or data["lost"] + data["replied"] != data["probes"]
+                or data["duplicates"] or data["estimated_sends"] or data["tail_streak"] > data["replied"]):
+            return False
+        total += data["probes"]
+        if phase != "baseline" and (flow == "control" or rule.get("lossless")) and data["lost"]:
+            return False
+        if rule.get("outcome") == OUTAGE:
+            dark = data.get("dark")
+            if (not isinstance(dark, dict) or type(dark.get("probes")) is not int
+                    or not MIN_OUTAGE_PROBES <= dark["probes"] <= data["lost"]
+                    or dark.get("lost") != dark["probes"] or dark.get("replied") != 0
+                    or dark.get("late_before_repair", 0) != 0):
+                return False
+        elif type(rule.get("tail_streak_min")) is not int or not 0 < rule["tail_streak_min"] <= data["tail_streak"]:
+            return False
+    return type(paths.get("sequences")) is int and paths["sequences"] == total and paths.get("errors") == []
+
+
 def stream_result(flow, checks, issues):
     parts = {p: checks.get(f"{flow}.{p}", {}) for p in ("clock", "baseline", *WINDOWS)}
     marks = observed(parts["clock"]).get("marks_s") or {}
@@ -86,11 +111,8 @@ def stream_result(flow, checks, issues):
             or marks != observed(parts["fault"]).get("marks_s", marks)):
         issues.append(f"{flow}.clock invalid marks")
     paths = observed(checks.get(f"paths.{flow}", {}))
-    if type(paths.get("sequences")) is not int or paths["sequences"] <= 0 or paths.get("errors") != []:
-        issues.append(f"paths.{flow} incomplete")
-    baseline = observed(parts["baseline"]).get("probes")
-    if type(baseline) is not int or baseline <= 0:
-        issues.append(f"{flow}.baseline incomplete")
+    if not consistent_counts(parts, paths, flow):
+        issues.append(f"{flow} counts incomplete or inconsistent with captured sequences")
     fault_rule = parts["fault"].get("expected", {})
     interval = fault_rule.get("interval_s")
     outcome = fault_rule.get("outcome")
