@@ -275,13 +275,14 @@ def _neighbors(session: Session, vtep: str, imports: dict[str, Import]) -> dict:
     irb = session.manifest["irb"]
     origins = _origins(session.manifest, imports)
     expected = _sorted(
-        {"dst": info["vtep"], "lladdr": info["rmac"], "state": ["NOARP"], "extern_learn": True} for info in origins.values()
+        {"dst": info["vtep"], "lladdr": info["rmac"], "state": ["NOARP"], "extern_learn": True, "protocol": "zebra"}
+        for info in origins.values()
     )
 
     def probe() -> tuple[bool, Any]:
         observed = _sorted(
             {"dst": entry.get("dst"), "lladdr": entry.get("lladdr"), "state": entry.get("state"),
-             "extern_learn": "extern_learn" in entry}
+             "extern_learn": entry.get("extern_learn", False) is None, "protocol": entry.get("protocol")}
             for entry in session.iproute_json(vtep, "ip", "neigh", "show", "vrf", irb["vrf"])
             if entry.get("dev") == irb["l3svi"]
         )
@@ -309,8 +310,8 @@ def _l3_fdb(session: Session, vtep: str, imports: dict[str, Import]) -> dict:
             entry
             for entry in session.iproute_json(vtep, "bridge", "fdb", "show")
             if entry.get("ifname") == evpn["vxlan"]
-            and (entry.get("vlan") == irb["l3vlan"] or entry.get("src_vni") == irb["l3vni"])
-            and "extern_learn" in entry["flags"]
+            and (entry.get("src_vni") == irb["l3vni"]
+                 or (entry.get("vlan") == irb["l3vlan"] and entry.get("state") != "permanent"))
         ]
         observed = {mac: _fdb(entries, mac) for mac in sorted({entry["mac"] for entry in entries})}
         return observed == expected, observed

@@ -532,6 +532,8 @@ TENANT_FAULTS = {
     "neigh-missing": ("irb.rmac-neighbors", "leaf1", lambda state: state["neigh"].remove(neighbor(state, "10.254.0.13"))),
     "neigh-reachable": ("irb.rmac-neighbors", "leaf1", lambda state: neighbor(state, "10.254.0.12").update(state=["REACHABLE"])),
     "neigh-not-extern": ("irb.rmac-neighbors", "leaf1", lambda state: neighbor(state, "10.254.0.13").pop("extern_learn")),
+    "neigh-extern-false": ("irb.rmac-neighbors", "leaf1", lambda state: neighbor(state, "10.254.0.13").update(extern_learn=False)),
+    "neigh-not-zebra": ("irb.rmac-neighbors", "leaf1", lambda state: neighbor(state, "10.254.0.13").update(protocol="static")),
     "neigh-other-mac": ("irb.rmac-neighbors", "leaf1",
                         lambda state: neighbor(state, "10.254.0.13").update(lladdr="02:00:00:00:04:02")),
     "neigh-host-on-l3svi": ("irb.rmac-neighbors", "leaf1", lambda state: state["neigh"].append(
@@ -544,6 +546,9 @@ TENANT_FAULTS = {
                       lambda state: fdb_row(state, "02:00:00:00:04:02", "dst").update(src_vni=10020)),
     "fdb-not-extern": ("irb.rmac-fdb", "leaf1", lambda state: fdb_row(state, "02:00:00:00:04:03", "vlan").update(flags=[])),
     "fdb-host-in-l3": ("irb.rmac-fdb", "leaf1", lambda state: state["fdb"].extend(copy.deepcopy(HOST_IN_L3))),
+    "fdb-static-flood": ("irb.rmac-fdb", "leaf1", lambda state: state["fdb"].append(
+        {"mac": "00:00:00:00:00:00", "ifname": "vx0", "dst": "10.254.0.12", "src_vni": 50001, "flags": ["self"], "state": "permanent"})),
+    "fdb-dynamic-host": ("irb.rmac-fdb", "leaf1", lambda state: state["fdb"].append({**HOST_IN_L3[0], "flags": []})),
 }
 
 
@@ -598,8 +603,8 @@ def test_border_vrf_holds_the_ce_route_from_the_ce_and_both_host_routes(tmp_path
         "192.168.10.11/32", "192.168.20.12/32", "203.0.113.0/24"
     ]
     assert find(checks, "irb.rmac-neighbors", "border1")["expected"] == [
-        {"dst": "10.254.0.11", "lladdr": "02:00:00:00:04:01", "state": ["NOARP"], "extern_learn": True},
-        {"dst": "10.254.0.12", "lladdr": "02:00:00:00:04:02", "state": ["NOARP"], "extern_learn": True},
+        {"dst": "10.254.0.11", "lladdr": "02:00:00:00:04:01", "state": ["NOARP"], "extern_learn": True, "protocol": "zebra"},
+        {"dst": "10.254.0.12", "lladdr": "02:00:00:00:04:02", "state": ["NOARP"], "extern_learn": True, "protocol": "zebra"},
     ]
 
 
