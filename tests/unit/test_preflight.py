@@ -93,7 +93,7 @@ def host(monkeypatch, tmp_path):
     monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(os, "geteuid", lambda: 0)
     monkeypatch.setattr(platform, "release", lambda: "7.0.0")
-    for module in ("bridge", "vxlan", "8021q", "vrf", "macvlan"):
+    for module in ("bridge", "vxlan", "8021q", "vrf", "macvlan", "bonding", "sch_ingress", "cls_flower", "act_gact"):
         (tmp_path / "sys/module" / module).mkdir()
     (tmp_path / "proc/self/ns").mkdir(parents=True)
     (tmp_path / "proc/self/ns/net").write_text("")
@@ -160,6 +160,7 @@ def test_lab03_needs_the_8021q_module_for_its_vlan_interfaces(host, status):
     ("8021q", ("03-evpn-l2", *IRB_LABS)),
     ("vrf", IRB_LABS),
     ("macvlan", ("04-irb-stretched", "05-multi-tenancy-stretched")),
+    *((module, ("06-evpn-multihoming",)) for module in ("bonding", "sch_ingress", "cls_flower", "act_gact")),
 ])
 def test_only_the_labs_that_create_the_device_need_its_module(host, module, needed_by):
     _, root = host
@@ -203,7 +204,7 @@ def test_report_fails_without_network_namespaces_or_ipv4_multipath(host, lab, pr
     assert failed(report) == [check_id]
 
 
-@pytest.mark.parametrize("lab", ["00-compatibility", "03-evpn-l2", *IRB_LABS])
+@pytest.mark.parametrize("lab", ["00-compatibility", "03-evpn-l2", "06-evpn-multihoming", *IRB_LABS])
 def test_disabled_bridge_vlan_filtering_fails_the_vlan_aware_labs(host, lab):
     _, root = host
     (root / "boot/config-7.0.0").write_text(f"# {VLAN_FILTERING} is not set\n{L3_MASTER}=y\n")
@@ -221,6 +222,7 @@ def test_disabled_bridge_vlan_filtering_fails_the_vlan_aware_labs(host, lab):
 @pytest.mark.parametrize(("lab", "options"), [
     ("00-compatibility", [VLAN_FILTERING]),
     ("03-evpn-l2", [VLAN_FILTERING]),
+    ("06-evpn-multihoming", [VLAN_FILTERING]),
     *((lab, [VLAN_FILTERING, L3_MASTER]) for lab in IRB_LABS),
 ])
 def test_unknown_kernel_config_warns_without_failing_the_vlan_aware_labs(host, lab, options):

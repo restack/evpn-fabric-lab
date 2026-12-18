@@ -1667,6 +1667,7 @@ HELP_LABS = [
     "  04-irb-stretched: no fault scenarios",
     "  05-multi-tenancy: tenant-import-withdraw",
     "  05-multi-tenancy-stretched: no fault scenarios",
+    "  06-evpn-multihoming: member1-down member2-down df-preference",
     "  07-failure-convergence: active-uplink-down spine-down overlay-peer-down vtep-down l3rt-mismatch "
     "vni-mismatch mtu-too-small mac-move type5-withdraw silent-link bfd-link",
 ]

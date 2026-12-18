@@ -55,7 +55,7 @@ def test_rejects_unsafe_run_ids(run_id):
 def test_rejects_unknown_lab():
     expected = (
         "00-compatibility, 01-l3-clos, 02-static-vxlan, 03-evpn-l2, 04-symmetric-irb, 04-irb-external, "
-        "04-irb-stretched, 05-multi-tenancy, 05-multi-tenancy-stretched, 07-failure-convergence"
+        "04-irb-stretched, 05-multi-tenancy, 05-multi-tenancy-stretched, 06-evpn-multihoming, 07-failure-convergence"
     )
     with pytest.raises(ValueError, match=expected):
         check_lab("unknown-lab")
@@ -71,6 +71,7 @@ def test_topology_names_follow_the_contract():
     assert topology_name("04-irb-stretched", "x4") == "efl-i4c-x4"
     assert topology_name("05-multi-tenancy", "x5") == "efl-t5r-x5"
     assert topology_name("05-multi-tenancy-stretched", "x5") == "efl-t5s-x5"
+    assert topology_name("06-evpn-multihoming", "x6") == "efl-m6-x6"
     assert topology_name("07-failure-convergence", "x7") == "efl-f7-x7"
     assert len({topology_name(lab, "x") for lab in LABS}) == len(LABS)
 
@@ -86,6 +87,7 @@ def test_scenarios_follow_the_contract():
         "04-irb-stretched": (),
         "05-multi-tenancy": ("tenant-import-withdraw",),
         "05-multi-tenancy-stretched": (),
+        "06-evpn-multihoming": ("member1-down", "member2-down", "df-preference"),
         "07-failure-convergence": (
             "active-uplink-down", "spine-down", "overlay-peer-down", "vtep-down", "l3rt-mismatch",
             "vni-mismatch", "mtu-too-small", "mac-move", "type5-withdraw", "silent-link", "bfd-link",
@@ -104,11 +106,16 @@ def test_kernel_prerequisites_follow_the_contract():
         "04-irb-stretched": ((*IRB_MODULES, "macvlan"), IRB_OPTIONS),
         "05-multi-tenancy": (IRB_MODULES, IRB_OPTIONS),
         "05-multi-tenancy-stretched": ((*IRB_MODULES, "macvlan"), IRB_OPTIONS),
+        "06-evpn-multihoming": (
+            ("veth", "bridge", "vxlan", "bonding", "sch_ingress", "cls_flower", "act_gact"),
+            ("CONFIG_BRIDGE_VLAN_FILTERING",),
+        ),
         "07-failure-convergence": (IRB_MODULES, IRB_OPTIONS),
     }
 
 
 def test_overlay_and_tenant_modes():
+    assert [lab for lab, spec in LABS.items() if spec.multihoming] == ["06-evpn-multihoming"]
     assert [lab for lab, spec in LABS.items() if spec.convergence] == ["07-failure-convergence"]
     assert {lab: (spec.overlay, spec.svi, spec.case, spec.tenant_case) for lab, spec in LABS.items()} == {
         "00-compatibility": ("ibgp", False, None, None),
@@ -120,6 +127,7 @@ def test_overlay_and_tenant_modes():
         "04-irb-stretched": ("ibgp", False, "stretched", None),
         "05-multi-tenancy": ("ibgp", False, None, "routed"),
         "05-multi-tenancy-stretched": ("ibgp", False, None, "stretched"),
+        "06-evpn-multihoming": ("ibgp", False, None, None),
         "07-failure-convergence": ("ibgp", False, None, "routed"),
     }
 

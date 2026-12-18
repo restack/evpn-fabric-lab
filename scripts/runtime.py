@@ -28,9 +28,11 @@ class LabSpec:
     case: Literal["routed", "external", "stretched"] | None = None
     tenant_case: Literal["routed", "stretched"] | None = None
     convergence: bool = False
+    multihoming: bool = False
 
 
 LINK_FAULTS = ("active-uplink-down", "both-uplinks-down", "spine-down")
+MH_FAULTS = ("member1-down", "member2-down", "df-preference")
 CORE_CONVERGENCE = (
     "active-uplink-down", "spine-down", "overlay-peer-down", "vtep-down", "l3rt-mismatch",
     "vni-mismatch", "mtu-too-small", "mac-move", "type5-withdraw",
@@ -66,6 +68,10 @@ LABS = {
     "04-irb-stretched": LabSpec("i4c", "ibgp", (*IRB_MODULES, "macvlan"), (), IRB_OPTIONS, case="stretched"),
     "05-multi-tenancy": LabSpec("t5r", "ibgp", IRB_MODULES, ("tenant-import-withdraw",), IRB_OPTIONS, tenant_case="routed"),
     "05-multi-tenancy-stretched": LabSpec("t5s", "ibgp", (*IRB_MODULES, "macvlan"), (), IRB_OPTIONS, tenant_case="stretched"),
+    "06-evpn-multihoming": LabSpec(
+        "m6", "ibgp", ("veth", "bridge", "vxlan", "bonding", "sch_ingress", "cls_flower", "act_gact"),
+        MH_FAULTS, ("CONFIG_BRIDGE_VLAN_FILTERING",), multihoming=True,
+    ),
     "07-failure-convergence": LabSpec(
         "f7", "ibgp", IRB_MODULES, CORE_CONVERGENCE + OPTIONAL_CONVERGENCE, IRB_OPTIONS, tenant_case="routed", convergence=True,
     ),
