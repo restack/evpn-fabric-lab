@@ -30,7 +30,9 @@ The verifier sent `ping -n -c 5 -i 0.2 -w 3 -M do -s 1472 -I 192.168.10.11 192.1
 
 Compare `l2-uplink.pcap` with `static-uplink.pcap` from Lab 02. Both echo requests are 1500 bytes with DF set inside and 1550 bytes outside. Lab 02 creates its static device with `df set`, so the outer DF is set. Lab 03 creates `vx0` without a `df` option, and the outer DF is clear.
 
-To extract the files, run these commands from the root of the run's artifacts:
+The [current verifier](../../scripts/verify_arp.py) captures the first exchange for four seconds. This keeps the five echoes inside the window and leaves out [B's later unicast ARP](../../docs/compatibility.md#why-does-lab-03-capture-four-seconds). The sample below uses the original six-second recordings.
+
+To extract the three files, run these commands in the directory that contains `verify/`.
 
 ```sh
 V=verify/20261218T031631007616Z

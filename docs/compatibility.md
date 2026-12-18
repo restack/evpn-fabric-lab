@@ -122,6 +122,14 @@ Removing the [temporary interfaces](adr/0002-vxlan-device.md#why-lab-03-adds-the
 - Changing leaf1's import RT left B's route valid in the global EVPN table. It disappeared from the VNI and the kernel FDB. Withdrawing the [VTEP loopback](concepts/underlay-overlay.md) made the next hop unreachable on both reflectors. Leaf1 lost the remote routes globally in this case.
 - In each outage, one early probe succeeded and all 29 probes after the settling period failed. Both repairs restored traffic. All three control streams also stayed up during repair. Timings describe this run on the tested host.
 
+### Why does Lab 03 capture four seconds?
+
+The first exchange needs one ARP request, one reply and five ping pairs. In run `e31797567202`, the six-second capture on one uplink saved 12 frames while tcpdump counted 14. The verifier rejected the incomplete capture and skipped fault injection. The two missing frames cannot be identified from that file.
+
+In eight follow-up trials with longer independent captures (run `e3041540`), we measured from A's first ARP request. The final ping reply arrived within 0.84 s. B sent a separate unicast ARP request for A at 5.02 to 5.51 s. The current four-second window ends before that exchange on this host.
+
+All three captures must be ready before the ping starts. The ping must finish within the window, and the saved frame counts must match both tcpdump counters with zero drops. The IMET fault uses its own eight-second observation.
+
 ### Duplicate MAC observation
 
 In a separate disposable deployment at `618f2fd`, run `e3030939`, both hosts used MAC `02:00:00:00:ee:03` with their distinct IP addresses. Each sent 12 broadcast ARP requests for an unused address. The streams started half a second apart and overlapped. Both leaves reported `isDuplicate: true` and `detectionCount: 5` in `show evpn mac vni 10010 json`. The original host MACs were restored before teardown.
