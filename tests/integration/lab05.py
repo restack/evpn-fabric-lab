@@ -2,8 +2,10 @@ import json
 import re
 from pathlib import Path
 
+from scripts import verify_irb, verify_overlay, verify_static, verify_tenants_links, verify_underlay
 from scripts import verify_tenants_routes as routes, verify_tenants_wire as wire
 from scripts.tenants import LEAVES, pair
+from scripts.verify import Session
 from scripts.verify_capture import capture_frames_and_status, decode_access
 from scripts.verify_irb_wire import BROADCAST, WINDOW_S, Tap
 from scripts.verify_tenants import gateway_echoes, gateway_frames
@@ -110,33 +112,42 @@ def replay_gateways(path, manifest, check):
     assert check["expected"] == {"resolution": resolution, "stimuli": stimuli, "timely": True, "window_s": WINDOW_S}
 
 
-class RouteReplay:
-    """Run route probes against only the files listed for this check and leaf."""
-
+class Replay(Session):
     def __init__(self, path, manifest, checks):
         self.path, self.manifest, self.checks = path, manifest, checks
 
-    def check(self, kind, leaf, expected, probe):
-        check = self.checks[kind, leaf]
+    def check(self, kind, node, expected, probe):
+        check = self.checks[kind, node]
         self.saved = files(self.path, check)
         passed, observed = probe()
-        assert passed and not self.saved, (kind, leaf, observed)
-        assert check["expected"] == expected and check["observed"] == observed, (kind, leaf)
+        assert passed and not self.saved, (kind, node, observed)
+        assert check["expected"] == expected and check["observed"] == observed, (kind, node)
+        return check
 
-    def vtysh(self, node, command):
-        return self.read(node, command)
-
-    def iproute_json(self, node, tool, *args):
-        return self.read(node, tool, "-j", *args)
-
-    def read(self, node, *words):
-        key = node, command_name(*words) + ".json"
+    def exec(self, node, *argv):
+        words = argv[2:] if argv[:2] == ("vtysh", "-c") else argv
+        name = command_name(*words)
+        if error := self.saved.pop((node, name + ".err"), None):
+            raise RuntimeError(error.read_text().strip())
+        suffix = ".json" if "-j" in words or "json" in words[-1].split() else ".txt"
+        key = node, name + suffix
         assert key in self.saved, key
-        return json.loads(self.saved.pop(key).read_text())
+        return self.saved.pop(key).read_text()
 
 
-def replay_routes(path, manifest, checks):
-    list(routes.checks(RouteReplay(path, manifest, checks)))
+def replay_fabric(path, manifest, checks):
+    session = Replay(path, manifest, checks)
+    list(verify_underlay.checks(session))
+    for spine in nodes(manifest, "spine"):
+        verify_static.link_mtu(session, "tenants.link-mtu", spine)
+    for router in nodes(manifest, "spine", "leaf"):
+        verify_overlay._sessions(session, router)
+    for leaf in LEAVES:
+        list(verify_tenants_links.checks(session, leaf))
+    for tenant in manifest["tenancy"]["tenants"]:
+        for row in tenant["access"].values():
+            verify_irb.gateway(session, row, check_id="tenants.gateway")
+    list(routes.checks(session))
 
 
 def layout(manifest):
@@ -177,4 +188,4 @@ def check_verify(path, manifest, event):
             assert {owner for owner, _ in files(path, check)} == {node}, (kind, node)
             if kind.startswith("tenants."):
                 assert check["expected"] == check["observed"], (kind, node)
-    replay_routes(path, manifest, checks)
+    replay_fabric(path, manifest, checks)

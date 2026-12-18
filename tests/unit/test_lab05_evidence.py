@@ -3,12 +3,13 @@ import json
 import pytest
 import test_tenant_gateways
 import test_verify_tenants_wire
+from test_verify_tenants_links import Tenants
 from test_verify_arp import arp
 from test_verify_capture import tunnel
 from test_verify_static import FakeRun
 from test_verify_tenants_routes import manifest as route_manifest, run_all
 
-from scripts import verify_tenants, verify_tenants_wire as wire
+from scripts import verify_tenants, verify_tenants_links, verify_tenants_routes, verify_tenants_wire as wire
 from scripts.verify import Session
 from tests.integration import lab05
 
@@ -87,11 +88,33 @@ def test_replay_rejects_a_duplicated_local_gateway_echo(gateway_network):
         lab05.replay_gateways(session.run.path, session.manifest, check)
 
 
+@pytest.mark.parametrize("pattern,contents", [
+    ("tenants.links/bridge-j-vlan-show.json", "[]"),
+    ("tenants.isolation.tenant-b/ip-j-rule-show.json", "[]"),
+    ("tenants.isolation.tenant-b/ip-j-route-get-*.err", "Docker unavailable"),
+    ("tenants.isolation.tenant-a/sysctl-*.txt", "net.ipv4.ip_forward = 0"),
+    ("tenants.anycast-fdb.tenant-b/bridge-j-fdb-show.json", "[]"),
+])
+def test_link_replay_reads_raw_evidence_even_if_the_summary_passes(tmp_path, pattern, contents):
+    fabric = Tenants(tmp_path, "stretched")
+    checks = {(c["id"], c["node"]): c for c in fabric.test()}
+
+    def replay():
+        session = lab05.Replay(tmp_path, fabric.manifest, checks)
+        list(verify_tenants_links.checks(session, "leaf1"))
+
+    replay()
+    [raw] = tmp_path.glob(f"verify/*/leaf1/{pattern}")
+    raw.write_text(contents)
+    with pytest.raises((AssertionError, RuntimeError)):
+        replay()
+
+
 @pytest.mark.parametrize("case,fault", [("routed", "foreign"), ("routed", "rr"), ("stretched", "missing")])
 def test_routes_replayed_against_raw_per_leaf_evidence(tmp_path, case, fault):
     m = route_manifest(case)
     checks = {(c["id"], c["node"]): c for c in run_all(tmp_path, m=m)}
-    lab05.replay_routes(tmp_path, m, checks)
+    list(verify_tenants_routes.checks(lab05.Replay(tmp_path, m, checks)))
     leaf = next(iter(m["tenancy"]["tenants"][0]["access"]))
     check = checks["tenants.vrf-bgp", leaf]
     if fault == "rr":
@@ -107,4 +130,4 @@ def test_routes_replayed_against_raw_per_leaf_evidence(tmp_path, case, fault):
     else:
         check["evidence"] = check["evidence"].split()[0]
     with pytest.raises(AssertionError):
-        lab05.replay_routes(tmp_path, m, checks)
+        list(verify_tenants_routes.checks(lab05.Replay(tmp_path, m, checks)))
