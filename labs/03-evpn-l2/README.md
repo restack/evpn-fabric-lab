@@ -48,7 +48,8 @@ while time.monotonic() < deadline:
         continue
     imet = routes.get("10.255.0.12:10010", {}).get("[3]:[0]:[32]:[10.254.0.12]", {})
     type2 = [key for rd in routes.values() if isinstance(rd, dict) for key in rd if key.startswith("[2]")]
-    if imet.get("pathCount") == 2 and flood == ["10.254.0.12"]:
+    peers = sorted(p["peer"]["peerId"] for group in imet.get("paths", []) for p in group if p["valid"])
+    if peers == ["10.255.0.1", "10.255.0.2"] and flood == ["10.254.0.12"]:
         print(f"leaf1 has leaf2's Type 3 from both spines, flood entry {flood} and {len(type2)} Type 2 routes")
         break
     time.sleep(0.5)
@@ -91,11 +92,15 @@ With the L2 checks passed, `make verify` adds a temporary switched virtual inter
 
 | ARP line in the output | State on leaf1 before the request | Requests and replies on the uplinks |
 | --- | --- | --- |
-| `the first ARP` | No Type 2 route for B and no SVI | 1/1 |
+| `the first ARP` | On a fresh deployment, no Type 2 route for B and no SVI | 1/1 |
 | `with the temporary SVIs up` | MAC-only and MAC/IP routes for B | 1/1 |
 | `with ARP suppression on` | Both routes for B and `neigh_suppress on` | 0/0 |
 
-Each line also pairs five echoes across the tunnel. Suppression removed the ARP request from the fabric. The echoes still crossed the tunnel. Read the saved routes, the neighbor entry and the interface MACs. The script picks the latest verification that ran the SVI stage.
+Each line also pairs five echoes across the tunnel. Suppression kept A's ARP request for B off the fabric. The echoes still crossed the tunnel.
+
+On repeated checks, including the checks around each fault, leaf1 can already have B's MAC-only route. To capture a fresh request, the verifier clears A's dynamic neighbor entry for B after all three captures start. A permanent entry stays in place and blocks the experiment.
+
+Read the saved routes, the neighbor entry and the interface MACs. The script picks the latest verification that ran the SVI stage.
 
 ```bash
 python3 - "$run" <<'PY'
@@ -126,15 +131,15 @@ done
 
 - `svi.macip-paths` adds `[2]:[0]:[48]:[02:00:00:00:10:12]:[32]:[192.168.10.12]` with two paths. `svi.macip-withdrawn` has the MAC-only route again.
 - Zebra installed `192.168.10.12` on leaf1's `vlan10` with B's MAC, state `NOARP` and protocol `zebra`. Suppression answers from this entry.
-- On `eth3`, A's broadcast request gets a reply from `02:00:00:00:10:12`. No ARP frame appears inside VXLAN on either uplink. Leaf1 generated the reply.
+- On `eth3`, A's broadcast request gets a reply from `02:00:00:00:10:12`. Leaf1 answered locally. Neither that request nor its reply appears inside VXLAN on either uplink. Other ARP probes can still appear.
 
 Each check keeps its files under `verify/<timestamp>/<node>/<check>/`. The three `arp.*` directories on leaf1 hold one capture per port and a `decoded.json` file.
 
 `vlan10` and `br0` share one MAC, which can differ in your run. The verifier creates `vlan10` with a random address as an ownership marker, then gives it the bridge MAC. After its ping, A caches the SVI address. A later `make verify` in the same deployment creates a new `vlan10` with the same MAC, so the cached entry stays correct. The [VXLAN decision](../../docs/adr/0002-vxlan-device.md#why-lab-03-adds-the-svi-temporarily) explains the cleanup.
 
-The SVIs exist only so the leaves learn IP bindings. They have IP forwarding disabled, no VRF and no gateway role. The FRR configuration does not enable `advertise-svi-ip`. The leaves do no integrated routing and bridging (IRB), and routing between subnets is outside this lab.
+The SVIs exist only so the leaves learn IP bindings. They have IP forwarding disabled, no dedicated tenant IP-VRF and no gateway role. The FRR configuration does not enable `advertise-svi-ip`. Routing between subnets is outside this lab.
 
-Suppression handles ARP requests for addresses in leaf1's neighbor table. Leaf1 still sends every other broadcast, unknown unicast and multicast frame to each VTEP in its HER list. In a separate trial with suppression on, ARP requests for the unused address `192.168.10.254` crossed the fabric and received no answer. See the [measured EVPN bridging results](../../docs/compatibility.md#what-changed-with-evpn-bridging) for both comparisons.
+Suppression leaves the HER list in place. In a separate trial, leaf1 had no binding for `192.168.10.254`. With suppression on, all three ARP requests for that unused address crossed the fabric and received no answer. See the [measured EVPN bridging results](../../docs/compatibility.md#what-changed-with-evpn-bridging) for both comparisons.
 
 ## Break one EVPN dependency at a time
 
@@ -198,7 +203,7 @@ for scenario in ("imet-withdraw", "rt-mismatch", "vtep-withdraw"):
 PY
 ```
 
-`global` and `VNI` count valid paths for B's Type 2 and leaf2's Type 3 route. Before and after each fault, leaf1 has 2/2 in both tables, `10.254.0.12` in every column and two next hops. Run `e3034747` showed these rows during the faults.
+`global` and `VNI` count valid paths for B's Type 2 and leaf2's Type 3 route, in that order. Before and after each fault, leaf1 has 2/2 in both tables and two next hops to the VTEP. The HER list, the flood row and B's FDB row all point to `10.254.0.12`. Run `e3034747` showed these rows during the faults.
 
 | Scenario | Global | VNI | HER and flood row | B's FDB row | VTEP next hops |
 | --- | --- | --- | --- | --- | ---: |
