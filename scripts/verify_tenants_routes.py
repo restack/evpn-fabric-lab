@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from ipaddress import ip_network
 from typing import TYPE_CHECKING, Any
 
-from scripts.verify_irb_routes import _counted, _evpn_table, _row, _sorted
+from scripts.verify_irb_routes import CONNECTED, _counted, _evpn_table, _fib_route, _object, _row, _sorted
 from scripts.verify_overlay import INGRESS_REPLICATION, ZERO_MAC, _fdb, _path, reflected_paths
 from scripts.verify_underlay import nodes
 
@@ -14,7 +15,7 @@ if TYPE_CHECKING:
 def checks(session: Session) -> Iterator[dict]:
     """Verify tenant routes after all hosts have pinged their local gateways."""
     for leaf in nodes(session.manifest, "leaf"):
-        for check in (_imet, _type2, _type5, _macs, _flood):
+        for check in (_imet, _type2, _type5, _macs, _flood, _vrf_bgp, _vrf_fib, _vrf_kernel, _neighbors, _rmac_fdb):
             yield check(session, leaf)
 
 
@@ -121,6 +122,8 @@ def _macs(session: Session, viewer: str) -> dict:
             _counted(table, {"numMacs": len(table["macs"])}, "EVPN MAC table")
             zebra = {}
             for mac, row in table["macs"].items():
+                if row["isDuplicate"] is not False:
+                    raise ValueError(f"MAC {mac} requires isDuplicate false, got {row['isDuplicate']!r}")
                 fields = ("intf", "vlan") if row["type"] == "local" else ("remoteVtep",)
                 zebra[mac] = {key: row[key] for key in ("type", "isDuplicate", *fields)}
             observed[tenant["vrf"]] = {"zebra": zebra, "fdb": {
@@ -148,3 +151,166 @@ def _flood(session: Session, viewer: str) -> dict:
         return observed == expected, observed
 
     return session.check("tenants.flood", viewer, expected, probe)
+
+
+def _imports(manifest: dict, viewer: str, tenant: dict) -> dict[str, str]:
+    if manifest["tenancy"]["case"] == "stretched":
+        return {}
+    return {f"{manifest['nodes'][access['host']]['ip']}/32": leaf
+            for leaf, access in tenant["access"].items() if leaf != viewer}
+
+
+def _expected_imports(manifest: dict, viewer: str, tenant: dict) -> dict:
+    rib, details = {}, {}
+    for prefix, origin in _imports(manifest, viewer, tenant).items():
+        segment = tenant["access"][origin]
+        paths = reflected_paths(manifest, origin, rts=[])
+        rib[prefix] = _sorted({"peer": path["peer"], "nexthops": [path["nexthop"]], "path": "", "valid": True}
+                              for path in paths)
+        details[prefix] = _sorted({
+            **{key: path[key] for key in ("peer", "originator", "clusters", "locPrf", "valid")},
+            "importedFrom": segment["rd"], "vni": f"{segment['vni']}/{tenant['l3vni']}",
+            "nexthops": [{"ip": path["nexthop"], "accessible": True}], "aspath": [],
+        } for path in paths)
+    return {"rib": rib, "paths": details}
+
+
+def imported_paths(reply: dict) -> list[dict]:
+    """Read every imported path, including foreign paths that did not win bestpath."""
+    paths = reply["paths"]
+    if not isinstance(paths, list) or not all(isinstance(path, dict) for path in paths):
+        raise ValueError("VRF prefix paths must be a list of objects")
+    _counted(reply, {"pathCount": len(paths)}, "VRF prefix")
+    observed = []
+    for path in paths:
+        hops = path["nexthops"]
+        if (not isinstance(path["valid"], bool) or not isinstance(hops, list)
+                or not all(isinstance(hop["accessible"], bool) for hop in hops)):
+            raise ValueError("VRF path requires boolean valid and accessible flags")
+        observed.append({
+            "importedFrom": path["importedFrom"], "vni": path["vni"], "peer": path["peer"]["peerId"],
+            "nexthops": [{"ip": hop["ip"], "accessible": hop["accessible"]} for hop in hops],
+            "originator": path["originatorId"], "clusters": path["clusterList"]["list"],
+            "locPrf": path["locPrf"], "valid": path["valid"], "aspath": path["aspath"]["segments"],
+        })
+    return _sorted(observed)
+
+
+def vrf_imports(session: Session, leaf: str, tenant: dict) -> tuple[bool, dict]:
+    """Probe one tenant for fault tests; Session.check supplies polling and evidence."""
+    vrf = tenant["vrf"]
+    table = session.vtysh(leaf, f"show bgp vrf {vrf} ipv4 unicast json")
+    if table["vrfName"] != vrf:
+        raise ValueError(f"VRF BGP table is for {table['vrfName']!r}, not {vrf!r}")
+    routes = _object(table["routes"], "VRF BGP routes")
+    _counted(table, {"totalRoutes": len(routes), "totalPaths": sum(map(len, routes.values()))}, "VRF BGP table")
+    rib, details = {}, {}
+    for prefix, paths in routes.items():
+        rib[prefix] = _sorted({"peer": path["peerId"], "nexthops": [hop["ip"] for hop in path["nexthops"]],
+                               "path": path["path"], "valid": path["valid"]} for path in paths)
+        reply = session.vtysh(leaf, f"show bgp vrf {vrf} ipv4 unicast {ip_network(prefix)} json")
+        if reply["prefix"] != prefix:
+            raise ValueError(f"VRF prefix response is for {reply['prefix']!r}, not {prefix!r}")
+        details[prefix] = imported_paths(reply)
+    observed = {"rib": rib, "paths": details}
+    return observed == _expected_imports(session.manifest, leaf, tenant), observed
+
+
+def _vrf_bgp(session: Session, leaf: str) -> dict:
+    tenants = session.manifest["tenancy"]["tenants"]
+    expected = {tenant["vrf"]: _expected_imports(session.manifest, leaf, tenant) for tenant in tenants}
+
+    def probe() -> tuple[bool, Any]:
+        observed = {tenant["vrf"]: vrf_imports(session, leaf, tenant)[1] for tenant in tenants}
+        return observed == expected, observed
+
+    return session.check("tenants.vrf-bgp", leaf, expected, probe)
+
+
+def _vrf_fib(session: Session, leaf: str) -> dict:
+    manifest = session.manifest
+    tenants = manifest["tenancy"]["tenants"]
+    expected = {tenant["vrf"]: {
+        prefix: [{"protocol": "bgp", "selected": True, "installed": True, "table": tenant["table"],
+                  "nexthops": [{"ip": manifest["nodes"][origin]["vtep"], "interface": tenant["l3svi"], "onLink": True}]}]
+        for prefix, origin in _imports(manifest, leaf, tenant).items()
+    } for tenant in tenants}
+
+    def probe() -> tuple[bool, Any]:
+        observed = {}
+        for tenant in tenants:
+            table = session.vtysh(leaf, f"show ip route vrf {tenant['vrf']} json")
+            routes = {prefix: [_fib_route(row) for row in rows if row["protocol"] not in CONNECTED]
+                      for prefix, rows in table.items() if prefix != "0.0.0.0/0"}
+            observed[tenant["vrf"]] = {prefix: rows for prefix, rows in routes.items() if rows}
+        return observed == expected, observed
+
+    return session.check("tenants.vrf-fib", leaf, expected, probe)
+
+
+def _vrf_kernel(session: Session, leaf: str) -> dict:
+    manifest = session.manifest
+    tenants = manifest["tenancy"]["tenants"]
+    expected = {tenant["vrf"]: {
+        prefix: [{"gateway": manifest["nodes"][origin]["vtep"], "dev": tenant["l3svi"],
+                  "protocol": "bgp", "flags": ["onlink"]}]
+        for prefix, origin in _imports(manifest, leaf, tenant).items()
+    } for tenant in tenants}
+
+    def probe() -> tuple[bool, Any]:
+        observed = {}
+        for tenant in tenants:
+            found: dict[str, list[dict]] = {}
+            for row in session.iproute_json(leaf, "ip", "route", "show", "vrf", tenant["vrf"]):
+                if row["dst"] != "default" and row.get("protocol") != "kernel":
+                    found.setdefault(str(ip_network(row["dst"])), []).append({
+                        **{key: row.get(key) for key in ("gateway", "dev", "protocol")}, "flags": sorted(row["flags"]),
+                    })
+            observed[tenant["vrf"]] = found
+        return observed == expected, observed
+
+    return session.check("tenants.vrf-kernel", leaf, expected, probe)
+
+
+def _neighbors(session: Session, leaf: str) -> dict:
+    manifest = session.manifest
+    tenants = manifest["tenancy"]["tenants"]
+    expected = {tenant["vrf"]: _sorted({
+        "dst": manifest["nodes"][origin]["vtep"], "lladdr": manifest["nodes"][origin]["rmac"],
+        "state": ["NOARP"], "extern_learn": True, "protocol": "zebra",
+    } for origin in set(_imports(manifest, leaf, tenant).values())) for tenant in tenants}
+
+    def probe() -> tuple[bool, Any]:
+        observed = {tenant["vrf"]: _sorted({
+            "dst": row["dst"], "lladdr": row.get("lladdr"), "state": row["state"],
+            "extern_learn": row.get("extern_learn", False) is None, "protocol": row.get("protocol"),
+        } for row in session.iproute_json(leaf, "ip", "neigh", "show", "vrf", tenant["vrf"])
+            if row.get("dev") == tenant["l3svi"]) for tenant in tenants}
+        return observed == expected, observed
+
+    return session.check("tenants.rmac-neighbors", leaf, expected, probe)
+
+
+def _rmac_fdb(session: Session, leaf: str) -> dict:
+    manifest = session.manifest
+    tenants = manifest["tenancy"]["tenants"]
+    expected = {}
+    for tenant in tenants:
+        rows = {}
+        for origin in set(_imports(manifest, leaf, tenant).values()):
+            node = manifest["nodes"][origin]
+            rows[node["rmac"]] = _fdb(_remote_fdb(manifest, node["rmac"], node["vtep"],
+                                                tenant["l3vlan"], tenant["l3vni"]), node["rmac"])
+        expected[tenant["vrf"]] = rows
+
+    def probe() -> tuple[bool, Any]:
+        entries = session.iproute_json(leaf, "bridge", "fdb", "show")
+        observed = {}
+        for tenant in tenants:
+            rows = [row for row in entries if row.get("ifname") == manifest["evpn"]["vxlan"]
+                    and (row.get("src_vni") == tenant["l3vni"]
+                         or (row.get("vlan") == tenant["l3vlan"] and row.get("state") != "permanent"))]
+            observed[tenant["vrf"]] = {mac: _fdb(rows, mac) for mac in sorted({row["mac"] for row in rows})}
+        return observed == expected, observed
+
+    return session.check("tenants.rmac-fdb", leaf, expected, probe)
