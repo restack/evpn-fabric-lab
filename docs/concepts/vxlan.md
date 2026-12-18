@@ -81,7 +81,7 @@ The [Lab 03 uplink capture](../../tests/fixtures/l2-uplink.pcap) comes from run 
 | Outer IPv4 | `10.254.0.11` to `10.254.0.12`, 1550 bytes, DF set | Same addresses and length, DF clear |
 | Ethernet frame | 1564 bytes | 1564 bytes |
 
-Lab 02 creates `vxlan10010` with `df set`. Lab 03 creates `vx0` without a `df` option, and its outer DF bit is clear. Apart from that bit, both requests leave leaf1 with the same headers. The labs differ in how leaf1 chose `10.254.0.12`.
+Lab 02 creates `vxlan10010` with `df set`. Lab 03 creates `vx0` without a `df` option, and its outer DF bit is clear. The ICMP identifier, outer IP identification and uplink MAC addresses also differ between these captures. Both requests use the same VNI and VTEP pair. How did leaf1 choose `10.254.0.12` in each lab?
 
 ### Which process wrote each forwarding entry?
 
@@ -94,10 +94,10 @@ These rows come from `bridge -j fdb show` on leaf1 after A and B exchanged frame
 | B's MAC on the VXLAN device | None | `vx0`, `dst 10.254.0.12`, `src_vni 10010`, `self`, `extern_learn` |
 | All-zero MAC | `vxlan10010`, `dst 10.254.0.12`, `self`, `permanent` | `vx0`, `dst 10.254.0.12`, `src_vni 10010`, `self`, `permanent` |
 
-Three processes wrote these entries.
+The bridge, the bootstrap script and Zebra each play a role.
 
 - The Linux bridge learned A's MAC from the source address of A's frames on `eth3`. Both labs learn MACs on access ports only.
-- The Lab 02 bootstrap script wrote the all-zero entry with `bridge fdb append`. Lab 02 never stores B's MAC, so every frame for B uses that entry.
+- The Lab 02 bootstrap script wrote the all-zero entry with `bridge fdb append`. Leaf1 never learns B's MAC on that tunnel, so every frame it sends to B uses that entry.
 - Zebra wrote B's two Lab 03 entries from B's Type 2 route. The [`extern_learn`](https://man7.org/linux/man-pages/man8/bridge.8.html) flag marks them as learned by a user-space controller.
 - Zebra also wrote the Lab 03 all-zero entry from leaf2's Type 3 route, although its flags match a static entry. It appeared before the first host frame and disappeared during the [`imet-withdraw` fault](evpn-route-types.md#type-3-builds-the-flood-list-before-any-host-speaks).
 
@@ -116,7 +116,9 @@ A 1472-byte ping payload fills a 1500-byte IPv4 packet with an 8-byte ICMP heade
 
 The uplink capture reports a 1564-byte Ethernet frame. The outer Ethernet header adds another 14 bytes outside the IP MTU. A 1600-byte fabric MTU leaves 50 bytes of headroom. At 1500, the largest inner IPv4 packet that fits is 1450 bytes.
 
-The tunnel sets the outer Don't Fragment (DF) bit independently of the inner DF bit. A full-size request with `ping -M do` tests the normal path. After an ICMP fragmentation-needed message, Linux can reject later sends using its cached path MTU. The [`-M probe` option](https://man7.org/linux/man-pages/man8/ping.8.html) keeps sending DF probes past that local check. This lets the MTU experiment observe where each large request stops.
+The access port, bridge and VXLAN device must all carry the inner packet. The EVPN [bootstrap](../../templates/linux/router.sh.j2) sets the MTU of `vx0` from the access MTU in the inventory. In Lab 03, check `l2.svd` compares all three devices before sending the first ARP. If the check fails, compare its `expected.mtus` and `observed.mtus` in the run's `results.json`.
+
+In Lab 02 the tunnel sets the outer Don't Fragment (DF) bit independently of the inner DF bit. A full-size request with `ping -M do` tests the normal path. After an ICMP fragmentation-needed message, Linux can reject later sends using its cached path MTU. The [`-M probe` option](https://man7.org/linux/man-pages/man8/ping.8.html) keeps sending DF probes past that local check. This lets the MTU experiment observe where each large request stops.
 
 Read the [two frames from the MTU fault](../../tests/fixtures/static-mtu.pcap) on leaf1's access port.
 

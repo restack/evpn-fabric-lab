@@ -41,7 +41,7 @@ flowchart LR
 
 ## Type 3 builds the flood list before any host speaks
 
-The [IMET route](https://www.rfc-editor.org/rfc/rfc7432.html#section-11.1) carries a PMSI tunnel attribute. In Lab 03 it names ingress replication, label 10010 and the VTEP. Leaf1 sends a separate unicast copy of each broadcast, unknown unicast and multicast (BUM) frame to every VTEP on its list. FRR calls this head-end replication (HER).
+The [IMET route](https://www.rfc-editor.org/rfc/rfc7432.html#section-11.1) carries a PMSI tunnel attribute. In Lab 03 it names ingress replication, label 10010 and the VTEP. When the bridge floods broadcast, unknown unicast or multicast (BUM) traffic over VXLAN, leaf1 sends a separate unicast copy to each VTEP on the flood list. FRR calls this head-end replication (HER).
 
 After `make verify LAB=03-evpn-l2`, run these commands from the repository root with the same `RUN_ID`. They read the saved evidence with `jq`, so they also work after teardown. The first prints leaf2's Type 3 route as leaf1 saw it before tenant traffic.
 
@@ -80,7 +80,7 @@ jq -c '."10.255.0.12:10010" | to_entries[] | select(.key | startswith("[2]")) | 
 
 | Leaf state | B's routes on leaf1 | Leaf1's entry for `192.168.10.12` |
 | --- | --- | --- |
-| No SVI, after A and B exchanged frames | MAC-only | None, because leaf1 has no interface in VLAN 10 |
+| No SVI, after A and B exchanged frames | MAC-only | None, because leaf1 has no IP interface in VLAN 10 |
 | SVIs up, each host pinged its own SVI | MAC-only and MAC/IP | A neighbor on `vlan10` with `extern_learn`, `NOARP` and protocol `zebra` |
 
 Removing the SVIs withdrew the MAC/IP route and kept the MAC-only route. Every fault scenario starts from that state.
@@ -101,6 +101,6 @@ In this lab, leaf1 keeps every received route in a global table keyed by RD. It 
 
 ## Mobility and duplicate MACs
 
-When a host moves to another leaf, the new leaf advertises the MAC with a higher sequence number in the [MAC Mobility extended community](https://www.rfc-editor.org/rfc/rfc7432.html#section-15). Other leaves follow the highest sequence. A MAC that keeps moving between two leaves points to two hosts with one MAC. [RFC 7432 §15.1](https://www.rfc-editor.org/rfc/rfc7432.html#section-15.1) declares a duplicate after 5 moves within 180 seconds by default.
+When a host moves to another leaf, the new leaf advertises the MAC with a higher sequence number in the [MAC Mobility extended community](https://www.rfc-editor.org/rfc/rfc7432.html#section-15). Other leaves follow the highest sequence. Repeated moves can indicate two hosts using one MAC. [RFC 7432 §15.1](https://www.rfc-editor.org/rfc/rfc7432.html#section-15.1) gives a default duplicate detection threshold of 5 moves within 180 seconds.
 
 In a separate run, `e3030939`, both hosts used `02:00:00:00:ee:03`. The sequence numbers in `show evpn mac vni 10010 json` rose with each move. Both leaves set `isDuplicate` once `detectionCount` reached 5 ([observation](../compatibility.md#duplicate-mac-observation)). Lab 03 did not move a host.
