@@ -59,10 +59,11 @@ def _sessions(session: Session, node: str) -> dict:
     return session.check("overlay.evpn-sessions", node, expected, probe)
 
 
-def reflected_paths(manifest: dict, remote: str) -> list[dict]:
+def reflected_paths(manifest: dict, remote: str, *, rts: list[str] | None = None) -> list[dict]:
     evpn, origin = manifest["evpn"], manifest["nodes"][remote]
+    targets = [evpn["rt"]] if rts is None else sorted(rts)
     return [
-        {"peer": rr, "nexthop": origin["vtep"], "rts": [evpn["rt"]], "originator": origin["router_id"],
+        {"peer": rr, "nexthop": origin["vtep"], "rts": targets, "originator": origin["router_id"],
          "clusters": [rr], "locPrf": evpn["local_preference"], "valid": True}
         for rr in sorted(manifest["nodes"][spine]["router_id"] for spine in nodes(manifest, "spine"))
     ]
