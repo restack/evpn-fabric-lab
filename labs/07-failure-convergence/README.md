@@ -145,4 +145,8 @@ Copy the distinct `RUN_ID=it...` values from this invocation's printed Make comm
 }
 ```
 
-The report requires three passes per core scenario and no excluded attempts. A failed standalone verification, a run with no attempts or a deployment with no `results.json` also makes `--require-complete` return 1. These appear under **Run issues**. Compare the individual attempts, medians, and ranges with the [measured results](./measurements.md).
+With `--require-complete`, each run must start with a successful verification. If you run the faults by hand, run `make verify` before the first `make fault`. A failed verification, a run with no attempts or a deployment with no `results.json` appears under **Run issues**. A complete batch needs three passes per core scenario, no exclusions and no run issues.
+
+The report matches each pre- and post-check to the initial check ID and node. If the run records gateway pings, all four hosts must pass them in every trial. It compares sequence ranges with loss counts and checks each recovery time against the phase start and first sustained reply. Rounding both timestamps to milliseconds can change their difference by up to 1 ms.
+
+The report reads saved summaries. It cannot detect coordinated edits to all copies of a value. For an independent check, the integration suite replays the [original captures](../../tests/integration/convergence_paths.py) and [router replies](../../tests/integration/convergence_states.py). Compare the individual attempts, medians and ranges with the [measured results](./measurements.md).

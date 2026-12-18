@@ -204,7 +204,39 @@ def poll_times(checks, issues):
     return {label: polls[key] for label, key in POLLS.items() if key in polls}
 
 
-def attempt(run_id, stamp, events):
+def verification_keys(event):
+    keys = set()
+    checks = event.get("checks")
+    if not isinstance(checks, list):
+        return None
+    for check in checks:
+        if not isinstance(check, dict):
+            return None
+        key = (check.get("id"), check.get("node"))
+        if not all(isinstance(s, str) and s for s in key) or key in keys:
+            return None
+        keys.add(key)
+    return keys
+
+
+def gateway_pings(check):
+    replies = check.get("observed")
+    if not isinstance(replies, list):
+        return False
+    pings = []
+    hosts = set()
+    for entry in replies:
+        if not isinstance(entry, dict) or entry.get("ok") is not True or not isinstance(entry.get("argv"), list):
+            return False
+        host = entry.get("node")
+        if not isinstance(host, str) or not host or host in hosts:
+            return False
+        hosts.add(host)
+        pings.append([host, *entry["argv"]])
+    return len(hosts) == 4 and check.get("expected") == {"exit": 0, "pings": pings}
+
+
+def attempt(run_id, stamp, events, baseline, gateways):
     scenario = next(iter(events.values()))["scenario"]
     phases = {p: "missing" if p not in events else "pass" if events[p].get("passed") is True else "fail" for p in PHASES}
     failures = []
@@ -212,9 +244,16 @@ def attempt(run_id, stamp, events):
     for phase, event in events.items():
         if event.get("error"):
             failures.append(f"{phase} {event['error']}")
-        if not event.get("checks"):
+        if not event.get("checks") or not isinstance(event["checks"], list):
             failures.append(f"{phase} missing checks")
-        for check in event.get("checks", []):
+            continue
+        if phase != "inject" and event.get("passed") is True:
+            keys = verification_keys(event)
+            if not keys or (baseline and keys != baseline):
+                failures.append(f"{phase} checks differ from baseline")
+            elif not baseline:
+                baseline = keys
+        for check in event["checks"]:
             if not isinstance(check, dict) or not isinstance(check.get("id"), str):
                 failures.append(f"{phase} invalid check")
                 continue
@@ -232,6 +271,8 @@ def attempt(run_id, stamp, events):
 
     missing = {key for key in required_checks(scenario) if not checks.get(key, {}).get("observed")}
     issues = []
+    if gateways and not gateway_pings(checks.get("gateway", {})):
+        issues.append("gateway pings missing or inconsistent")
     spine = observed(checks.get("path-selection", {})).get("spine")
     confirmation = checks.get("path-confirmation", {})
     if (spine not in ("spine1", "spine2") or observed(confirmation) != {"spine": spine}
@@ -267,6 +308,8 @@ def verification_issue(event):
 def read_runs(paths):
     grouped = defaultdict(dict)
     issues = {}
+    baselines = {}
+    gateways = set()
     for path in dict.fromkeys(paths):
         results = path / "results.json"
         source = results if results.exists() else path / "run.json"
@@ -282,8 +325,16 @@ def read_runs(paths):
         for index, event in enumerate(verifications, 1):
             if reason := verification_issue(event):
                 errors.append(f"verify {index} failed ({reason})")
+            else:
+                keys = verification_keys(event)
+                if not keys or keys != baselines.setdefault(run_id, keys):
+                    errors.append(f"verify {index} has invalid or inconsistent checks")
         if not any(e["command"] == "fault" for e in run["events"]):
             errors.append("no fault attempts")
+        elif not errors:
+            first = run["events"][0]
+            if first["command"] != "verify" or first.get("phase") != "baseline":
+                errors.append("missing initial verification")
         if errors:
             issues[run_id] = errors
         for event in run["events"]:
@@ -292,11 +343,16 @@ def read_runs(paths):
             key = run_id, event["attempt"]
             phases = grouped[key]
             phase = event["phase"]
+            if phase == "inject" and any(isinstance(c, dict) and c.get("id") == "fault.gateway"
+                                         for c in event.get("checks") or []):
+                gateways.add(run_id)
             if event["scenario"] not in CORE_CONVERGENCE + OPTIONAL_CONVERGENCE or phase not in PHASES:
                 raise ValueError(f"unknown scenario or phase for {key}")
             if phases.setdefault(phase, event) != event or any(e["scenario"] != event["scenario"] for e in phases.values()):
                 raise ValueError(f"conflicting results for {key} {phase}")
-    return [attempt(*key, grouped[key]) for key in sorted(grouped)], issues
+    rows = [attempt(run_id, stamp, grouped[run_id, stamp], baselines.get(run_id), run_id in gateways)
+            for run_id, stamp in sorted(grouped)]
+    return rows, issues
 
 
 def summarize(rows):
@@ -393,7 +449,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runs", nargs="+", type=Path)
     parser.add_argument("--json", action="store_true")
-    parser.add_argument("--require-complete", action="store_true", help="require three passes per core scenario and no exclusions")
+    parser.add_argument("--require-complete", action="store_true",
+                        help="require initial verification, three passes per core scenario and no exclusions")
     args = parser.parse_args(argv)
     try:
         rows, issues = read_runs(args.runs)

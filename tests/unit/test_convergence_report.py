@@ -47,7 +47,7 @@ def trial(attempt, scenario="spine-down", recovery=None):
         for key, (passed, rule, seen) in fault_probe.assess(probes, marks, outcome).items():
             assert passed
             add(flow + "." + key, seen, **rule)
-    baseline = [{"id": "verify", "passed": True}]
+    baseline = [{"id": "irb.vni", "node": leaf, "passed": True} for leaf in ("leaf1", "leaf2")]
     return [dict(command="fault", scenario=scenario, phase=p, attempt=attempt, passed=True,
                  checks=checks if p == "inject" else baseline) for p in ("pre", "inject", "post")]
 
@@ -189,8 +189,85 @@ def test_no_gap_suppresses_streak_and_elapsed(tmp_path, capsys):
     assert window["bound_s"] == 3
 
 
+def initial(events):
+    return {"command": "verify", "phase": "baseline", "passed": True, "checks": events[0]["checks"]}
+
+
+def full_cycle():
+    return [event for s in CORE_CONVERGENCE for i in range(3) for event in trial(f"{s}{i}", s)]
+
+
+def test_strict_needs_the_initial_verification_before_the_first_cut(tmp_path, capsys):
+    events = full_cycle()
+    verify = initial(events)
+    for batch in (events, events + [verify], [dict(verify, phase="post"), *events], [dict(verify, command="collect"), *events]):
+        assert report.main([save(tmp_path, batch), "--require-complete", "--json"]) == 1
+        result = json.loads(capsys.readouterr().out)
+        assert result["run_issues"] == {tmp_path.name: ["missing initial verification"]}
+        assert all(row["passed"] for row in result["attempts"])
+
+
+@pytest.mark.parametrize("phase", ["pre", "post"])
+@pytest.mark.parametrize("change", ["missing", "duplicate", "renamed", "wrong node", "absent node"])
+def test_incomplete_verification_cannot_certify_a_trial(tmp_path, capsys, phase, change):
+    events = trial("first")
+    baseline = initial(events)
+    phase_event = next(e for e in events if e["phase"] == phase)
+    checks = phase_event["checks"] = [dict(c) for c in phase_event["checks"]]
+    if change == "missing":
+        checks.pop()
+    elif change == "duplicate":
+        checks.append(checks[0])
+    elif change == "renamed":
+        checks[0]["id"] = "unrelated"
+    elif change == "wrong node":
+        checks[0]["node"] = "border1"
+    else:
+        del checks[0]["node"]
+    report.main([save(tmp_path, [baseline, *events]), "--json"])
+    result = json.loads(capsys.readouterr().out)
+    assert result["summary"]["spine-down"]["excluded"] == 1
+    assert phase in " ".join(result["attempts"][0]["failures"])
+
+
+def test_standalone_checks_must_agree_on_the_inventory(tmp_path, capsys):
+    events = full_cycle()
+    extra = dict(initial(events), checks=events[0]["checks"][:1])
+    path = save(tmp_path, [initial(events), *events, extra])
+    assert report.main([path, "--json", "--require-complete"]) == 1
+    assert "verify 2" in json.loads(capsys.readouterr().out)["run_issues"][tmp_path.name][0]
+
+
+@pytest.mark.parametrize("change", ["missing", "short", "unsuccessful", "different ping", "duplicate host"])
+def test_gateway_measurements_are_consistent_within_a_deployment(tmp_path, capsys, change):
+    events = trial("first") + trial("second")
+    hosts = ("hosta", "hostb", "hostc", "hostd")
+    for event in (events[1], events[4]):
+        event["checks"].append({
+            "id": "fault.gateway", "passed": True,
+            "expected": {"exit": 0, "pings": [[host, "ping", "gw"] for host in hosts]},
+            "observed": [{"node": host, "argv": ["ping", "gw"], "ok": True} for host in hosts],
+        })
+    second = check(events[3:], "gateway")
+    if change == "missing":
+        events[4]["checks"].remove(second)
+    elif change == "short":
+        second["observed"].pop()
+    elif change == "unsuccessful":
+        second["observed"][0]["ok"] = False
+    elif change == "duplicate host":
+        second["observed"][0]["node"] = second["expected"]["pings"][0][0] = "hostb"
+    else:
+        second["observed"][0]["argv"] = ["ping", "peer"]
+    report.main([save(tmp_path, [initial(events), *events]), "--json"])
+    rows = json.loads(capsys.readouterr().out)["attempts"]
+    assert rows[0]["passed"] and not rows[1]["passed"]
+    assert "gateway" in " ".join(rows[1]["failures"])
+
+
 def test_require_complete_keeps_exclusions(tmp_path, capsys):
-    events = [event for s in CORE_CONVERGENCE for i in range(3) for event in trial(f"{s}{i}", s)]
+    events = full_cycle()
+    events.insert(0, initial(events))
     path = save(tmp_path, events)
     assert report.main([path, "--require-complete"]) == 0
     capsys.readouterr()
@@ -215,7 +292,7 @@ def test_wrong_lab(tmp_path):
 
 
 def test_failed_and_aborted_deployments_stay_visible_beside_complete_trials(tmp_path, capsys):
-    events = [event for s in CORE_CONVERGENCE for i in range(3) for event in trial(f"{s}{i}", s)]
+    events = full_cycle()
     failure = {"command": "verify", "passed": False, "error": "timeout", "checks": []}
     full = save(tmp_path / "full", [failure, *events])
     baseline = save(tmp_path / "baseline", [dict(failure, error=None, checks=[{"id": "irb.vni", "passed": False}])])
@@ -237,8 +314,8 @@ def test_failed_and_aborted_deployments_stay_visible_beside_complete_trials(tmp_
 
 
 def test_contradictory_standalone_checks_cannot_certify_a_complete_batch(tmp_path, capsys):
-    events = [event for s in CORE_CONVERGENCE for i in range(3) for event in trial(f"{s}{i}", s)]
-    good = {"command": "verify", "passed": True, "checks": [{"id": "ce.return", "passed": True}]}
+    events = full_cycle()
+    good = initial(events)
     verifies = [good, dict(good, passed=None), dict(good, checks=[]), dict(good, error="interrupted"),
                 dict(good, checks=[{"id": "ce.return", "passed": False}]),
                 dict(good, checks=[{"passed": True}]), dict(good, checks=[None])]
