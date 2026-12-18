@@ -12,7 +12,7 @@ ip link set {{ port.name }} up
 {% if evpn and node.vtep %}
 ip link add {{ evpn.bridge }} type bridge vlan_filtering 1 vlan_default_pvid 0
 ip link add {{ evpn.vxlan }} type vxlan local {{ node.vtep }} dstport 4789 nolearning external vnifilter
-ip link set {{ evpn.vxlan }} master {{ evpn.bridge }}
+ip link set {{ evpn.vxlan }} mtu {{ mtu }} master {{ evpn.bridge }}
 bridge link set dev {{ evpn.vxlan }} learning off vlan_tunnel on
 bridge vlan add dev {{ evpn.vxlan }} vid {{ evpn.vlan }}
 bridge vlan add dev {{ evpn.vxlan }} vid {{ evpn.vlan }} tunnel_info id {{ evpn.vni }}

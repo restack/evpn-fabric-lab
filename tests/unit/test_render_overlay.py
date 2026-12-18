@@ -121,7 +121,7 @@ def test_leaf_bootstrap_builds_one_vlan_aware_bridge_and_vxlan_device_on_its_vte
     assert lines[start : lines.index("cp /efl/frr.conf /etc/frr/frr.conf")] == [
         "ip link add br0 type bridge vlan_filtering 1 vlan_default_pvid 0",
         f"ip link add vx0 type vxlan local {LEAVES[name]['vtep']} dstport 4789 nolearning external vnifilter",
-        "ip link set vx0 master br0",
+        "ip link set vx0 mtu 1500 master br0",
         "bridge link set dev vx0 learning off vlan_tunnel on",
         "bridge vlan add dev vx0 vid 10",
         "bridge vlan add dev vx0 vid 10 tunnel_info id 10010",

@@ -117,3 +117,15 @@ def test_rejects_a_segment_with_host_bits_before_writing(tmp_path, use_inventory
     with pytest.raises(ValueError, match="host bits"):
         render(EVPN_L2, "ok", tmp_path / "e3")
     assert not (tmp_path / "e3").exists()
+
+
+@pytest.mark.parametrize("mtu", [1280, 1500, 9000])
+def test_each_leaf_vxlan_device_carries_the_inventory_access_mtu(tmp_path, use_inventory, mtu):
+    data = inventory()
+    data["mtu"] = {"access": mtu, "fabric": mtu + 50}
+    use_inventory(data)
+    for lab in (PHASE0, EVPN_L2):
+        render(lab, "mtu", tmp_path / lab)
+        for leaf in ("leaf1", "leaf2"):
+            lines = (tmp_path / lab / leaf / "bootstrap.sh").read_text().splitlines()
+            assert f"ip link set vx0 mtu {mtu} master br0" in lines
