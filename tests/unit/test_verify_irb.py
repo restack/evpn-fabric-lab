@@ -83,7 +83,7 @@ def test_host_keeps_the_same_gateway_after_repeated_resolution(tmp_path):
     run = FakeRun(tmp_path, responses, stretched())
     for state in ("REACHABLE", "STALE", "DELAY", "PROBE"):
         responses["hosta", NEIGH][0]["state"] = [state]
-        result = verify_irb.gateway(Session(run, 0), "leaf1")
+        result = verify_irb.gateway(Session(run, 0), run.manifest["irb"]["access"]["leaf1"])
         assert result["passed"], result
         assert result["node"] == "hosta"
         assert result["observed"]["mac"] == GATEWAY
@@ -106,7 +106,15 @@ def test_a_reply_cannot_replace_the_gateway_cache_and_route_evidence(tmp_path, c
     responses = learned_host()
     change(responses["hosta", cmd])
     run = FakeRun(tmp_path, responses, stretched())
-    assert not verify_irb.gateway(Session(run, 0), "leaf1")["passed"]
+    assert not verify_irb.gateway(Session(run, 0), run.manifest["irb"]["access"]["leaf1"])["passed"]
+
+
+def test_gateway_check_accepts_a_segment_without_an_irb_record(tmp_path):
+    manifest = stretched()
+    segment = manifest.pop("irb")["access"]["leaf1"]
+    run = FakeRun(tmp_path, learned_host(), manifest)
+    check = verify_irb.gateway(Session(run, 0), segment, check_id="tenants.gateway")
+    assert (check["id"], check["node"], check["passed"]) == ("tenants.gateway", "hosta", True)
 
 
 def test_host_mac_is_local_and_routed_segments_have_no_remote_l2_forwarding(tmp_path):

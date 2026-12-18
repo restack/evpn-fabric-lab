@@ -66,8 +66,8 @@ def _sequence(session: Session, results: list[dict]) -> None:
         results.extend(verify_irb_wire.gateways(session))
     else:
         results.extend(_prime(session, segment) for segment in irb["access"].values())
-    for leaf in irb["access"]:
-        results.append(gateway(session, leaf))
+    for leaf, segment in irb["access"].items():
+        results.append(gateway(session, segment))
         results.append(local_mac(session, leaf))
         if stretched:
             (remote,) = (name for name in irb["access"] if name != leaf)
@@ -118,9 +118,8 @@ def imet(session: Session, viewer: str) -> dict:
     return session.check("irb.imet", viewer, expected, probe)
 
 
-def gateway(session: Session, leaf: str) -> dict:
+def gateway(session: Session, segment: dict, *, check_id: str = "irb.gateway") -> dict:
     manifest = session.manifest
-    segment = manifest["irb"]["access"][leaf]
     host, ip = segment["host"], segment["gateway"]
     node = manifest["nodes"][host]
     (port,) = node_links(manifest, host)
@@ -151,7 +150,7 @@ def gateway(session: Session, leaf: str) -> dict:
         }
         return observed == expected, observed
 
-    return session.check("irb.gateway", host, expected, probe)
+    return session.check(check_id, host, expected, probe)
 
 
 def local_mac(session: Session, leaf: str) -> dict:

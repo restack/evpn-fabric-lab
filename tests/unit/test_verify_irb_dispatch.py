@@ -31,7 +31,7 @@ def stages(monkeypatch):
     monkeypatch.setattr(verify_overlay, "_reflected", lambda s, kind, n, *_: record(kind, n))
     monkeypatch.setattr(verify_overlay, "_remote_mac", lambda s, n, *_: record("remote", n))
     monkeypatch.setattr(verify_irb_wire, "gateways", lambda s: [record("gateway-arp", "leaf1,leaf2")])
-    monkeypatch.setattr(verify_irb, "gateway", lambda s, n: record("gateway", n))
+    monkeypatch.setattr(verify_irb, "gateway", lambda s, segment: record("gateway", segment["host"]))
     monkeypatch.setattr(verify_irb, "local_mac", lambda s, n: record("local", n))
     monkeypatch.setattr(verify_irb_routes, "checks", lambda s: [record("routes", "leaf1")])
     monkeypatch.setattr(verify_ce, "checks", lambda s: [record("policies", "border1")])
