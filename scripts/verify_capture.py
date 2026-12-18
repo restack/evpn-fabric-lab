@@ -105,6 +105,7 @@ class IPv4(NamedTuple):
     df: bool
     fragmented: bool
     proto: int
+    ttl: int
     payload: bytes
 
 
@@ -118,7 +119,7 @@ def decode(frame: bytes) -> dict | None:
     return {key: value for key, value in packet.items() if key not in WIRE_ONLY}
 
 
-def decode_wire(frame: bytes) -> dict | None:
+def decode_wire(frame: bytes, *, with_ttl: bool = False) -> dict | None:
     outer = _ethernet(frame)
     ip = _ipv4(outer.payload) if outer and outer.ethertype == 0x0800 else None
     if ip is None:
@@ -137,14 +138,14 @@ def decode_wire(frame: bytes) -> dict | None:
     inner = _ethernet(udp[16:])
     if inner is None:
         return packet
-    return {**packet, "dport": VXLAN_PORT, "vni": int.from_bytes(udp[12:15]), **_frame(inner)}
+    return {**packet, "dport": VXLAN_PORT, "vni": int.from_bytes(udp[12:15]), **_frame(inner, with_ttl)}
 
 
-def decode_access(frame: bytes) -> dict | None:
+def decode_access(frame: bytes, *, with_ttl: bool = False) -> dict | None:
     ethernet = _ethernet(frame)
     if ethernet is None:
         return None
-    packet = _frame(ethernet)
+    packet = _frame(ethernet, with_ttl)
     if packet["kind"] == "ipv4-proto-1":
         packet.update(_frag_needed(_ipv4(ethernet.payload)))
     return packet
@@ -186,19 +187,19 @@ def _ipv4(raw: bytes) -> IPv4 | None:
     if header < 20 or len(raw) < header or length < header:
         return None
     flags = int.from_bytes(raw[6:8])
-    return IPv4(_ip(raw[12:16]), _ip(raw[16:20]), length, bool(flags & 0x4000), bool(flags & 0x3FFF), raw[9], raw[header:])
+    return IPv4(_ip(raw[12:16]), _ip(raw[16:20]), length, bool(flags & 0x4000), bool(flags & 0x3FFF), raw[9], raw[8], raw[header:])
 
 
-def _frame(ethernet: Ethernet) -> dict:
+def _frame(ethernet: Ethernet, with_ttl: bool) -> dict:
     return {
         "inner_src_mac": ethernet.src,
         "inner_dst_mac": ethernet.dst,
         "inner_vlan": ethernet.vlan,
-        **_payload(ethernet.ethertype, ethernet.payload),
+        **_payload(ethernet.ethertype, ethernet.payload, with_ttl),
     }
 
 
-def _payload(ethertype: int, body: bytes) -> dict:
+def _payload(ethertype: int, body: bytes, with_ttl: bool) -> dict:
     if ethertype == 0x0806:
         kind = {1: "arp-request", 2: "arp-reply"}.get(int.from_bytes(body[6:8]), "arp")
         return {"kind": kind, "inner_src": _ip(body[14:18]), "inner_dst": _ip(body[24:28])}
@@ -206,6 +207,8 @@ def _payload(ethertype: int, body: bytes) -> dict:
     if ip is None:
         return {"kind": f"ethertype-0x{ethertype:04x}", "inner_src": None, "inner_dst": None}
     packet = {"kind": f"ipv4-proto-{ip.proto}", "inner_src": ip.src, "inner_dst": ip.dst, "inner_len": ip.length, "inner_df": ip.df}
+    if with_ttl:
+        packet["inner_ttl"] = ip.ttl
     if ip.proto == 1 and len(ip.payload) >= 8 and not ip.fragmented:
         kind, code, _, identifier, seq = struct.unpack_from("!BBHHH", ip.payload)
         if code == 0 and kind in (0, 8):

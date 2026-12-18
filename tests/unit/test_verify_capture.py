@@ -13,10 +13,10 @@ SNAPLEN = 256
 WIRE_ONLY = {"outer_len", "outer_df", "fragmented", "proto", "inner_len", "inner_df"}
 
 
-def ipv4(src, dst, proto, payload, *, flags=0, ihl=5, length=None):
+def ipv4(src, dst, proto, payload, *, flags=0, ihl=5, length=None, ttl=64):
     addresses = ipaddress.IPv4Address(src).packed + ipaddress.IPv4Address(dst).packed
     total = 4 * ihl + len(payload) if length is None else length
-    header = struct.pack("!BBHHHBBH", 0x40 | ihl, 0, total, 1, flags, 64, proto, 0) + addresses
+    header = struct.pack("!BBHHHBBH", 0x40 | ihl, 0, total, 1, flags, ttl, proto, 0) + addresses
     return header + bytes(max(0, 4 * ihl - 20)) + payload
 
 
@@ -24,9 +24,13 @@ def ether(dst, src, payload, ethertype=0x0800):
     return bytes.fromhex(dst.replace(":", "") + src.replace(":", "")) + ethertype.to_bytes(2, "big") + payload
 
 
-def echo(src, dst, icmp_type=8, *, seq=1, size=1472, flags=DF):
+def tagged(frame, vlan=10):
+    return frame[:12] + b"\x81\x00" + vlan.to_bytes(2, "big") + frame[12:]
+
+
+def echo(src, dst, icmp_type=8, *, seq=1, size=1472, flags=DF, **ip):
     icmp = struct.pack("!BBHHH", icmp_type, 0, 0, 9881, seq) + bytes(size)
-    return ether(dst["mac"], src["mac"], ipv4(src["ip"], dst["ip"], 1, icmp, flags=flags))
+    return ether(dst["mac"], src["mac"], ipv4(src["ip"], dst["ip"], 1, icmp, flags=flags, **ip))
 
 
 def arp_request(src, dst):
@@ -35,10 +39,10 @@ def arp_request(src, dst):
     return ether("ff:ff:ff:ff:ff:ff", src["mac"], body, 0x0806)
 
 
-def tunnel(inner, src=LEAF1, dst=LEAF2, *, vni=10010, flags=DF):
+def tunnel(inner, src=LEAF1, dst=LEAF2, *, vni=10010, flags=DF, **ip):
     vxlan = bytes([0x08, 0, 0, 0]) + vni.to_bytes(3, "big") + b"\0" + inner
     udp = struct.pack("!HHHH", 49152, 4789, 8 + len(vxlan), 0) + vxlan
-    return ether("aa:c1:ab:00:00:01", "aa:c1:ab:00:00:02", ipv4(src, dst, 17, udp, flags=flags))
+    return ether("aa:c1:ab:00:00:01", "aa:c1:ab:00:00:02", ipv4(src, dst, 17, udp, flags=flags, **ip))
 
 
 def frag_needed(quote, mtu=1450):
@@ -179,6 +183,43 @@ def test_frag_needed_without_a_whole_quoted_echo_request_reports_only_the_mtu(qu
     assert packet["kind"] == "icmp-frag-needed"
     assert packet["next_hop_mtu"] == 1400
     assert not {"quoted_src", "quoted_dst", "quoted_id", "quoted_seq"} & set(packet)
+
+
+@pytest.mark.parametrize(
+    ("frame", "ttl"),
+    [
+        (tunnel(echo(A, B, ttl=63), ttl=64), 63),
+        (tunnel(tagged(echo(B, A, 0, ttl=61, ihl=7)), LEAF2, LEAF1, ttl=62, ihl=6), 61),
+        (tunnel(arp_request(A, B), ttl=63), None),
+        (tunnel(echo(A, B, ttl=63), ttl=64)[:14 + 20 + 16 + 14 + 19], None),
+        (tunnel(echo(A, B, ttl=63), flags=MF | DF, ttl=64), None),
+        (ether("aa:c1:ab:00:00:01", "aa:c1:ab:00:00:02", ipv4(LEAF1, LEAF2, 1, bytes(64), ttl=63)), None),
+    ],
+    ids=["routed", "tagged-with-options", "arp", "cut-inner-ip-header", "outer-fragment", "vtep-ping"],
+)
+def test_wire_decode_adds_only_the_inner_ipv4_ttl_when_asked(frame, ttl):
+    packet = decode_wire(frame[:SNAPLEN], with_ttl=True)
+
+    assert packet.pop("inner_ttl", None) == ttl
+    assert packet == decode_wire(frame[:SNAPLEN])
+
+
+@pytest.mark.parametrize(
+    ("frame", "ttl"),
+    [
+        (echo(B, A, 0, ttl=62), 62),
+        (tagged(echo(A, B, ttl=61, ihl=6)), 61),
+        (frag_needed(echo(A, B, ttl=1)[14:14 + 28]), 64),
+        (arp_request(A, B), None),
+        (echo(A, B, ttl=62)[:33], None),
+    ],
+    ids=["echo", "tagged-with-options", "frag-needed", "arp", "cut-ip-header"],
+)
+def test_access_decode_adds_only_the_ttl_of_the_frames_own_ipv4_header_when_asked(frame, ttl):
+    packet = decode_access(frame[:SNAPLEN], with_ttl=True)
+
+    assert packet.pop("inner_ttl", None) == ttl
+    assert packet == decode_access(frame[:SNAPLEN])
 
 
 def test_only_access_decode_names_icmp_errors():
