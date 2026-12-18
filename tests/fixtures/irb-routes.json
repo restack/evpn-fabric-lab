@@ -1,0 +1,509 @@
+{
+  "vtysh -c 'show bgp l2vpn evpn route detail type 2 json'": {
+    "10.255.0.11:2": {},
+    "10.255.0.11:10010": {
+      "rd": "10.255.0.11:10010",
+      "[2]:[0]:[48]:[02:00:00:00:10:11]": {
+        "prefix": "[2]:[0]:[48]:[02:00:00:00:10:11]",
+        "prefixLen": 352,
+        "rd": "10.255.0.11:10010",
+        "routeType": 2,
+        "ethTag": 0,
+        "macLen": 48,
+        "mac": "02:00:00:00:10:11",
+        "advertisedTo": {
+          "10.255.0.1": {
+            "hostname": "spine1"
+          },
+          "10.255.0.2": {
+            "hostname": "spine2"
+          }
+        },
+        "pathCount": 1,
+        "multiPathCount": 1,
+        "paths": [
+          [
+            {
+              "vni": "10010",
+              "aspath": {
+                "string": "Local",
+                "segments": [],
+                "length": 0
+              },
+              "origin": "IGP",
+              "weight": 32768,
+              "valid": true,
+              "version": 5,
+              "sourced": true,
+              "local": true,
+              "bestpath": {
+                "overall": true,
+                "selectionReason": "First path received"
+              },
+              "extendedCommunity": {
+                "string": "ET:8 RT:65530:10010"
+              },
+              "lastUpdate": {
+                "epoch": 1797588394,
+                "string": "Fri Dec 18 10:06:34 2026"
+              },
+              "lastUpdateStr": "0:00:00:01",
+              "nexthops": [
+                {
+                  "ip": "10.254.0.11",
+                  "hostname": "leaf1",
+                  "afi": "ipv4",
+                  "metric": 0,
+                  "accessible": true,
+                  "used": true
+                }
+              ],
+              "peer": {
+                "peerId": "0.0.0.0",
+                "routerId": "10.255.0.11"
+              }
+            }
+          ]
+        ],
+        "flags": {
+          "bestPathExists": true
+        }
+      },
+      "[2]:[0]:[48]:[02:00:00:00:10:11]:[32]:[192.168.10.11]": {
+        "prefix": "[2]:[0]:[48]:[02:00:00:00:10:11]:[32]:[192.168.10.11]",
+        "prefixLen": 352,
+        "rd": "10.255.0.11:10010",
+        "routeType": 2,
+        "ethTag": 0,
+        "macLen": 48,
+        "mac": "02:00:00:00:10:11",
+        "ipLen": 32,
+        "ip": "192.168.10.11",
+        "advertisedTo": {
+          "10.255.0.1": {
+            "hostname": "spine1"
+          },
+          "10.255.0.2": {
+            "hostname": "spine2"
+          }
+        },
+        "pathCount": 1,
+        "multiPathCount": 1,
+        "paths": [
+          [
+            {
+              "vni": "10010/50001",
+              "aspath": {
+                "string": "Local",
+                "segments": [],
+                "length": 0
+              },
+              "origin": "IGP",
+              "weight": 32768,
+              "valid": true,
+              "version": 4,
+              "sourced": true,
+              "local": true,
+              "bestpath": {
+                "overall": true,
+                "selectionReason": "First path received"
+              },
+              "extendedCommunity": {
+                "string": "ET:8 RT:65530:10010 RT:65530:50001 Rmac:02:00:00:00:04:01"
+              },
+              "lastUpdate": {
+                "epoch": 1797588394,
+                "string": "Fri Dec 18 10:06:34 2026"
+              },
+              "lastUpdateStr": "0:00:00:01",
+              "nexthops": [
+                {
+                  "ip": "10.254.0.11",
+                  "hostname": "leaf1",
+                  "afi": "ipv4",
+                  "metric": 0,
+                  "accessible": true,
+                  "used": true
+                }
+              ],
+              "peer": {
+                "peerId": "0.0.0.0",
+                "routerId": "10.255.0.11"
+              }
+            }
+          ]
+        ],
+        "flags": {
+          "bestPathExists": true
+        }
+      },
+      "numRoutes": 2
+    },
+    "10.255.0.12:10020": {
+      "rd": "10.255.0.12:10020",
+      "[2]:[0]:[48]:[02:00:00:00:10:12]": {
+        "prefix": "[2]:[0]:[48]:[02:00:00:00:10:12]",
+        "prefixLen": 352,
+        "rd": "10.255.0.12:10020",
+        "routeType": 2,
+        "ethTag": 0,
+        "macLen": 48,
+        "mac": "02:00:00:00:10:12",
+        "pathCount": 2,
+        "multiPathCount": 2,
+        "paths": [
+          [
+            {
+              "vni": "10020",
+              "aspath": {
+                "string": "Local",
+                "segments": [],
+                "length": 0
+              },
+              "origin": "IGP",
+              "locPrf": 175,
+              "valid": true,
+              "version": 2,
+              "multipath": true,
+              "bestpath": {
+                "overall": true,
+                "selectionReason": "Neighbor IP"
+              },
+              "extendedCommunity": {
+                "string": "RT:65530:10020 ET:8"
+              },
+              "originatorId": "10.255.0.12",
+              "clusterList": {
+                "list": [
+                  "10.255.0.1"
+                ]
+              },
+              "lastUpdate": {
+                "epoch": 1797588393,
+                "string": "Fri Dec 18 10:06:33 2026"
+              },
+              "lastUpdateStr": "0:00:00:02",
+              "nexthops": [
+                {
+                  "ip": "10.254.0.12",
+                  "hostname": "spine1",
+                  "afi": "ipv4",
+                  "metric": 0,
+                  "accessible": true,
+                  "used": true
+                }
+              ],
+              "peer": {
+                "peerId": "10.255.0.1",
+                "routerId": "10.255.0.1",
+                "hostname": "spine1",
+                "type": "external"
+              }
+            }
+          ],
+          [
+            {
+              "vni": "10020",
+              "aspath": {
+                "string": "Local",
+                "segments": [],
+                "length": 0
+              },
+              "origin": "IGP",
+              "locPrf": 175,
+              "valid": true,
+              "version": 2,
+              "multipath": true,
+              "extendedCommunity": {
+                "string": "RT:65530:10020 ET:8"
+              },
+              "originatorId": "10.255.0.12",
+              "clusterList": {
+                "list": [
+                  "10.255.0.2"
+                ]
+              },
+              "lastUpdate": {
+                "epoch": 1797588393,
+                "string": "Fri Dec 18 10:06:33 2026"
+              },
+              "lastUpdateStr": "0:00:00:02",
+              "nexthops": [
+                {
+                  "ip": "10.254.0.12",
+                  "hostname": "spine2",
+                  "afi": "ipv4",
+                  "metric": 0,
+                  "accessible": true,
+                  "used": true
+                }
+              ],
+              "peer": {
+                "peerId": "10.255.0.2",
+                "routerId": "10.255.0.2",
+                "hostname": "spine2",
+                "type": "external"
+              }
+            }
+          ]
+        ],
+        "flags": {
+          "bestPathExists": true
+        }
+      },
+      "[2]:[0]:[48]:[02:00:00:00:10:12]:[32]:[192.168.20.12]": {
+        "prefix": "[2]:[0]:[48]:[02:00:00:00:10:12]:[32]:[192.168.20.12]",
+        "prefixLen": 352,
+        "rd": "10.255.0.12:10020",
+        "routeType": 2,
+        "ethTag": 0,
+        "macLen": 48,
+        "mac": "02:00:00:00:10:12",
+        "ipLen": 32,
+        "ip": "192.168.20.12",
+        "pathCount": 2,
+        "multiPathCount": 2,
+        "paths": [
+          [
+            {
+              "vni": "10020/50001",
+              "aspath": {
+                "string": "Local",
+                "segments": [],
+                "length": 0
+              },
+              "origin": "IGP",
+              "locPrf": 175,
+              "valid": true,
+              "version": 3,
+              "multipath": true,
+              "bestpath": {
+                "overall": true,
+                "selectionReason": "Neighbor IP"
+              },
+              "extendedCommunity": {
+                "string": "RT:65530:10020 RT:65530:50001 ET:8 Rmac:02:00:00:00:04:02"
+              },
+              "originatorId": "10.255.0.12",
+              "clusterList": {
+                "list": [
+                  "10.255.0.1"
+                ]
+              },
+              "lastUpdate": {
+                "epoch": 1797588393,
+                "string": "Fri Dec 18 10:06:33 2026"
+              },
+              "lastUpdateStr": "0:00:00:02",
+              "nexthops": [
+                {
+                  "ip": "10.254.0.12",
+                  "hostname": "spine1",
+                  "afi": "ipv4",
+                  "metric": 0,
+                  "accessible": true,
+                  "used": true
+                }
+              ],
+              "peer": {
+                "peerId": "10.255.0.1",
+                "routerId": "10.255.0.1",
+                "hostname": "spine1",
+                "type": "external"
+              }
+            }
+          ],
+          [
+            {
+              "vni": "10020/50001",
+              "aspath": {
+                "string": "Local",
+                "segments": [],
+                "length": 0
+              },
+              "origin": "IGP",
+              "locPrf": 175,
+              "valid": true,
+              "version": 3,
+              "multipath": true,
+              "extendedCommunity": {
+                "string": "RT:65530:10020 RT:65530:50001 ET:8 Rmac:02:00:00:00:04:02"
+              },
+              "originatorId": "10.255.0.12",
+              "clusterList": {
+                "list": [
+                  "10.255.0.2"
+                ]
+              },
+              "lastUpdate": {
+                "epoch": 1797588393,
+                "string": "Fri Dec 18 10:06:33 2026"
+              },
+              "lastUpdateStr": "0:00:00:02",
+              "nexthops": [
+                {
+                  "ip": "10.254.0.12",
+                  "hostname": "spine2",
+                  "afi": "ipv4",
+                  "metric": 0,
+                  "accessible": true,
+                  "used": true
+                }
+              ],
+              "peer": {
+                "peerId": "10.255.0.2",
+                "routerId": "10.255.0.2",
+                "hostname": "spine2",
+                "type": "external"
+              }
+            }
+          ]
+        ],
+        "flags": {
+          "bestPathExists": true
+        }
+      },
+      "numRoutes": 2
+    },
+    "10.255.0.13:50001": {},
+    "numPrefix": 4,
+    "numPaths": 6
+  },
+  "vtysh -c 'show bgp l2vpn evpn route detail type 5 json'": {
+    "10.255.0.11:2": {},
+    "10.255.0.11:10010": {},
+    "10.255.0.12:10020": {},
+    "10.255.0.13:50001": {
+      "rd": "10.255.0.13:50001",
+      "[5]:[0]:[24]:[203.0.113.0]": {
+        "prefix": "[5]:[0]:[24]:[203.0.113.0]",
+        "prefixLen": 352,
+        "rd": "10.255.0.13:50001",
+        "routeType": 5,
+        "ethTag": 0,
+        "ipLen": 24,
+        "ip": "203.0.113.0",
+        "pathCount": 2,
+        "multiPathCount": 2,
+        "paths": [
+          [
+            {
+              "vni": "50001",
+              "aspath": {
+                "string": "65201",
+                "segments": [
+                  {
+                    "type": "as-sequence",
+                    "list": [
+                      65201
+                    ]
+                  }
+                ],
+                "length": 1
+              },
+              "origin": "IGP",
+              "metric": 0,
+              "locPrf": 175,
+              "valid": true,
+              "version": 1,
+              "multipath": true,
+              "bestpath": {
+                "overall": true,
+                "selectionReason": "Neighbor IP"
+              },
+              "extendedCommunity": {
+                "string": "RT:65530:50001 ET:8 Rmac:02:00:00:00:04:03"
+              },
+              "originatorId": "10.255.0.13",
+              "clusterList": {
+                "list": [
+                  "10.255.0.1"
+                ]
+              },
+              "lastUpdate": {
+                "epoch": 1797588387,
+                "string": "Fri Dec 18 10:06:27 2026"
+              },
+              "lastUpdateStr": "0:00:00:09",
+              "nexthops": [
+                {
+                  "ip": "10.254.0.13",
+                  "hostname": "spine1",
+                  "afi": "ipv4",
+                  "metric": 0,
+                  "accessible": true,
+                  "used": true
+                }
+              ],
+              "peer": {
+                "peerId": "10.255.0.1",
+                "routerId": "10.255.0.1",
+                "hostname": "spine1",
+                "type": "external"
+              }
+            }
+          ],
+          [
+            {
+              "vni": "50001",
+              "aspath": {
+                "string": "65201",
+                "segments": [
+                  {
+                    "type": "as-sequence",
+                    "list": [
+                      65201
+                    ]
+                  }
+                ],
+                "length": 1
+              },
+              "origin": "IGP",
+              "metric": 0,
+              "locPrf": 175,
+              "valid": true,
+              "version": 1,
+              "multipath": true,
+              "extendedCommunity": {
+                "string": "RT:65530:50001 ET:8 Rmac:02:00:00:00:04:03"
+              },
+              "originatorId": "10.255.0.13",
+              "clusterList": {
+                "list": [
+                  "10.255.0.2"
+                ]
+              },
+              "lastUpdate": {
+                "epoch": 1797588387,
+                "string": "Fri Dec 18 10:06:27 2026"
+              },
+              "lastUpdateStr": "0:00:00:09",
+              "nexthops": [
+                {
+                  "ip": "10.254.0.13",
+                  "hostname": "spine2",
+                  "afi": "ipv4",
+                  "metric": 0,
+                  "accessible": true,
+                  "used": true
+                }
+              ],
+              "peer": {
+                "peerId": "10.255.0.2",
+                "routerId": "10.255.0.2",
+                "hostname": "spine2",
+                "type": "external"
+              }
+            }
+          ]
+        ],
+        "flags": {
+          "bestPathExists": true
+        }
+      },
+      "numRoutes": 1
+    },
+    "numPrefix": 1,
+    "numPaths": 2
+  }
+}
