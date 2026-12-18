@@ -68,6 +68,45 @@ def test_real_leaf_binds_only_its_own_segment_and_has_a_vrf_guard(tmp_path):
     assert "ip-j-route-get-10.255.0.1-vrf-tenant-a.err" in actual[-1]["evidence"]
 
 
+@pytest.fixture
+def adjacent(tmp_path):
+    leaf = Leaf(tmp_path)
+    for item in ("manifest", "replies"):
+        data = getattr(leaf, item)
+        values = {k: v for k, v in data.items() if k != LOOKUP}
+        changed = json.dumps(values).replace("50001", "10011").replace("4001", "11")
+        data.clear()
+        data.update(json.loads(changed))
+    leaf.replies[LOOKUP] = RuntimeError("RTNETLINK answers: Host is unreachable")
+    leaf.replies["bridge -j vni show"][0]["vnis"] = [{"vni": 10010, "vniEnd": 10011}]
+    leaf.replies["bridge -j vlan tunnelshow"][0]["tunnels"] = [
+        {"vlan": 10, "vlanEnd": 11, "tunid": 10010, "tunidEnd": 10011}
+    ]
+    return leaf
+
+
+def test_adjacent_vnis_and_tunnel_mappings_can_be_reported_as_ranges(adjacent):
+    checks = adjacent.test()
+    assert all(c["passed"] for c in checks), checks
+    assert checks[1]["observed"]["tunnels"] == {"vx0": [{"vlan": 10, "tunid": 10010}, {"vlan": 11, "tunid": 10011}]}
+
+
+@pytest.mark.parametrize("table, key, end", [
+    ("vni", "vniEnd", 10012), ("vni", "vniEnd", 10009), ("vni", "vniEnd", 10011.0),
+    ("vlan", "vlanEnd", 12), ("vlan", "tunidEnd", 10012), ("vlan", "tunidEnd", None),
+])
+def test_irb_ranges_cannot_conceal_an_invalid_mapping(adjacent, table, key, end):
+    if table == "vni":
+        row = adjacent.replies["bridge -j vni show"][0]["vnis"][0]
+    else:
+        row = adjacent.replies["bridge -j vlan tunnelshow"][0]["tunnels"][0]
+    if end is None:
+        del row[key]
+    else:
+        row[key] = end
+    assert [c["id"] for c in adjacent.test() if not c["passed"]] == ["irb.links"]
+
+
 @pytest.mark.parametrize("command, path, value", [
     ("show vrf vni json", ("vrfs",), []),
     ("show vrf vni json", ("vrfs", 0, "routerMac"), "02:00:00:00:00:0a"),

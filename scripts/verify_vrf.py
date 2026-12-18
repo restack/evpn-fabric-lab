@@ -86,6 +86,17 @@ def _bridge_port(tunnel: bool, suppress: bool = False) -> dict:
             "neigh_vlan_suppress": False, "flood": True, "bcast_flood": True}
 
 
+def _split_adjacent(rows: list[dict], *fields: str) -> list[dict]:
+    if len(rows) != 1:
+        return rows
+    row = rows[0]
+    if set(row) != {*fields, *(key + "End" for key in fields)}:
+        return rows
+    if not all(type(n) is int for n in row.values()) or any(row[key + "End"] != row[key] + 1 for key in fields):
+        return rows
+    return [{key: row[key + suffix] for key in fields} for suffix in ("", "End")]
+
+
 def _links(session: Session, leaf: str, port: dict) -> dict:
     manifest = session.manifest
     node, irb, evpn = manifest["nodes"][leaf], manifest["irb"], manifest["evpn"]
@@ -146,8 +157,14 @@ def _links(session: Session, leaf: str, port: dict) -> dict:
                 r["ifname"]: [{**v, "flags": sorted(v.get("flags", []))} for v in r["vlans"]]
                 for r in session.iproute_json(leaf, "bridge", "vlan", "show")
             },
-            "vnis": {r["ifname"]: r["vnis"] for r in session.iproute_json(leaf, "bridge", "vni", "show")},
-            "tunnels": {r["ifname"]: r["tunnels"] for r in session.iproute_json(leaf, "bridge", "vlan", "tunnelshow")},
+            "vnis": {
+                r["ifname"]: _split_adjacent(r["vnis"], "vni")
+                for r in session.iproute_json(leaf, "bridge", "vni", "show")
+            },
+            "tunnels": {
+                r["ifname"]: _split_adjacent(r["tunnels"], "vlan", "tunid")
+                for r in session.iproute_json(leaf, "bridge", "vlan", "tunnelshow")
+            },
         }
         return observed == expected, observed
 
