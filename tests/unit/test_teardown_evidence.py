@@ -3,7 +3,54 @@ from types import SimpleNamespace
 
 import pytest
 
+from scripts.render import render
+from scripts.runtime import LABS
 from tests.integration import test_labs as labs
+
+# leaf1 after the five 1472-byte echoes of a live Lab 02 verify, trimmed to bridge and tunnel rows.
+LEAF1_FDB = [
+    {"mac": "33:33:00:00:00:01", "ifname": "br10", "flags": ["self"], "state": "permanent"},
+    {"mac": "82:66:21:51:e9:8a", "ifname": "vxlan10010", "vlan": 1, "flags": [], "master": "br10", "state": "permanent"},
+    {"mac": "82:66:21:51:e9:8a", "ifname": "vxlan10010", "flags": [], "master": "br10", "state": "permanent"},
+    {"mac": "00:00:00:00:00:00", "ifname": "vxlan10010", "dst": "10.254.0.12", "flags": ["self"], "state": "permanent"},
+    {"mac": "02:00:00:00:10:11", "ifname": "eth3", "flags": [], "master": "br10", "state": ""},
+    {"mac": "aa:c1:ab:51:6b:ea", "ifname": "eth3", "flags": [], "master": "br10", "state": "permanent"},
+]
+FLOOD, LEARNED_HOSTA = LEAF1_FDB[3], LEAF1_FDB[4]
+
+
+@pytest.fixture(scope="module")
+def static_manifest(tmp_path_factory):
+    return render("02-static-vxlan", "t", tmp_path_factory.mktemp("render"))
+
+
+def test_integration_runs_every_scenario_of_every_registered_lab():
+    assert {lab: (slug, sorted(scenarios)) for lab, slug, scenarios in labs.CYCLES} == {
+        lab: (spec.slug, sorted(spec.scenarios)) for lab, spec in LABS.items()
+    }
+    assert all(len(set(scenarios)) == len(scenarios) for _, _, scenarios in labs.CYCLES)
+
+
+def test_the_live_static_fdb_passes_before_and_after_traffic(static_manifest):
+    bootstrap = [row for row in LEAF1_FDB if row is not LEARNED_HOSTA]
+    assert labs.fdb_view(static_manifest, "leaf1", bootstrap, after_traffic=False)["passed"]
+    assert labs.fdb_view(static_manifest, "leaf1", LEAF1_FDB, after_traffic=True)["passed"]
+    assert not labs.fdb_view(static_manifest, "leaf1", bootstrap, after_traffic=True)["passed"]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [*LEAF1_FDB, {"mac": "02:00:00:00:10:12", "ifname": "vxlan10010", "dst": "10.254.0.12", "flags": ["self"], "state": "permanent"}],
+        [*LEAF1_FDB, {"mac": "02:00:00:00:99:99", "ifname": "vxlan10010", "flags": [], "master": "br10", "state": ""}],
+        [row for row in LEAF1_FDB if row is not FLOOD],
+        [*LEAF1_FDB, {**FLOOD, "ifname": "vxlan10011"}],
+        [{**row, "dst": "10.254.0.11"} if row is FLOOD else row for row in LEAF1_FDB],
+    ],
+    ids=["static-remote-mac", "mac-learned-on-tunnel", "no-flood-entry", "second-flood-device", "flood-to-own-vtep"],
+)
+def test_a_remote_endpoint_or_a_wrong_flood_entry_fails(static_manifest, rows):
+    assert not labs.fdb_view(static_manifest, "leaf1", rows, after_traffic=True)["passed"]
 
 
 def veth(ifindex, ifname, **extra):
@@ -82,6 +129,6 @@ def test_a_failed_cycle_tears_down_records_veths_and_raises_its_own_error(tmp_pa
     with pytest.raises(AssertionError, match="up failed"):
         labs.test_deploy_faults_and_clean_redeploy("01-l3-clos", "l1", labs.LINK_FAULTS)
 
-    assert targets == ["preflight", "up", "down"]
+    assert targets == ["preflight", "render", "up", "down"]
     [run] = (tmp_path / "artifacts" / "01-l3-clos").iterdir()
     assert json.loads((run / "host-veths.json").read_text())["added"] == []

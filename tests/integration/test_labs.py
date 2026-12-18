@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from scripts.lab import check_identity, now, open_run, require_running, write_json
+from scripts.lab import check_identity, digest, input_files, now, open_run, require_running, write_json
+from scripts.verify_capture import frames
 
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.skipif(
@@ -16,7 +17,17 @@ pytestmark = pytest.mark.skipif(
 )
 
 LINK_FAULTS = ("active-uplink-down", "both-uplinks-down", "spine-down")
+CYCLES = [
+    ("00-compatibility", "p0", ("overlay-peer-down", *LINK_FAULTS)),
+    ("01-l3-clos", "l1", LINK_FAULTS),
+    ("02-static-vxlan", "l2", ("flood-entry-down", "vni-mismatch", "mtu-too-small")),
+]
 VETHS = ("ip", "-j", "link", "show", "type", "veth")
+FDB = ("bridge", "-j", "fdb", "show")
+ZERO_MAC = "00:00:00:00:00:00"
+ECHOES = [1, 2, 3, 4, 5]
+ICMP_IPV4_HEADERS = 28
+STATIC_LEAF_CHECKS = ("static.bridge", "static.vxlan-device", "static.fdb-before-traffic", "static.fdb-after-traffic")
 
 
 def resources(name):
@@ -108,8 +119,85 @@ def check_origin_withdrawal(path, make):
     wait_for("04-relearned", True)
 
 
+def access_ports(manifest):
+    roles = {node: spec["role"] for node, spec in manifest["nodes"].items()}
+    return {
+        link[leaf]: (link[f"{leaf}_if"], link[host], link["mtu"])
+        for link in manifest["links"]
+        for leaf, host in (("a", "b"), ("b", "a"))
+        if roles[link[leaf]] == "leaf" and roles[link[host]] == "host"
+    }
+
+
+def fdb_view(manifest, leaf, rows, after_traffic):
+    nodes, static, access = manifest["nodes"], manifest["static"], access_ports(manifest)
+    port, host, _ = access[leaf]
+    [(other, (_, far, _))] = [item for item in access.items() if item[0] != leaf]
+    flood = [{key: row.get(key) for key in ("mac", "ifname", "dst", "flags", "state")} for row in rows if row["mac"] == ZERO_MAC]
+    expected = [{"mac": ZERO_MAC, "ifname": static["vxlan"], "dst": nodes[other]["vtep"], "flags": ["self"], "state": "permanent"}]
+    remote = [
+        row for row in rows
+        if row["mac"] == nodes[far]["mac"]
+        or (row.get("ifname") == static["vxlan"] and row["mac"] != ZERO_MAC and ("dst" in row or row.get("state") != "permanent"))
+    ]
+    local = [
+        row for row in rows
+        if (row["mac"], row.get("ifname"), row.get("master")) == (nodes[host]["mac"], port, static["bridge"])
+        and row.get("state") != "permanent"
+    ]
+    passed = flood == expected and not remote and (len(local) == 1 or not after_traffic)
+    return {"flood": flood, "expected_flood": expected, "remote": remote, "local": local, "passed": passed}
+
+
+def check_static_fdb(path, make):
+    run = open_run(path, "02-static-vxlan")
+    check_identity(run)
+    require_running(run)
+    directory = path / "fdb"
+    directory.mkdir()
+
+    def observe(stage, after_traffic):
+        leaves = {}
+        for leaf in sorted(access_ports(run.manifest)):
+            rows = json.loads(run.exec(leaf, *FDB))
+            leaves[leaf] = {"fdb": rows, **fdb_view(run.manifest, leaf, rows, after_traffic)}
+        write_json(directory / f"{stage}.json", {"at": now(), "command": " ".join(FDB), "leaves": leaves})
+        assert all(view["passed"] for view in leaves.values()), (stage, leaves)
+
+    observe("01-bootstrap", after_traffic=False)
+    make("verify")
+    observe("02-verified", after_traffic=True)
+
+
+def check_static_verify(path, manifest, event):
+    nodes, access = manifest["nodes"], access_ports(manifest)
+    hosts = sorted(host for _, host, _ in access.values())
+    wanted = (
+        {("static.no-evpn", node) for node, spec in nodes.items() if spec["role"] != "host"}
+        | {("static.link-mtu", node) for node in nodes}
+        | {(check, leaf) for check in STATIC_LEAF_CHECKS for leaf in access}
+        | {("static.host-ping", host) for host in hosts}
+    )
+    missing = wanted - {(check["id"], check["node"]) for check in event["checks"]}
+    assert not missing, sorted(missing)
+    [capture] = [check for check in event["checks"] if check["id"] == "static.vxlan-capture"]
+    leaf, observed = capture["node"], capture["observed"]
+    _, src, mtu = access[leaf]
+    [dst] = [host for host in hosts if host != src]
+    assert observed["ping"] == {
+        "src": nodes[src]["ip"], "dst": nodes[dst]["ip"], "size": mtu - ICMP_IPV4_HEADERS, "transmitted": len(ECHOES), "received": len(ECHOES),
+    }
+    assert observed["paired"] == ECHOES and observed["vnis"] == [manifest["vni"]] and observed["fragments"] == []
+    ports = {link[f"{end}_if"] for link in manifest["links"] for end in "ab" if link[end] == leaf}
+    assert set(observed["captures"]) == ports
+    saved = {Path(item).name: path / item for item in capture["evidence"].split()}
+    for port, status in observed["captures"].items():
+        assert status["complete"] and len(frames(saved[f"{port}.pcap"].read_bytes())) == status["frames"], (port, status)
+
+
 def check_evidence(path, scenarios, verify_count):
     events = json.loads((path / "results.json").read_text())["events"]
+    manifest = json.loads((path / "manifest.json").read_text())
     assert [event["command"] for event in events[:verify_count]] == ["verify"] * verify_count
     assert all(event["passed"] and event["checks"] for event in events)
     assert [(event["scenario"], event["phase"]) for event in events[verify_count:]] == [
@@ -118,6 +206,10 @@ def check_evidence(path, scenarios, verify_count):
     for event in events:
         for check in event["checks"]:
             assert check["evidence"] and all((path / item).is_file() for item in check["evidence"].split())
+        if event["phase"] == "inject":
+            assert {"fault.inject", "fault.restore"} <= {check["id"] for check in event["checks"]}, event["scenario"]
+        elif manifest["overlay"] == "static":
+            check_static_verify(path, manifest, event)
     [snapshot] = (path / "collect").iterdir()
     metadata = json.loads((snapshot / "metadata.json").read_text())
     assert metadata["input_hash"] == metadata["input_hash_now"]
@@ -131,14 +223,9 @@ def check_evidence(path, scenarios, verify_count):
             json.loads(output.read_text())
 
 
-@pytest.mark.parametrize(
-    "lab,slug,scenarios",
-    [
-        ("00-compatibility", "p0", ("overlay-peer-down", *LINK_FAULTS)),
-        ("01-l3-clos", "l1", LINK_FAULTS),
-    ],
-)
+@pytest.mark.parametrize("lab,slug,scenarios", CYCLES)
 def test_deploy_faults_and_clean_redeploy(lab, slug, scenarios):
+    cycles = []
     for faults in (scenarios, ()):
         run_id = "it" + secrets.token_hex(5)
         name = f"efl-{slug}-{run_id}"
@@ -154,8 +241,10 @@ def test_deploy_faults_and_clean_redeploy(lab, slug, scenarios):
             assert (result.returncode != 0) == reject, result.stdout + result.stderr
 
         make("preflight")
+        make("render")
         try:
             make("up")
+            assert digest(input_files(ROOT / "build" / lab)) == json.loads((path / "run.json").read_text())["input_hash"]
             nodes, networks, _ = resources(name)
             assert len(nodes) == 6 and not networks
             make("up", reject=True)
@@ -163,6 +252,8 @@ def test_deploy_faults_and_clean_redeploy(lab, slug, scenarios):
             origin_trial = lab == "00-compatibility" and not faults
             if origin_trial:
                 check_origin_withdrawal(path, make)
+            elif lab == "02-static-vxlan" and not faults:
+                check_static_fdb(path, make)
             else:
                 make("verify")
             for scenario in faults:
@@ -179,4 +270,6 @@ def test_deploy_faults_and_clean_redeploy(lab, slug, scenarios):
         assert not Path(f"/etc/ssh/ssh_config.d/clab-{name}.conf").exists()
         make("down")
         assert not any(resources(name))
-        check_evidence(path, faults, 2 if origin_trial else 1)
+        cycles.append((path, faults, 2 if origin_trial else 1))
+        for cycle in cycles:
+            check_evidence(*cycle)
