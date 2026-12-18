@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 def checks(session: Session) -> Iterator[dict]:
     """Verify tenant routes after all hosts have pinged their local gateways."""
     for leaf in nodes(session.manifest, "leaf"):
-        for check in (_imet, _type2, _type5, _macs, _flood, _vrf_bgp, _vrf_fib, _vrf_kernel, _neighbors, _rmac_fdb):
+        for check in (_imet, _type2, _type5, _macs, _flood, vrf_bgp, _vrf_fib, _vrf_kernel, _neighbors, _rmac_fdb):
             yield check(session, leaf)
 
 
@@ -216,7 +216,7 @@ def vrf_imports(session: Session, leaf: str, tenant: dict) -> tuple[bool, dict]:
     return observed == _expected_imports(session.manifest, leaf, tenant), observed
 
 
-def _vrf_bgp(session: Session, leaf: str) -> dict:
+def vrf_bgp(session: Session, leaf: str) -> dict:
     tenants = session.manifest["tenancy"]["tenants"]
     expected = {tenant["vrf"]: _expected_imports(session.manifest, leaf, tenant) for tenant in tenants}
 

@@ -2,11 +2,44 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from scripts import verify_irb_wire, verify_underlay
+from scripts import verify_irb, verify_irb_wire, verify_overlay, verify_static, verify_underlay
+from scripts import verify_tenants_links as links
+from scripts import verify_tenants_routes as routes
+from scripts import verify_tenants_wire as wire
+from scripts.runtime import Interrupted, handle_termination
+from scripts.tenants import LEAVES, pair
 from scripts.verify_irb_wire import BROADCAST, Tap
 
 if TYPE_CHECKING:
     from scripts.verify import Session
+
+
+def checks(session: Session) -> list[dict]:
+    tenants = pair(session.manifest)
+    results = []
+    try:
+        with handle_termination():
+            results.extend(verify_underlay.checks(session))
+            for spine in verify_underlay.nodes(session.manifest, "spine"):
+                results.append(verify_static.link_mtu(session, "tenants.link-mtu", spine))
+            for node in verify_underlay.nodes(session.manifest, "spine", "leaf"):
+                results.append(verify_overlay._sessions(session, node))
+            for leaf in LEAVES:
+                results.extend(links.checks(session, leaf))
+            if not all(c["passed"] for c in results):
+                results.extend(routes.vrf_bgp(session, leaf) for leaf in LEAVES)
+                return results
+
+            results.append(gateways(session))
+            for tenant in tenants:
+                for leaf in LEAVES:
+                    results.append(verify_irb.gateway(session, tenant["access"][leaf], check_id="tenants.gateway"))
+            results.extend(routes.checks(session))
+            if all(c["passed"] for c in results):
+                results.extend(wire.checks(session))
+    except KeyboardInterrupt as exc:
+        raise Interrupted(results + getattr(exc, "checks", [])) from exc
+    return results
 
 
 def gateway_frames(packets: list, addresses: set[str]) -> list[dict]:
