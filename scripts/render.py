@@ -208,7 +208,7 @@ def _links(
 
 
 def parse_inventory(data: Any) -> Fabric:
-    top = _fields(data, "inventory", ("overlay", "segment", "mtu", "nodes", "links", "reserved"), ("irb", "tenancy"))
+    top = _fields(data, "inventory", ("overlay", "segment", "mtu", "nodes", "links", "reserved"), ("irb", "tenancy", "convergence"))
     overlay = _fields(top["overlay"], "overlay", ("asn", "local_preference"))
     overlay_asn = _int(overlay["asn"], "overlay.asn", 1, RT_ASN_MAX)
     local_preference = _int(overlay["local_preference"], "overlay.local_preference", 0, 4294967295)
@@ -288,7 +288,7 @@ def _address(value: IPv4Address | None) -> str | None:
 
 
 def _manifest_node(node: Router | Host, addressed: bool, rds: dict[str, str]) -> dict:
-    if isinstance(node, Host):
+    if node.role == "host":
         return {"role": "host", "ip": _address(node.ip) if addressed else None, "mac": node.mac if addressed else None}
     entry = {"role": node.role, "asn": node.asn, "router_id": str(node.router_id), "vtep": _address(node.vtep)}
     if node.name in rds:
@@ -301,7 +301,7 @@ def _svi(fabric: Fabric) -> dict:
     _gateway, *addresses = itertools.islice(fabric.subnet.hosts(), len(leaves) + 1)
     if len(addresses) < len(leaves):
         raise ValueError(f"segment.subnet: {fabric.subnet} has no room for a gateway and an SVI on each of {len(leaves)} leaves")
-    hosts = {node.ip: name for name, node in fabric.nodes.items() if isinstance(node, Host)}
+    hosts = {node.ip: name for name, node in fabric.nodes.items() if node.role == "host"}
     for leaf, address in zip(leaves, addresses):
         if address in hosts:
             raise ValueError(f"nodes.{hosts[address]}.ip: {address} collides with the {leaf} SVI address")
@@ -334,6 +334,8 @@ def _build(
         static = {"bridge": f"br{fabric.vlan}", "vxlan": f"vxlan{fabric.vni}", "port": VXLAN_PORT, "df": "set"}
     if spec.tenant_case:
         evpn = {key: value for key, value in evpn.items() if key not in ("rt", "vlan", "vni")}
+    if spec.convergence:
+        evpn["df"] = "set"
     addressed = spec.overlay != "none"
     segments = plan.segments if plan else {
         router.name: {"vlan": fabric.vlan, "vni": fabric.vni, "rt": evpn["rt"], "rd": f"{router.router_id}:{fabric.vni}"}
@@ -354,10 +356,13 @@ def _build(
             fabric_ports = [port for port in ports if port.ip is not None and fabric.nodes[port.peer].role in UNDERLAY]
             context = {"node": node, "evpn": evpn, "segment": segments.get(node.name), "tenant": tenant}
             if tenant and spec.tenant_case:
+                segments_here = [item["access"] for item in tenant["tenants"] if item["access"]]
+                if spec.convergence:
+                    segments_here.append(tenant["move"])
                 context.update(
                     tenants=tenant["tenants"],
-                    segments=[item["access"] for item in tenant["tenants"]],
-                    access_segments=[(item["access"], [item["access"]["port"]]) for item in tenant["tenants"]],
+                    segments=segments_here,
+                    access_segments=[(item, [item["port"]]) for item in segments_here],
                 )
             files[f"{node.name}/frr.conf"] = _render(
                 "frr/irb.conf.j2" if tenant else "frr/frr.conf.j2",
@@ -369,6 +374,7 @@ def _build(
             files[f"{node.name}/bootstrap.sh"] = _render(
                 "linux/irb-router.sh.j2" if tenant else "linux/router.sh.j2",
                 **context,
+                enable_bfd=spec.convergence and (node.role == "spine" or node.name == "leaf1"),
                 fabric_ports=fabric_ports,
                 access_ports=[port.name for port in ports if port.ip is None],
                 static=static,
@@ -378,13 +384,13 @@ def _build(
             )
         else:
             files[f"{node.name}/bootstrap.sh"] = _render(
-                "linux/host.sh.j2",
+                "linux/move-host.sh.j2" if tenant and "move_bridge" in tenant else "linux/host.sh.j2",
                 port=ports[0].name,
                 mac=node.mac,
                 **(tenant or {"address": f"{node.ip}/{fabric.subnet.prefixlen}" if addressed else None, "gateway": None}),
             )
         topology_nodes[node.name] = {
-            "image": images["host" if isinstance(node, Host) else "router"],
+            "image": images["host" if node.role == "host" else "router"],
             "binds": [f"./{node.name}:/efl:ro"],
             "exec": ["sh /efl/bootstrap.sh"],
         }
@@ -430,7 +436,9 @@ def _build(
         manifest["static"] = static
     if svi:
         manifest["svi"] = svi
-    if plan:
+    if spec.convergence:
+        manifest.update(plan.manifest)
+    elif plan:
         manifest["tenancy" if spec.tenant_case else "irb"] = plan.manifest
     if spec.tenant_case:
         del manifest["vni"]
@@ -444,7 +452,11 @@ def render(lab: str, run_id: str, out: Path) -> dict:
     data = yaml.safe_load(INVENTORY.read_text())
     fabric = parse_inventory(data)
     plan = None
-    if LABS[lab].tenant_case:
+    if LABS[lab].convergence:
+        from scripts import render_convergence
+
+        fabric, plan = render_convergence.plan(data, fabric)
+    elif LABS[lab].tenant_case:
         from scripts import render_tenants
 
         fabric, plan = render_tenants.plan(LABS[lab].tenant_case, data, fabric)

@@ -64,3 +64,18 @@ tenancy:
   links:
     - {a: leaf1, a_if: eth4, b: hostc, b_if: eth1}
     - {a: leaf2, a_if: eth4, b: hostd, b_if: eth1}
+
+convergence:
+  vlan: 210
+  vni: 10210
+  subnet: 192.168.30.0/24
+  move_bridge: brmove
+  bad_vni: 10211
+  bad_rt_suffix: 50011
+  hosts:
+    hoste: {ip: 192.168.30.11, mac: "02:00:00:00:07:11"}
+    hostf: {ip: 192.168.30.12, mac: "02:00:00:00:07:12"}
+  links:
+    - {a: leaf1, a_if: eth5, b: hoste, b_if: eth1}
+    - {a: leaf2, a_if: eth5, b: hostf, b_if: eth1}
+    - {a: border1, a_if: eth4, b: hostf, b_if: eth2}

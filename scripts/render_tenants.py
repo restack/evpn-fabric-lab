@@ -63,7 +63,7 @@ def parse(data: dict, fabric: Fabric, irb: Irb) -> Tenancy:
     anycast_mac = _mac(top["anycast_mac"], "tenancy.anycast_mac")
     specs = _fields(top["gateway_mac"], "tenancy.gateway_mac", tuple(leaf for leaf, _ in ACCESS))
     gateway_mac = {leaf: _mac(mac, f"tenancy.gateway_mac.{leaf}") for leaf, mac in specs.items()}
-    macs = {node.mac: f"nodes.{node.name}.mac" for node in fabric.nodes.values() if isinstance(node, Host)}
+    macs = {node.mac: f"nodes.{node.name}.mac" for node in fabric.nodes.values() if node.role == "host"}
     macs |= {mac: f"irb.rmac.{leaf}" for leaf, mac in irb.rmacs.items()}
     macs |= {irb.anycast_mac: "irb.anycast_mac", irb.border_mac: "irb.external.border_mac", irb.ce_mac: "irb.external.ce_mac"}
     for where, mac in (
