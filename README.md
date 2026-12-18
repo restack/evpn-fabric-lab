@@ -8,6 +8,7 @@ What happens to a packet when a leaf loses its active uplink? Start with a six-n
 | [Lab 02 · Static VXLAN](labs/02-static-vxlan/README.md) | Follow one echo request from an access port into a tunnel. Remove the flood destination, change the VNI and reduce the fabric MTU in separate experiments. |
 | [Lab 03 · EVPN bridging](labs/03-evpn-l2/README.md) | Watch a Type 3 route populate the flood list before the first ARP. Follow a Type 2 route from a MAC address to a MAC/IP binding, then measure which frames still cross the tunnel. |
 | [Lab 04 · Symmetric IRB](labs/04-symmetric-irb/README.md) | Route between two subnets, follow an approved external prefix through a border leaf, then stretch one subnet and compare the packet headers. |
+| [Lab 05 · Tenant isolation](labs/05-multi-tenancy/README.md) | Two tenants use identical IP addresses. Match the payload in both receivers' captures to identify who replied. Withdraw one tenant's route and watch the other keep forwarding. |
 | [Phase 0 · EVPN compatibility](labs/00-compatibility/README.md) | Run EVPN and Zebra over the same underlay. Follow a MAC address from the route reflectors to the Linux forwarding database and a VXLAN packet. |
 
 Each lab starts independently. Lab 01 keeps the hosts idle. Labs 02 and 03 send traffic between the same hosts in VNI 10010. [Compare the captures](docs/concepts/vxlan.md) to see what changes when EVPN supplies the remote destinations. In Lab 03, withdraw one loopback to see [why an EVPN session can stay up when the tunnel fails](docs/concepts/underlay-overlay.md).
@@ -33,11 +34,18 @@ flowchart TB
 | B | `04-irb-external` | A to `203.0.113.1` through border1, with a /32 return route on ce1 | `type5-withdraw` |
 | C | `04-irb-stretched` | A to B in L2VNI 10010, with the same local gateway on both leaves | Use `make verify` to compare the two ARP replies |
 
+Lab 05 adds host C to leaf1 and host D to leaf2. It leaves out the border and CE. A and C send from the same IP address. [Compare the two VRFs](docs/concepts/rd-rt-vrf.md#overlapping-address-spaces-need-distinct-identifiers) and follow the `aa` and `cc` ping patterns on both access ports.
+
+| `LAB` | A to B (`aa`) | C to D (`cc`) | Experiment |
+| --- | --- | --- | --- |
+| `05-multi-tenancy` | L3VNI 50001 | L3VNI 50002 | Run `make fault SCENARIO=tenant-import-withdraw` to remove A's import on leaf1. |
+| `05-multi-tenancy-stretched` | L2VNI 10010 | L2VNI 10110 | Run `make verify` to trace numbered broadcasts and compare anycast gateway MACs. |
+
 ## Prepare the host
 
 Use a dedicated x86-64 Linux host or VM with Docker Engine, [Containerlab 0.78.0](https://containerlab.dev/install/), GNU Make, Python 3.11 or newer, `venv` and `pip`. The live labs run privileged containers. Use trusted code and an account with access to the local Docker daemon and permission to deploy with Containerlab. Preflight checks for root or [sudo-less Containerlab](https://containerlab.dev/install/) with the setuid binary and `clab_admins` membership.
 
-The host kernel supplies network namespaces, veth pairs and IPv4 multipath routing. All labs except Lab 01 also use Linux bridges and VXLAN. EVPN needs bridge VLAN filtering and VXLAN VNI filtering. Labs 03 and 04 use 802.1Q VLAN interfaces. Lab 04 also needs Linux VRF and L3 master device support, plus macvlan in case C. See the [compatibility matrix](docs/compatibility.md) for tested versions and limitations.
+The host kernel supplies network namespaces, veth pairs and IPv4 multipath routing. All labs except Lab 01 also use Linux bridges and VXLAN. EVPN needs bridge VLAN filtering and VXLAN VNI filtering. Labs 03 through 05 use 802.1Q VLAN interfaces. Labs 04 and 05 also need Linux VRF and L3 master device support, plus macvlan for their stretched cases. See the [compatibility matrix](docs/compatibility.md) for tested versions and limitations.
 
 ```bash
 python3 -m venv .venv
@@ -75,6 +83,6 @@ The nodes have no Docker management interface. All control commands use `docker 
 ## Test changes
 
 - `make test-static` checks the inventory, deterministic rendering and parsers offline. The [GitHub Actions workflow](.github/workflows/static.yml) is configured to install the Python dependencies and run this target on pull requests and pushes to `main`.
-- `make test-integration` uses the locally built images on a privileged host. It deploys each of the seven `LAB` choices twice, exercises their fault scenarios and checks teardown and clean redeployment. A separate Lab 03 test adds a third leaf to observe its arrival and departure. The second Lab 04 case B deployment [temporarily admits both CE prefixes](docs/compatibility.md#what-does-the-second-ce-filter-stop) to test the export filter. The tests retain their run artifacts.
+- `make test-integration` uses the locally built images on a privileged host. It deploys each of the nine `LAB` choices twice, exercises 17 lab and fault combinations and checks teardown and clean redeployment. A separate Lab 03 test adds a third leaf to observe its arrival and departure. The second Lab 04 case B deployment [temporarily admits both CE prefixes](docs/compatibility.md#what-does-the-second-ce-filter-stop) to test the export filter. The second routed Lab 05 deployment [imports a foreign route](tests/integration/tenant_import.py) and checks that verification catches it even when the original path wins. The tests retain their run artifacts.
 
-[The BGP decision](docs/adr/0001-bgp-peering.md) explains the mixed-AS experiment and its FRR version dependency. [The VXLAN decision](docs/adr/0002-vxlan-device.md) explains the Linux device model. The routed cases cover one tenant. Overlapping tenants, multihoming and Kubernetes are outside this release. The measurements apply to this software lab. Performance on physical switches and hardware offload remain untested.
+[The BGP decision](docs/adr/0001-bgp-peering.md) explains the mixed-AS experiment and its FRR version dependency. [The VXLAN decision](docs/adr/0002-vxlan-device.md) explains the Linux device model. Lab 05 covers two tenants on a pair of leaves. Multihoming and Kubernetes are outside this release. The measurements apply to this software lab. Performance on physical switches and hardware offload remain untested.
