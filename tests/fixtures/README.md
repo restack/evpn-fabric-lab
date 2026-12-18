@@ -235,3 +235,37 @@ for phase in old moved back; do
     cp "$D/observed/$phase/leaf1/show-evpn-mac-vni-10210-json.json" "$F/$phase.json"
 done
 ```
+
+
+## Lab 06 Ethernet segment
+
+`multihoming/states.tar.xz` contains 148 raw replies from the assisted pilot
+`mh26bd9960` at `615b0bd` on FRR 10.7.1 and Linux 7.0.0-44-generic. The four
+directories are steady state, leaf1 eth3 down (`down1`), leaf2 eth3 down
+(`down2`) and leaf1 DF preference 50 (`prefer2`). Each change started from
+a restored fabric. The partner port numbers are real. Aggregator and
+nexthop IDs can differ on a fresh deployment.
+
+To collect equivalent files, run the commands below in each leaf at each
+settled phase of the [walkthrough](../../labs/06-evpn-multihoming/README.md).
+Also run the last two on hosta and omit the bond read on leaf3. Store
+stdout as `<phase>/<node>/<command>`, dropping the vtysh wrapper, changing
+spaces to hyphens and slashes to underscores.
+
+```sh
+vtysh -c 'show bgp l2vpn evpn es detail json'
+vtysh -c 'show bgp l2vpn evpn route detail json'
+vtysh -c 'show evpn es json'
+vtysh -c 'show evpn es detail json'
+vtysh -c 'show evpn mac vni 10010 json'
+vtysh -c 'show evpn vni 10010 json'
+bridge -j -d fdb show
+bridge -j -d link show
+bridge -j vlan show
+ip -j nexthop show
+ip -j -d link show
+cat /proc/net/bonding/bond0
+```
+
+The archive has SHA-256 `3f7c22e794c760260aff307693a668e4d9d03f32dcad6702c35973f305f08cf7`.
+The tests read the replies directly from the archive in memory.
