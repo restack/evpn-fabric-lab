@@ -36,7 +36,8 @@ def echo(src, dst, kind=8, *, ident=7, seq=1, payload=120):
 
 def arp(src, dst, op=1):
     body = struct.pack("!HHBBH", 1, 0x0800, 6, 4, op) + bytes.fromhex(src["mac"].replace(":", ""))
-    body += ipaddress.IPv4Address(src["ip"]).packed + bytes(6) + ipaddress.IPv4Address(dst["ip"]).packed
+    target = bytes(6) if op == 1 else bytes.fromhex(dst["mac"].replace(":", ""))
+    body += ipaddress.IPv4Address(src["ip"]).packed + target + ipaddress.IPv4Address(dst["ip"]).packed
     return ether("ff:ff:ff:ff:ff:ff" if op == 1 else dst["mac"], src["mac"], body, 0x0806)
 
 

@@ -169,12 +169,22 @@ def _judge(expected: dict, access: str, statuses: dict, decoded: dict[str, list[
         if packet and packet.get("kind", "").startswith("arp")
         and not any(_matches(packet, want[side[iface]]) for want in expected["arp"].values())
     ]
+    for leg, want in expected["arp"].items():
+        if want["copies"]["fabric"] == 0:
+            flow = {field: want["fabric"][field] for field in ("kind", "inner_src", "inner_dst")}
+            copies[leg]["fabric"] += sum(p["iface"] != access and _matches(p, flow) for p in other_arp)
     order = {
         "request": _first(decoded[access], expected["arp"]["request"]["access"]),
         "reply": _first(decoded[access], expected["arp"]["reply"]["access"]),
         "first_echo": _first(decoded[access], expected["echo"]["request"]["access"]),
     }
     pairing = _pair(decoded, access, {leg: (want["access"], want["fabric"]) for leg, want in expected["echo"].items()})
+    pairing["malformed"].extend(
+        {"iface": iface, "frame": index}
+        for iface, packets in decoded.items() if iface != access
+        for index, packet in enumerate(packets)
+        if packet and packet.get("proto") == 17 and not packet["fragmented"] and "vni" not in packet
+    )
     observed = {
         "captures": statuses,
         "stimulus_s": stimulus_s,

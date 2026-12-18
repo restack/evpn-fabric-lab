@@ -315,6 +315,10 @@ MISSES = {
     "request-retried": lambda t: (add("eth3", ASK, 1)(t), add("eth1", tunnel(ASK, flags=0), 1)(t)),
     "request-copied-to-both-uplinks": add("eth2", tunnel(ASK, flags=0)),
     "request-unicast": put("eth3", 0, arp(1, A, B, B["mac"])),
+    "invalid-arp-address-lengths": put("eth3", 0, ASK[:18] + b"\x05\x05" + ASK[20:]),
+    "wrong-request-sender-hardware": put("eth1", 0, tunnel(ASK[:22] + bytes(6) + ASK[28:])),
+    "wrong-reply-sender-hardware": put("eth3", 1, ANSWER[:22] + bytes(6) + ANSWER[28:]),
+    "wrong-reply-target-hardware": put("eth3", 1, ANSWER[:32] + bytes(6) + ANSWER[38:]),
     "request-tagged-at-access": put("eth3", 0, tagged(ASK)),
     "request-with-another-vni": put("eth1", 0, tunnel(ASK, vni=10011, flags=0)),
     "request-from-the-wrong-vtep": put("eth1", 0, tunnel(ASK, LEAF2, LEAF1, flags=0)),
@@ -519,6 +523,21 @@ def test_suppression_answers_locally_and_keeps_the_echo_on_the_fabric(tmp_path, 
     assert check["expected"]["arp"]["request"]["copies"] == {"access": 1, "fabric": 0}
     assert check["observed"]["arp"] == {"request": {"access": 1, "fabric": 0}, "reply": {"access": 1, "fabric": 0}}
     assert check["observed"]["paired"] == [1, 2, 3, 4, 5]
+
+
+@pytest.mark.parametrize("extra", [
+    tunnel(tagged(ASK)),
+    tunnel(arp(1, A, B, B["mac"])),
+    tunnel(ASK)[:42] + bytes(1) + tunnel(ASK)[43:],
+    tunnel(ASK[:-4]),
+], ids=["tagged-request", "unicast-request", "unreadable-udp", "short-arp"])
+def test_suppression_needs_no_copy_of_the_measured_arp_on_either_uplink(tmp_path, wire, extra):
+    wire["traffic"] = healthy(suppressed=True)
+    wire["traffic"]["eth2"].append(extra)
+    check = only(run_checks(tmp_path, responses(), suppressed=True)[1])
+    assert not check["passed"]
+    assert check["observed"]["paired"] == [1, 2, 3, 4, 5]
+    assert check["observed"]["arp"]["request"]["fabric"] == 1 or check["observed"]["malformed"]
 
 
 @pytest.mark.parametrize(("suppressed", "traffic"), [(True, False), (False, True)], ids=["arp-crossed", "arp-held"])

@@ -171,6 +171,11 @@ def _ethernet(frame: bytes) -> Ethernet | None:
     if ethertype == 0x8100 and len(body) >= 4:
         vlan = int.from_bytes(body[:2]) & 0x0FFF
         ethertype, body = int.from_bytes(body[2:4]), body[4:]
+    if ethertype == 0x0806:
+        if len(body) < 28 or struct.unpack_from("!HHBB", body) != (1, 0x0800, 6, 4):
+            return None
+        if body[8:14] != frame[6:12] or (body[6:8] == b"\x00\x02" and body[18:24] != frame[:6]):
+            return None
     return Ethernet(_mac(frame[0:6]), _mac(frame[6:12]), ethertype, body, vlan)
 
 
@@ -194,7 +199,7 @@ def _frame(ethernet: Ethernet) -> dict:
 
 
 def _payload(ethertype: int, body: bytes) -> dict:
-    if ethertype == 0x0806 and len(body) >= 28:
+    if ethertype == 0x0806:
         kind = {1: "arp-request", 2: "arp-reply"}.get(int.from_bytes(body[6:8]), "arp")
         return {"kind": kind, "inner_src": _ip(body[14:18]), "inner_dst": _ip(body[24:28])}
     ip = _ipv4(body) if ethertype == 0x0800 else None
