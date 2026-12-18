@@ -56,8 +56,6 @@ B = {
     },
 }
 
-# Lab 04 pilot B (irbtrial1 on 8e1badd): border1 and ce1 replies after both hosts pinged their gateways,
-# then the replies that changed after ce1 withdrew `network 203.0.113.0/24`.
 PILOT_B = {
     ('border1', 'show running-config'): (
         'Building configuration...\n'
