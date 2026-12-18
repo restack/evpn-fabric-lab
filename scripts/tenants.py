@@ -31,6 +31,10 @@ def _attachments(m: dict, a: dict, b: dict) -> None:
     roles = {node: info["role"] for node, info in m["nodes"].items()}
     expected = {"spine1": "spine", "spine2": "spine", "leaf1": "leaf", "leaf2": "leaf"}
     expected.update({host: "host" for names in HOSTS for host in names})
+    if LABS[m["lab"]].convergence:
+        expected.update(border1="leaf", ce1="ce", hoste="host", hostf="host")
+        if roles != expected:
+            raise ValueError("Lab 07 needs its border, CE and both mobility hosts")
     if roles != expected:
         raise ValueError("Lab 05 needs two spines, two leaves and four hosts")
     if len({m["nodes"][h]["mac"] for names in HOSTS for h in names}) != 4:
