@@ -76,7 +76,7 @@ def _counted(reply: dict, listed: dict[str, int], what: str) -> None:
 
 
 def _evpn_table(session: Session, node: str, route_type: int) -> dict[str, dict[str, list[dict]]]:
-    table = _object(session.vtysh(node, f"show bgp l2vpn evpn route detail type {route_type} json"), "EVPN table")
+    table = session.vtysh(node, f"show bgp l2vpn evpn route detail type {route_type} json")
     routes = {
         rd: {
             prefix: [path for group in route["paths"] for path in (group if isinstance(group, list) else [group])]
@@ -178,7 +178,7 @@ def _vrf_bgp(session: Session, vtep: str, imports: dict[str, Import]) -> dict:
     }
 
     def probe() -> tuple[bool, Any]:
-        reply = _object(session.vtysh(vtep, f"show bgp vrf {vrf} ipv4 unicast json"), "VRF BGP table")
+        reply = session.vtysh(vtep, f"show bgp vrf {vrf} ipv4 unicast json")
         if reply.get("vrfName") != vrf:
             raise ValueError(f"VRF BGP table is for VRF {reply.get('vrfName')!r}, not {vrf!r}")
         routes = _object(reply["routes"], "VRF BGP routes")
@@ -205,7 +205,7 @@ def _vrf_fib(session: Session, vtep: str, imports: dict[str, Import]) -> dict:
     }
 
     def probe() -> tuple[bool, Any]:
-        table = _object(session.vtysh(vtep, f"show ip route vrf {irb['vrf']} json"), "VRF route table")
+        table = session.vtysh(vtep, f"show ip route vrf {irb['vrf']} json")
         observed = {
             prefix: [_fib_route(route) for route in routes if route.get("protocol") not in CONNECTED]
             for prefix, routes in table.items()

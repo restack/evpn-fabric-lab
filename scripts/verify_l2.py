@@ -123,13 +123,6 @@ def _type2(manifest: dict, host: str) -> str:
     return f"[2]:[0]:[48]:[{manifest['nodes'][host]['mac']}]"
 
 
-def _vtysh(session: Session, node: str, command: str) -> dict:
-    reply = session.vtysh(node, command)
-    if not isinstance(reply, dict):
-        raise TypeError(f"`{command}` printed a JSON {type(reply).__name__}, not an object")
-    return reply
-
-
 def _listed(item: Any, found: list, where: str) -> None:
     if item not in found:
         raise LookupError(f"{item} is missing from {where}, so nothing absent there can be trusted")
@@ -185,7 +178,7 @@ def _svd(session: Session, leaf: str) -> dict:
         kind, data, _ = _linkinfo(links.get(bridge, {}))
         vx_kind, vx_data, _ = _linkinfo(links.get(vxlan, {}))
         vlans = session.iproute_json(leaf, "bridge", "vlan", "show")
-        zebra = _vtysh(session, leaf, f"show evpn vni {evpn['vni']} json")
+        zebra = session.vtysh(leaf, f"show evpn vni {evpn['vni']} json")
         observed = {
             "mtus": {name: links.get(name, {}).get("mtu") for name in expected["mtus"]},
             "bridge": {"kind": kind, "vlan_filtering": data.get("vlan_filtering"), "up": _up(links.get(bridge, {}))},
@@ -224,7 +217,7 @@ def _no_svi(session: Session, leaf: str) -> dict:
         vlans = session.iproute_json(leaf, "bridge", "vlan", "show")
         interfaces = session.iproute_json(leaf, "ip", "addr", "show")
         addresses = [(link["ifname"], addr) for link in interfaces for addr in link["addr_info"]]
-        zebra = _vtysh(session, leaf, f"show evpn vni {evpn['vni']} json")
+        zebra = session.vtysh(leaf, f"show evpn vni {evpn['vni']} json")
         _listed(evpn["bridge"], [link["ifname"] for link in links], "`ip -d link show`")
         _listed(evpn["vxlan"], [entry["ifname"] for entry in vlans], "`bridge vlan show`")
         _listed(vtep, [addr.get("local") for _, addr in addresses], "`ip addr show`")
@@ -262,7 +255,7 @@ def _local_vni(session: Session, leaf: str) -> dict:
     }
 
     def probe() -> tuple[bool, Any]:
-        reply = _vtysh(session, leaf, f"show bgp l2vpn evpn vni {evpn['vni']} json")
+        reply = session.vtysh(leaf, f"show bgp l2vpn evpn vni {evpn['vni']} json")
         observed = {key: reply.get(key) for key in expected}
         return observed == expected, observed
 
@@ -281,11 +274,11 @@ def _routes(session: Session, check_id: str, leaf: str, *, learned: bool) -> dic
     expected = {"required": sorted(required), "allowed": sorted(allowed), "zebra_neighbors": 0}
 
     def probe() -> tuple[bool, Any]:
-        table = _vtysh(session, leaf, "show bgp l2vpn evpn route detail json")
+        table = session.vtysh(leaf, "show bgp l2vpn evpn route detail json")
         routes = sorted(
             [rd, key] for rd, value in table.items() if isinstance(value, dict) for key in value if key.startswith("[")
         )
-        neighbors = _vtysh(session, leaf, f"show evpn vni {vni} json")["numArpNd"]
+        neighbors = session.vtysh(leaf, f"show evpn vni {vni} json")["numArpNd"]
         clean = type(neighbors) is int and neighbors == 0
         return clean and _between(routes, required, allowed), {"routes": routes, "zebra_neighbors": neighbors}
 

@@ -10,7 +10,7 @@ from scripts import verify_irb, verify_l2, verify_overlay, verify_static, verify
 from scripts.runtime import LABS, Interrupted, Run
 
 POLL_INTERVAL = 1.0
-PROBE_ERRORS = (OSError, RuntimeError, LookupError, ValueError, TypeError)
+PROBE_ERRORS = (OSError, RuntimeError, LookupError, ValueError, TypeError, AttributeError)
 
 Probe = Callable[[], "tuple[bool, Any]"]
 
@@ -69,14 +69,17 @@ class Session:
         self._save_command(node, name + (".json" if "json" in words[-1].split() or "-j" in words else ".txt"), out)
         return out
 
-    def vtysh(self, node: str, command: str) -> Any:
-        return json.loads(self.exec(node, "vtysh", "-c", command))
+    def vtysh(self, node: str, command: str) -> dict:
+        reply = json.loads(self.exec(node, "vtysh", "-c", command))
+        if not isinstance(reply, dict):
+            raise TypeError(f"`{command}` printed a JSON {type(reply).__name__}, not an object")
+        return reply
 
-    def iproute_json(self, node: str, tool: str, *args: str) -> list:
+    def iproute_json(self, node: str, tool: str, *args: str) -> list[dict]:
         out = self.exec(node, tool, "-j", *args)
         reply = json.loads(out) if out.strip() else None
-        if not isinstance(reply, list):
-            raise ValueError(f"`{tool} -j {' '.join(args)}` printed {out.strip()[:80]!r}, not a JSON list")
+        if not isinstance(reply, list) or not all(isinstance(row, dict) for row in reply):
+            raise ValueError(f"`{tool} -j {' '.join(args)}` printed {out.strip()[:80]!r}, not a JSON list of objects")
         return reply
 
     def check(self, check_id: str, node: str, expected: Any, probe: Probe, *, retry: bool = True) -> dict:

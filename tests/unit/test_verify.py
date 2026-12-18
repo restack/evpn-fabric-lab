@@ -458,7 +458,29 @@ def test_lab01_absence_needs_the_evidence_fields(tmp_path, docker):
     assert checks["underlay.host-unaddressed", "hostb"]["error"] == "KeyError: 'addr_info'"
 
 
-@pytest.mark.parametrize("reply", ["", "null", "{}", '{"ifname": "vx0"}'])
+@pytest.mark.parametrize(
+    ("command", "reply", "check_id"),
+    [
+        ("show bgp ipv4 unicast summary json", [], "underlay.bgp-sessions"),
+        ("show bgp ipv4 unicast summary json", {"peers": {"10.0.0.0": None}}, "underlay.bgp-sessions"),
+        ("show bgp ipv4 unicast 10.254.0.12/32 json", [], "underlay.bgp-ecmp"),
+        ("show bgp ipv4 unicast 10.254.0.12/32 json", {"paths": [None]}, "underlay.bgp-ecmp"),
+    ],
+)
+def test_malformed_frr_data_fails_one_check_and_preserves_all_results(tmp_path, docker, command, reply, check_id):
+    docker.update(healthy_underlay())
+    docker["leaf1", vtysh(command)] = reply
+
+    checks = verify(make_run(tmp_path), timeout=0)
+
+    assert failed(checks) == [(check_id, "leaf1")]
+    check = by_key(checks)[check_id, "leaf1"]
+    assert check["error"]
+    assert json.loads((tmp_path / check["evidence"]).read_text()) == reply
+    assert json.loads(next(tmp_path.glob("verify/*/checks.json")).read_text()) == checks
+
+
+@pytest.mark.parametrize("reply", ["", "null", "{}", '{"ifname": "vx0"}', "[null]", "[[]]"])
 def test_iproute2_must_print_a_json_list(tmp_path, docker, reply):
     docker.update(healthy_underlay())
     docker["leaf1", ("ip", "-j", "-d", "link", "show", "type", "vxlan")] = reply
