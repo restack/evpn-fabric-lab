@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Literal
 
 from scripts import fault_parse as parse
 from scripts import fault_probe as probe
-from scripts.verify_overlay import ZERO_MAC, remote_vteps
+from scripts.verify_overlay import ZERO_MAC, remote_vteps, vxlan_path
 from scripts.verify_underlay import node_links, nodes
 
 if TYPE_CHECKING:
@@ -213,13 +213,7 @@ def _rows(route: dict, detail: bool) -> list[dict]:
     rows = []
     for group in route["paths"]:
         for path in group if isinstance(group, list) else [group]:
-            hop = path["nexthops"][0]
-            communities = path.get("extendedCommunity", {}).get("string", "").split()
-            row = {"peer": path["peer"]["peerId"] if detail else path["peerId"], "nexthop": hop["ip"],
-                   "valid": path["valid"], "rts": sorted(c.removeprefix("RT:") for c in communities if c.startswith("RT:"))}
-            if detail:
-                row["accessible"] = hop["accessible"]
-            rows.append(row)
+            rows.append(vxlan_path(path, detail=detail))
     return _sorted(rows)
 
 
@@ -425,7 +419,7 @@ def _save_raw(folder: Path, raw: dict, commands: dict) -> None:
 
 
 def check_state(lab: FaultRun, phase: Phase) -> bool:
-    from scripts.fault import EVPN_WITHDRAW_DEADLINE_S  # scripts.fault imports this module
+    from scripts.fault import EVPN_WITHDRAW_DEADLINE_S
 
     check_id, fab = f"fault.state.{phase}", Fabric.of(lab)
     folder = lab.dir / check_id

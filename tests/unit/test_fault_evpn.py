@@ -342,6 +342,27 @@ def drop_valid(table):
     return table
 
 
+@pytest.mark.parametrize("detail", [True, False], ids=["global", "per-vni"])
+@pytest.mark.parametrize("edit,diagnostic", [
+    (lambda p: p["extendedCommunity"].update(string="RT:65530:10010 ET:80"), "ET:8"),
+    (lambda p: p["nexthops"].append({"ip": "10.254.0.99"}), "nexthops"),
+    (lambda p: p.update(valid=1), "valid"),
+])
+def test_check_both_imet_paths_before_any_fault(tmp_path, rendered, detail, edit, diagnostic):
+    run = lab(tmp_path, rendered, "rt-mismatch")
+    cmd = "show bgp l2vpn evpn route detail json" if detail else "show bgp vni 10010 json"
+
+    def damage_second_path(reply):
+        table = reply["10.255.0.12:10010"] if detail else reply
+        edit(table["[3]:[0]:[32]:[10.254.0.12]"]["paths"][1][0])
+        return reply
+
+    run.run.patches["leaf1", cmd] = damage_second_path
+    assert not fault_evpn.check_state(run, "before")
+    error = mismatch(run)
+    assert cmd in error and "10.255.0.2" in error and diagnostic in error
+
+
 @pytest.mark.parametrize("node,cmd,edit,error", [
     ("leaf1", "show evpn vni 10010 json", drop("numRemoteVteps"), "leaf1 `show evpn vni 10010 json`: KeyError: 'numRemoteVteps'"),
     ("leaf1", "show evpn vni 10010 json", drop("remoteVteps"), "KeyError: 'remoteVteps'"),

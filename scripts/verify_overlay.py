@@ -67,23 +67,39 @@ def reflected_paths(manifest: dict, remote: str) -> list[dict]:
     ]
 
 
-def _path(path: dict) -> dict:
-    peer, hops = path["peer"]["peerId"], path["nexthops"]
+def vxlan_path(path: dict, *, detail: bool) -> dict:
+    peer = path["peer"]["peerId"] if detail else path["peerId"]
+    hops = path["nexthops"]
     communities = path.get("extendedCommunity", {}).get("string", "").split()
     if VXLAN_ENCAPSULATION not in communities:
         raise ValueError(f"path from {peer} has extendedCommunity {' '.join(communities) or 'none'}, "
                          f"without the VXLAN encapsulation {VXLAN_ENCAPSULATION}")
-    if not (isinstance(hops, list) and len(hops) == 1 and isinstance(hops[0], dict)
-            and hops[0].get("accessible") is True):
-        raise ValueError(f"path from {peer} has nexthops {hops!r}, not one accessible nexthop")
-    return {
+    if not (isinstance(hops, list) and len(hops) == 1 and isinstance(hops[0], dict)):
+        raise ValueError(f"path from {peer} requires one VXLAN nexthop, got nexthops {hops!r}")
+    if not isinstance(path["valid"], bool):
+        raise ValueError(f"path from {peer} requires a boolean valid flag")
+    row = {
         "peer": peer,
         "nexthop": hops[0]["ip"],
         "rts": sorted(c.removeprefix("RT:") for c in communities if c.startswith("RT:")),
+        "valid": path["valid"],
+    }
+    if detail:
+        if not isinstance(hops[0].get("accessible"), bool):
+            raise ValueError(f"path from {peer} requires a boolean accessible flag in nexthops {hops!r}")
+        row["accessible"] = hops[0]["accessible"]
+    return row
+
+
+def _path(path: dict) -> dict:
+    row = vxlan_path(path, detail=True)
+    if not row.pop("accessible"):
+        raise ValueError(f"path from {row['peer']} has an inaccessible nexthop {row['nexthop']}")
+    return {
+        **row,
         "originator": path.get("originatorId"),
         "clusters": path.get("clusterList", {}).get("list"),
         "locPrf": path.get("locPrf"),
-        "valid": path.get("valid"),
     }
 
 
