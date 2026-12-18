@@ -14,7 +14,9 @@ Why does a unicast packet to B still need a flood entry after A has learned B's 
 Run these blocks in order in the same shell. Each deployment has a fresh run ID.
 
 ```bash
-export LAB=02-static-vxlan RUN_ID=l2$(date +%s)
+LAB=02-static-vxlan
+RUN_ID=l2$(date +%s)
+export LAB RUN_ID
 make preflight
 make render
 make up
@@ -67,9 +69,9 @@ Open `leaf1/static.vxlan-capture/decoded.json` under the verification timestamp.
 ## Break one thing at a time
 
 ```bash
-make fault SCENARIO=flood-entry-down
-make fault SCENARIO=vni-mismatch
-make fault SCENARIO=mtu-too-small
+for scenario in flood-entry-down vni-mismatch mtu-too-small; do
+    make fault SCENARIO="$scenario" || break
+done
 make collect
 make down
 ```
@@ -98,4 +100,6 @@ For example, open the access capture from `mtu-too-small`. Find a 1500-byte requ
 
 If the VTEP ping fails, check the /32 and its next hops first. If only ARP fails, compare the two `dst` entries, then the VNI and bridge membership. If small packets pass, check MTU and DF on the access and fabric sides. For a failed baseline ping, search the access packets in `decoded.json` for `icmp-frag-needed` and `next_hop_mtu`. A capture limited to UDP port 4789 can miss noninitial IP fragments.
 
-If a command stops early, collect diagnostics with `make collect` while the run is up. Use `make down` even after an error. Start a fresh run if repair failed. The [Phase 0 experiment](../00-compatibility/README.md) shows how EVPN supplies the flood destination and the remote MAC that this experiment leaves unknown.
+The loop stops at the first failed test so the next fault cannot obscure its evidence. If you interrupt a fault, check `fault.restore` in the attempt's `checks.json` and the `post` result in `results.json`. The first records which repair commands succeeded. The second tests forwarding again. If the shell stops before cleanup, run `make collect` while the lab is up, then `make down`. Start a fresh run if repair failed.
+
+The [Phase 0 experiment](../00-compatibility/README.md) shows how EVPN supplies the flood destination and the remote MAC that this experiment leaves unknown.
