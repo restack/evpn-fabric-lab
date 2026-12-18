@@ -184,7 +184,8 @@ def _judge(win: dict, bound: float, lossless: bool) -> bool:
     return win["tail_streak"] >= SUSTAINED_REPLIES and within and not (lossless and win["lost"])
 
 
-def assess(probes: list[Probe], marks: Marks, expect: Outcome) -> dict[str, tuple[bool, dict, dict]]:
+def assess(probes: list[Probe], marks: Marks, expect: Outcome, *,
+           recovery_bound_s: float | None = None) -> dict[str, tuple[bool, dict, dict]]:
     if expect not in get_args(Outcome):
         raise ValueError(f"unknown outcome {expect!r}; expected one of: {', '.join(get_args(Outcome))}")
     start, stop = marks["start"], marks["stop"]
@@ -204,6 +205,7 @@ def assess(probes: list[Probe], marks: Marks, expect: Outcome) -> dict[str, tupl
         return out
 
     lossless = expect == "uninterrupted"
+    bound = RECOVERY_BOUND_S if recovery_bound_s is None else recovery_bound_s
     rule = {**params, "outcome": expect, "tail_streak_min": SUSTAINED_REPLIES, "lossless": lossless}
     fault = window(done, marks["inject"], marks["repair"], start, measure_recovery=expect != "outage")
     if expect == "outage":
@@ -217,10 +219,11 @@ def assess(probes: list[Probe], marks: Marks, expect: Outcome) -> dict[str, tupl
         out["fault"] = (ok, {**params, "outcome": "no reply while the fault holds", "settle_s": SETTLE_S},
                         {**fault, "dark": dark, "marks_s": rel})
     else:
-        ok = _judge(fault, RECOVERY_BOUND_S, lossless)
-        out["fault"] = (ok, {**rule, "recovery_bound_s": RECOVERY_BOUND_S}, {**fault, "marks_s": rel})
+        ok = _judge(fault, bound, lossless)
+        out["fault"] = (ok, {**rule, "recovery_bound_s": bound}, {**fault, "marks_s": rel})
 
-    bound = RESTORE_BOUND_S if expect == "outage" else RECOVERY_BOUND_S
+    if expect == "outage":
+        bound = RESTORE_BOUND_S
     after = window(done, marks["repair"], stop, start, measure_recovery=True)
     out["repair"] = (_judge(after, bound, lossless), {**rule, "recovery_bound_s": bound}, after)
     return out
