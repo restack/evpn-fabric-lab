@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from scripts import preflight
+from scripts.runtime import LABS
 
 
 def stat_result(mode, uid):
@@ -14,6 +15,7 @@ def stat_result(mode, uid):
 
 
 SETUID_ROOT = stat_result(stat.S_IFREG | stat.S_ISUID | 0o755, 0)
+LAB04 = ("04-symmetric-irb", "04-irb-external", "04-irb-stretched")
 
 
 def test_kernel_module_status_without_loading_anything(tmp_path):
@@ -30,6 +32,7 @@ def test_kernel_module_status_without_loading_anything(tmp_path):
 
 
 VLAN_FILTERING = "CONFIG_BRIDGE_VLAN_FILTERING"
+L3_MASTER = "CONFIG_NET_L3_MASTER_DEV"
 
 
 @pytest.mark.parametrize(
@@ -87,14 +90,14 @@ def host(monkeypatch, tmp_path):
     monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(os, "geteuid", lambda: 0)
     monkeypatch.setattr(platform, "release", lambda: "7.0.0")
-    for module in ("bridge", "vxlan", "8021q"):
+    for module in ("bridge", "vxlan", "8021q", "vrf", "macvlan"):
         (tmp_path / "sys/module" / module).mkdir()
     (tmp_path / "proc/self/ns").mkdir(parents=True)
     (tmp_path / "proc/self/ns/net").write_text("")
     (tmp_path / "proc/sys/net/ipv4").mkdir(parents=True)
     (tmp_path / "proc/sys/net/ipv4/fib_multipath_hash_policy").write_text("0\n")
     (tmp_path / "boot").mkdir()
-    (tmp_path / "boot/config-7.0.0").write_text(f"{VLAN_FILTERING}=y\n")
+    (tmp_path / "boot/config-7.0.0").write_text(f"{VLAN_FILTERING}=y\n{L3_MASTER}=y\n")
     return answers, tmp_path
 
 
@@ -102,7 +105,7 @@ def failed(report):
     return [c["id"] for c in report["checks"] if not c["passed"]]
 
 
-@pytest.mark.parametrize("lab", ["00-compatibility", "01-l3-clos", "02-static-vxlan", "03-evpn-l2"])
+@pytest.mark.parametrize("lab", list(LABS))
 def test_report_passes_on_a_capable_host_and_lists_running_labs(host, lab):
     _, root = host
     report = preflight.run(lab, root, require_images=False)
@@ -113,7 +116,7 @@ def test_report_passes_on_a_capable_host_and_lists_running_labs(host, lab):
     assert all({"id", "passed", "node", "expected", "observed", "evidence"} <= c.keys() for c in report["checks"])
 
 
-@pytest.mark.parametrize("lab", ["00-compatibility", "02-static-vxlan", "03-evpn-l2"])
+@pytest.mark.parametrize("lab", ["00-compatibility", "02-static-vxlan", "03-evpn-l2", *LAB04])
 def test_report_fails_on_unpinned_containerlab_and_missing_kernel_feature(host, lab):
     answers, root = host
     answers[("containerlab", "version")] = "0.77.0"
@@ -132,7 +135,7 @@ VLAN_MODULE = {
 
 
 @pytest.mark.parametrize("status", ["loaded", "builtin", "module", "missing"])
-def test_only_lab03_needs_the_8021q_module_for_its_vlan_interfaces(host, status):
+def test_lab03_needs_the_8021q_module_for_its_vlan_interfaces(host, status):
     _, root = host
     if status != "loaded":
         (root / "sys/module/8021q").rmdir()
@@ -148,6 +151,20 @@ def test_only_lab03_needs_the_8021q_module_for_its_vlan_interfaces(host, status)
         earlier = preflight.run(lab, root, require_images=False)
         assert earlier["passed"], failed(earlier)
         assert "preflight.kernel.8021q" not in {c["id"] for c in earlier["checks"]}
+
+
+@pytest.mark.parametrize(("module", "needed_by"), [
+    ("8021q", ("03-evpn-l2", *LAB04)),
+    ("vrf", LAB04),
+    ("macvlan", ("04-irb-stretched",)),
+])
+def test_only_the_labs_that_create_the_device_need_its_module(host, module, needed_by):
+    _, root = host
+    (root / "sys/module" / module).rmdir()
+    for lab in LABS:
+        report = preflight.run(lab, root, require_images=False)
+        assert failed(report) == ([f"preflight.kernel.{module}"] if lab in needed_by else []), lab
+        assert report["passed"] is (lab not in needed_by)
 
 
 def test_missing_images_are_advisory_before_build_and_required_for_up(host):
@@ -167,7 +184,7 @@ def test_optional_host_iproute2_does_not_fail_the_report(host):
     assert failed(report) == ["preflight.iproute2"]
 
 
-@pytest.mark.parametrize("lab", ["00-compatibility", "01-l3-clos", "02-static-vxlan", "03-evpn-l2"])
+@pytest.mark.parametrize("lab", list(LABS))
 @pytest.mark.parametrize(
     ("probe", "check_id"),
     [
@@ -183,10 +200,10 @@ def test_report_fails_without_network_namespaces_or_ipv4_multipath(host, lab, pr
     assert failed(report) == [check_id]
 
 
-@pytest.mark.parametrize("lab", ["00-compatibility", "03-evpn-l2"])
+@pytest.mark.parametrize("lab", ["00-compatibility", "03-evpn-l2", *LAB04])
 def test_disabled_bridge_vlan_filtering_fails_the_vlan_aware_labs(host, lab):
     _, root = host
-    (root / "boot/config-7.0.0").write_text(f"# {VLAN_FILTERING} is not set\n")
+    (root / "boot/config-7.0.0").write_text(f"# {VLAN_FILTERING} is not set\n{L3_MASTER}=y\n")
     vlan_aware = preflight.run(lab, root, require_images=False)
     assert not vlan_aware["passed"]
     assert failed(vlan_aware) == [f"preflight.kernel.{VLAN_FILTERING}"]
@@ -198,13 +215,26 @@ def test_disabled_bridge_vlan_filtering_fails_the_vlan_aware_labs(host, lab):
     assert f"preflight.kernel.{VLAN_FILTERING}" not in checks
 
 
-@pytest.mark.parametrize("lab", ["00-compatibility", "03-evpn-l2"])
-def test_unknown_kernel_config_warns_without_failing_the_vlan_aware_labs(host, lab):
+@pytest.mark.parametrize(("lab", "options"), [
+    ("00-compatibility", [VLAN_FILTERING]),
+    ("03-evpn-l2", [VLAN_FILTERING]),
+    *((lab, [VLAN_FILTERING, L3_MASTER]) for lab in LAB04),
+])
+def test_unknown_kernel_config_warns_without_failing_the_vlan_aware_labs(host, lab, options):
     _, root = host
     (root / "boot/config-7.0.0").unlink()
     report = preflight.run(lab, root, require_images=False)
     assert report["passed"]
-    [warning] = [c for c in report["checks"] if not c["passed"]]
-    assert warning["id"] == f"preflight.kernel.{VLAN_FILTERING}"
-    assert not warning["required"]
-    assert "/boot/config-7.0.0" in warning["observed"]
+    warnings = [c for c in report["checks"] if not c["passed"]]
+    assert [w["id"] for w in warnings] == [f"preflight.kernel.{option}" for option in options]
+    assert not any(w["required"] for w in warnings)
+    assert all("/boot/config-7.0.0" in w["observed"] for w in warnings)
+
+
+def test_only_lab04_needs_l3_master_devices_for_its_tenant_vrf(host):
+    _, root = host
+    (root / "boot/config-7.0.0").write_text(f"{VLAN_FILTERING}=y\n# {L3_MASTER} is not set\n")
+    for lab in LABS:
+        report = preflight.run(lab, root, require_images=False)
+        assert failed(report) == ([f"preflight.kernel.{L3_MASTER}"] if lab in LAB04 else []), lab
+        assert report["passed"] is (lab not in LAB04)

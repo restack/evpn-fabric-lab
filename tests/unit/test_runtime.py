@@ -7,6 +7,9 @@ import pytest
 
 from scripts.runtime import LABS, SCENARIOS, Run, check_lab, check_run_id, read_versions, topology_name
 
+IRB_MODULES = ("veth", "bridge", "vxlan", "8021q", "vrf")
+IRB_OPTIONS = ("CONFIG_BRIDGE_VLAN_FILTERING", "CONFIG_NET_L3_MASTER_DEV")
+
 
 def write_manifest(path, **overrides):
     manifest = {
@@ -49,8 +52,9 @@ def test_rejects_unsafe_run_ids(run_id):
 
 
 def test_rejects_unknown_lab():
-    with pytest.raises(ValueError, match="00-compatibility, 01-l3-clos, 02-static-vxlan, 03-evpn-l2"):
-        check_lab("04-symmetric-irb")
+    expected = "00-compatibility, 01-l3-clos, 02-static-vxlan, 03-evpn-l2, 04-symmetric-irb, 04-irb-external, 04-irb-stretched"
+    with pytest.raises(ValueError, match=expected):
+        check_lab("05-multi-tenancy")
 
 
 def test_topology_names_follow_the_contract():
@@ -58,6 +62,10 @@ def test_topology_names_follow_the_contract():
     assert topology_name("01-l3-clos", "x1") == "efl-l1-x1"
     assert topology_name("02-static-vxlan", "x2") == "efl-l2-x2"
     assert topology_name("03-evpn-l2", "x3") == "efl-e3-x3"
+    assert topology_name("04-symmetric-irb", "x4") == "efl-i4a-x4"
+    assert topology_name("04-irb-external", "x4") == "efl-i4b-x4"
+    assert topology_name("04-irb-stretched", "x4") == "efl-i4c-x4"
+    assert len({topology_name(lab, "x") for lab in LABS}) == len(LABS)
 
 
 def test_scenarios_follow_the_contract():
@@ -66,6 +74,9 @@ def test_scenarios_follow_the_contract():
         "01-l3-clos": ("active-uplink-down", "both-uplinks-down", "spine-down"),
         "02-static-vxlan": ("flood-entry-down", "vni-mismatch", "mtu-too-small"),
         "03-evpn-l2": ("imet-withdraw", "rt-mismatch", "vtep-withdraw"),
+        "04-symmetric-irb": ("l3vni-unbind", "l3rt-mismatch"),
+        "04-irb-external": ("type5-withdraw",),
+        "04-irb-stretched": (),
     }
 
 
@@ -75,6 +86,21 @@ def test_kernel_prerequisites_follow_the_contract():
         "01-l3-clos": (("veth",), ()),
         "02-static-vxlan": (("veth", "bridge", "vxlan"), ()),
         "03-evpn-l2": (("veth", "bridge", "vxlan", "8021q"), ("CONFIG_BRIDGE_VLAN_FILTERING",)),
+        "04-symmetric-irb": (IRB_MODULES, IRB_OPTIONS),
+        "04-irb-external": (IRB_MODULES, IRB_OPTIONS),
+        "04-irb-stretched": ((*IRB_MODULES, "macvlan"), IRB_OPTIONS),
+    }
+
+
+def test_lab04_cases_share_the_ibgp_overlay_without_the_lab03_svi():
+    assert {lab: (spec.overlay, spec.svi, spec.case) for lab, spec in LABS.items()} == {
+        "00-compatibility": ("ibgp", False, None),
+        "01-l3-clos": ("none", False, None),
+        "02-static-vxlan": ("static", False, None),
+        "03-evpn-l2": ("ibgp", True, None),
+        "04-symmetric-irb": ("ibgp", False, "routed"),
+        "04-irb-external": ("ibgp", False, "external"),
+        "04-irb-stretched": ("ibgp", False, "stretched"),
     }
 
 

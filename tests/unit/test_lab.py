@@ -226,6 +226,11 @@ def test_up_generates_a_fresh_run_id(host):
             "not one of 02-static-vxlan's scenarios: flood-entry-down, vni-mismatch, mtu-too-small",
         ),
         ({"LAB": "02-static-vxlan", "SCENARIO": "overlay-peer-down"}, "not one of 02-static-vxlan's scenarios"),
+        ({"LAB": "04-symmetric-irb", "SCENARIO": "type5-withdraw"}, "not one of 04-symmetric-irb's scenarios: l3vni-unbind, l3rt-mismatch"),
+        ({"LAB": "04-irb-external", "SCENARIO": "l3vni-unbind"}, "not one of 04-irb-external's scenarios: type5-withdraw"),
+        ({"LAB": "04-irb-external", "SCENARIO": "rt-mismatch"}, "not one of 04-irb-external's scenarios"),
+        ({"LAB": "04-irb-stretched", "SCENARIO": "l3vni-unbind"}, "not one of 04-irb-stretched's scenarios"),
+        ({"LAB": "04-irb-stretched", "SCENARIO": ""}, "not one of 04-irb-stretched's scenarios"),
     ],
 )
 def test_unsafe_inputs_fail_before_any_command_runs(host, monkeypatch, capsys, env, message):
@@ -237,9 +242,16 @@ def test_unsafe_inputs_fail_before_any_command_runs(host, monkeypatch, capsys, e
     assert not lab.ARTIFACTS.exists()
 
 
-@pytest.mark.parametrize("scenario", ["flood-entry-down", "vni-mismatch", "mtu-too-small"])
-def test_the_static_lab_runs_each_of_its_scenarios_through_the_lifecycle(host, monkeypatch, scenario):
-    monkeypatch.setenv("LAB", "02-static-vxlan")
+@pytest.mark.parametrize(("lab_name", "name", "scenario"), [
+    ("02-static-vxlan", "efl-l2-s", "flood-entry-down"),
+    ("02-static-vxlan", "efl-l2-s", "vni-mismatch"),
+    ("02-static-vxlan", "efl-l2-s", "mtu-too-small"),
+    ("04-symmetric-irb", "efl-i4a-s", "l3vni-unbind"),
+    ("04-symmetric-irb", "efl-i4a-s", "l3rt-mismatch"),
+    ("04-irb-external", "efl-i4b-s", "type5-withdraw"),
+])
+def test_the_selected_lab_runs_each_of_its_scenarios_through_the_lifecycle(host, monkeypatch, lab_name, name, scenario):
+    monkeypatch.setenv("LAB", lab_name)
     monkeypatch.setenv("SCENARIO", scenario)
     assert lab.main(["up", "--run-id", "s"]) == 0
     injected = []
@@ -250,10 +262,10 @@ def test_the_static_lab_runs_each_of_its_scenarios_through_the_lifecycle(host, m
 
     use_modules(monkeypatch, fault=fault)
     assert lab.main(["fault"]) == 0
-    assert injected == [("efl-l2-s", scenario)]
-    assert [(e["phase"], e["passed"]) for e in events("s", "02-static-vxlan")] == [("pre", True), ("inject", True), ("post", True)]
+    assert injected == [(name, scenario)]
+    assert [(e["phase"], e["passed"]) for e in events("s", lab_name)] == [("pre", True), ("inject", True), ("post", True)]
     assert lab.main(["down"]) == 0
-    assert run_state("s", "02-static-vxlan")["state"] == "down" and not host.containers
+    assert run_state("s", lab_name)["state"] == "down" and not host.containers
 
 
 def test_up_rejects_an_existing_run_or_containers_already_using_the_name(host, monkeypatch, capsys):
@@ -1098,6 +1110,17 @@ def test_render_replaces_the_static_preview(host):
     assert host.calls == []
 
 
+HELP_LABS = [
+    "  00-compatibility: active-uplink-down both-uplinks-down spine-down overlay-peer-down",
+    "  01-l3-clos: active-uplink-down both-uplinks-down spine-down",
+    "  02-static-vxlan: flood-entry-down vni-mismatch mtu-too-small",
+    "  03-evpn-l2: imet-withdraw rt-mismatch vtep-withdraw",
+    "  04-symmetric-irb: l3vni-unbind l3rt-mismatch",
+    "  04-irb-external: type5-withdraw",
+    "  04-irb-stretched: ",
+]
+
+
 @pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
 def test_make_help_lists_every_lab_with_its_scenarios_without_reading_selectors():
     root = Path(lab.__file__).resolve().parents[1]
@@ -1107,12 +1130,24 @@ def test_make_help_lists_every_lab_with_its_scenarios_without_reading_selectors(
         return subprocess.run(["make", "--no-print-directory", *argv], cwd=root, env=env, capture_output=True, text=True, check=True).stdout
 
     assert "marker" not in make("-n", "help", "LAB=lab-marker;touch pwned", "RUN_ID=run-marker", "SCENARIO=scenario-marker")
-    assert make("help").splitlines()[-4:] == [
-        "  00-compatibility: active-uplink-down both-uplinks-down spine-down overlay-peer-down",
-        "  01-l3-clos: active-uplink-down both-uplinks-down spine-down",
-        "  02-static-vxlan: flood-entry-down vni-mismatch mtu-too-small",
-        "  03-evpn-l2: imet-withdraw rt-mismatch vtep-withdraw",
-    ]
+    assert make("help").splitlines()[-7:] == HELP_LABS
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
+def test_make_help_needs_only_the_standard_library_before_the_virtualenv_exists(tmp_path):
+    root = Path(lab.__file__).resolve().parents[1]
+    for folder in ("bin", "repo/scripts"):
+        (tmp_path / folder).mkdir(parents=True)
+    for name in ("Makefile", "scripts/__init__.py", "scripts/runtime.py"):
+        shutil.copyfile(root / name, tmp_path / "repo" / name)
+    stdlib_python = tmp_path / "bin/python3"
+    stdlib_python.write_text(f'#!/bin/sh\nexec "{sys.executable}" -S "$@"\n')
+    stdlib_python.chmod(0o700)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("MAKE", "PYTHON"))}
+    env["PATH"] = f"{tmp_path / 'bin'}{os.pathsep}{env['PATH']}"
+    result = subprocess.run(["make", "--no-print-directory", "help"], cwd=tmp_path / "repo", env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-7:] == HELP_LABS
 
 
 @pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")

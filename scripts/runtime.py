@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT / "artifacts"
@@ -24,9 +25,12 @@ class LabSpec:
     scenarios: tuple[str, ...]
     kernel_options: tuple[str, ...] = ()
     svi: bool = False
+    case: Literal["routed", "external", "stretched"] | None = None
 
 
 LINK_FAULTS = ("active-uplink-down", "both-uplinks-down", "spine-down")
+IRB_MODULES = ("veth", "bridge", "vxlan", "8021q", "vrf")
+IRB_OPTIONS = ("CONFIG_BRIDGE_VLAN_FILTERING", "CONFIG_NET_L3_MASTER_DEV")
 LABS = {
     "00-compatibility": LabSpec(
         "p0", "ibgp", ("veth", "bridge", "vxlan"), (*LINK_FAULTS, "overlay-peer-down"), ("CONFIG_BRIDGE_VLAN_FILTERING",)
@@ -37,6 +41,9 @@ LABS = {
         "e3", "ibgp", ("veth", "bridge", "vxlan", "8021q"), ("imet-withdraw", "rt-mismatch", "vtep-withdraw"),
         ("CONFIG_BRIDGE_VLAN_FILTERING",), svi=True,
     ),
+    "04-symmetric-irb": LabSpec("i4a", "ibgp", IRB_MODULES, ("l3vni-unbind", "l3rt-mismatch"), IRB_OPTIONS, case="routed"),
+    "04-irb-external": LabSpec("i4b", "ibgp", IRB_MODULES, ("type5-withdraw",), IRB_OPTIONS, case="external"),
+    "04-irb-stretched": LabSpec("i4c", "ibgp", (*IRB_MODULES, "macvlan"), (), IRB_OPTIONS, case="stretched"),
 }
 SCENARIOS = {lab: spec.scenarios for lab, spec in LABS.items()}
 _RUN_ID = re.compile(r"[a-z0-9]{1,12}")

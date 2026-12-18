@@ -25,6 +25,9 @@ CYCLES = [
     ("01-l3-clos", "l1", LINK_FAULTS),
     ("02-static-vxlan", "l2", ("flood-entry-down", "vni-mismatch", "mtu-too-small")),
     ("03-evpn-l2", "e3", ("imet-withdraw", "rt-mismatch", "vtep-withdraw")),
+    ("04-symmetric-irb", "i4a", ("l3vni-unbind", "l3rt-mismatch")),
+    ("04-irb-external", "i4b", ("type5-withdraw",)),
+    ("04-irb-stretched", "i4c", ()),
 ]
 VETHS = ("ip", "-j", "link", "show", "type", "veth")
 FDB = ("bridge", "-j", "fdb", "show")
