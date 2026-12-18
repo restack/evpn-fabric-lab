@@ -1,4 +1,5 @@
 import json
+import re
 import signal
 import threading
 import time
@@ -6,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts import fault, fault_probe
+from scripts import fault, fault_probe, fault_static, fault_wire
 from scripts.fault import fault as run_fault
 
 ZERO = "00:00:00:00:00:00"
@@ -221,8 +222,8 @@ def failed(checks):
     return sorted(c["id"] for c in checks if not c["passed"])
 
 
-def saved(fabric, name):
-    return json.loads(next((fabric.path / "faults" / "flood-entry-down").glob(f"*/{name}")).read_text())
+def saved(fabric, name, scenario="flood-entry-down"):
+    return json.loads(next((fabric.path / "faults" / scenario).glob(f"*/{name}")).read_text())
 
 
 def test_the_vtep_control_runs_beside_the_tenant_outage_on_the_same_marks(lab02, stub):
@@ -352,3 +353,250 @@ def test_static_and_link_faults_stay_in_their_labs(lab02, stub):
         with pytest.raises(ValueError):
             run_fault(lab02, scenario)
     assert lab02.calls == [] and lab02.streams == {} and not (lab02.path / "faults").exists()
+
+
+class Observer:
+    def __init__(self, fabric, monkeypatch):
+        self.fabric, self.calls, self.monkeypatch = fabric, [], monkeypatch
+        self.replace(self.observe)
+
+    def observe(self, lab, scenario):
+        self.calls.append({"scenario": scenario, "tunnel_up": self.fabric.tunnel_up(), "pmtu": dict(self.fabric.pmtu)})
+        lab.add("fault.wire.seen", True, "leaf1", "observed", "observed")
+
+    def replace(self, observe):
+        self.monkeypatch.setattr(fault_wire, "observe", observe)
+
+
+@pytest.fixture
+def wire(lab02, monkeypatch):
+    return Observer(lab02, monkeypatch)
+
+
+FLOOD_ROW = {"dst": VTEP["leaf2"], "flags": ["self"], "state": "permanent"}
+VNI_SEQUENCE = [
+    ("bridge", "fdb", "append", ZERO, "dev", "vxlan10011", "dst", VTEP["leaf1"]),
+    ("ip", "link", "set", "dev", "vxlan10011", "up", "type", "bridge_slave", "learning", "off"),
+    ("ip", "link", "set", "dev", "vxlan10010", "down"),
+    ("ip", "link", "set", "dev", "vxlan10010", "up"),
+    ("ip", "link", "del", "dev", "vxlan10011"),
+]
+
+
+def states(checks, *path):
+    out = {}
+    for phase in ("before", "during", "after"):
+        value = checks[f"fault.state.{phase}"]["observed"]["value"]
+        for key in path:
+            value = value[key]
+        out[phase] = value
+    return out
+
+
+def test_flood_entry_down_removes_only_leaf1s_flood_row_while_observed(lab02, wire):
+    checks = by_id(run_fault(lab02, "flood-entry-down"))
+    assert not failed(checks.values())
+    row = (ZERO, "dev", "vxlan10010", "dst", VTEP["leaf2"])
+    assert lab02.changes() == [("leaf1", "bridge", "fdb", "del", *row), ("leaf1", "bridge", "fdb", "append", *row)]
+    assert states(checks, "vxlan10010", "flood") == {"before": [FLOOD_ROW], "during": [], "after": [FLOOD_ROW]}
+    assert states(checks, "vxlan10011") == dict.fromkeys(("before", "during", "after"))
+    assert [(c["scenario"], c["tunnel_up"]) for c in wire.calls] == [("flood-entry-down", False)]
+    assert lab02.flood["leaf2", "vxlan10010"] == {VTEP["leaf1"]} and lab02.tunnel_up()
+    assert checks["fault.probe.fault"]["observed"]["dark"]["replied"] == 0 and checks["fault.control.fault"]["passed"]
+
+
+def test_vni_mismatch_moves_the_bridge_to_an_owned_next_vni_device_and_removes_only_it(lab02, wire):
+    checks = by_id(run_fault(lab02, "vni-mismatch"))
+    assert not failed(checks.values())
+    add, *rest = lab02.changes()
+    mac = add[add.index("address") + 1]
+    assert re.fullmatch("02(:[0-9a-f]{2}){5}", mac)
+    assert add == ("leaf2", "ip", "link", "add", "vxlan10011", "address", mac, "mtu", "1500", "master", "br10", "type",
+                   "vxlan", "id", "10011", "local", VTEP["leaf2"], "dstport", "4789", "nolearning", "df", "set")
+    assert rest == [("leaf2", *argv) for argv in VNI_SEQUENCE]
+    during = checks["fault.state.during"]["observed"]["value"]
+    assert during["vxlan10010"]["up"] is False and during["vxlan10011"] == {**during["vxlan10010"], "vni": 10011, "up": True}
+    assert states(checks, "vxlan10011") == {"before": None, "during": during["vxlan10011"], "after": None}
+    assert set(lab02.devices["leaf2"]) == {"vxlan10010"} and lab02.tunnel_up()
+    assert [c["tunnel_up"] for c in wire.calls] == [False]
+
+
+@pytest.mark.parametrize("kind", ["dummy", "vxlan"])
+def test_vni_mismatch_refuses_an_existing_next_vni_name_of_any_kind(lab02, wire, kind):
+    lab02.devices["leaf2"]["vxlan10011"] = present = {**vxlan("leaf2", 10011, "02:00:00:00:00:99"), "kind": kind}
+    checks = by_id(run_fault(lab02, "vni-mismatch"))
+    assert failed(checks.values()) == ["fault.state.before"]
+    assert checks["fault.state.before"]["observed"]["value"]["vxlan10011"]["kind"] == kind
+    assert lab02.changes() == [] and lab02.devices["leaf2"]["vxlan10011"] is present and wire.calls == []
+
+
+def test_a_failed_create_never_deletes_the_device_that_took_its_name(lab02, wire):
+    foreign = {**vxlan("leaf2", 10011, "02:00:00:00:00:99"), "kind": "dummy"}
+    create = lab02.exec
+
+    def racing(node, *argv, **kwargs):
+        if argv[:3] == ("ip", "link", "add"):
+            lab02.devices["leaf2"]["vxlan10011"] = foreign
+        return create(node, *argv, **kwargs)
+
+    lab02.exec = racing
+    checks = by_id(run_fault(lab02, "vni-mismatch"))
+    assert "File exists" in checks["fault.error"]["observed"]
+    restore = checks["fault.restore"]
+    assert not restore["passed"] and restore["observed"]["restored"] == []
+    assert restore["observed"]["events"][0]["skipped"] == "not created by this fault"
+    assert [c[1:4] for c in lab02.changes()] == [("ip", "link", "add")]
+    assert lab02.devices["leaf2"]["vxlan10011"] is foreign and lab02.tunnel_up()
+
+
+@pytest.mark.parametrize("error", [RuntimeError("leaf2: `ip link add` timed out after 10s"), KeyboardInterrupt()])
+def test_an_uncertain_create_is_removed_once_its_address_proves_it_is_ours(lab02, wire, error):
+    create = lab02.exec
+
+    def lost(node, *argv, **kwargs):
+        out = create(node, *argv, **kwargs)
+        if argv[:3] == ("ip", "link", "add"):
+            raise error
+        return out
+
+    lab02.exec = lost
+    if isinstance(error, KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            run_fault(lab02, "vni-mismatch")
+    else:
+        run_fault(lab02, "vni-mismatch")
+    restore = by_id(saved(lab02, "checks.json", "vni-mismatch"))["fault.restore"]
+    assert restore["passed"] and restore["observed"]["restored"] == [["leaf2", "ip", "link", "del", "dev", "vxlan10011"]]
+    assert set(lab02.devices["leaf2"]) == {"vxlan10010"} and lab02.tunnel_up() and wire.calls == []
+
+
+def test_a_vni_change_that_does_not_take_effect_fails_the_state_and_the_outage(lab02, wire):
+    apply = lab02.exec
+    lab02.exec = lambda node, *argv, **kw: "" if argv[-2:] == ("vxlan10010", "down") else apply(node, *argv, **kw)
+    checks = run_fault(lab02, "vni-mismatch")
+    assert failed(checks) == ["fault.probe.fault", "fault.state.during"]
+
+
+def test_mtu_too_small_lowers_eight_ends_leaves_first_and_restores_spines_first_then_flushes(lab02, wire):
+    checks = by_id(run_fault(lab02, "mtu-too-small"))
+    assert not failed(checks.values())
+    ends = [(node, iface) for node in ("leaf1", "leaf2", "spine1", "spine2") for iface in ("eth1", "eth2")]
+    assert lab02.changes() == [(n, "ip", "link", "set", "dev", i, "mtu", "1500") for n, i in ends] + [
+        (n, "ip", "link", "set", "dev", i, "mtu", "1600") for n, i in reversed(ends)] + [
+        (n, "ip", "route", "flush", "cache") for n in ("leaf1", "leaf2", "hosta", "hostb")]
+    sizes = {}
+    for node, stream in lab02.streams.items():
+        start = stream.argv.index("-s", stream.argv.index("ping"))
+        sizes[node] = stream.argv[start:stream.argv.index("-c", start)]
+    assert sizes == {"hosta": ["-s", "1472", "-M", "probe"], "leaf1": ["-s", "120"]}
+    pmtu = states(checks, "pmtu")
+    assert pmtu["during"]["hosta"] in (None, 1450) and pmtu["during"] | {"hosta": None} == dict.fromkeys(pmtu["during"])
+    assert checks["fault.state.during"]["expected"]["pmtu"] == {"hosta": [None, 1450], "others": "recorded"}
+    assert pmtu["before"] == pmtu["after"] == dict.fromkeys(("leaf1", "leaf2", "hosta", "hostb"))
+    assert set(states(checks, "mtu")["during"].values()) == {1500} and len(states(checks, "mtu")["during"]) == 8
+    assert checks["fault.probe.fault"]["observed"]["errors"] > 0 and lab02.pmtu == {}
+
+
+def test_a_signal_during_the_mtu_restore_still_restores_every_end_and_flushes(lab02, wire):
+    lab02.signal_on = ("spine1 ip link set dev eth1 mtu 1600", signal.SIGINT)
+    with pytest.raises(KeyboardInterrupt):
+        run_fault(lab02, "mtu-too-small")
+    assert set(lab02.mtu.values()) == {1500, 1600} and all(
+        lab02.mtu[n, i] == 1600 for link in FABRIC for n, i in (link[:2], link[2:]))
+    events = saved(lab02, "events.json", "mtu-too-small")
+    assert [e["node"] for e in events[-4:]] == ["leaf1", "leaf2", "hosta", "hostb"] and all(e["ok"] for e in events)
+    assert by_id(saved(lab02, "checks.json", "mtu-too-small"))["fault.restore"]["passed"]
+
+
+def test_a_failed_restore_fails_restore_state_and_recovery(lab02, wire):
+    lab02.fail = {"leaf1 bridge fdb append": RuntimeError("leaf1: `bridge fdb append` exited 2")}
+    checks = run_fault(lab02, "flood-entry-down")
+    assert failed(checks) == ["fault.probe.repair", "fault.restore", "fault.state.after"]
+
+
+def test_an_observer_failure_restores_and_fails_the_fault(lab02, wire):
+    def broken(lab, scenario):
+        raise RuntimeError("leaf1 eth3 capture never listened")
+
+    wire.replace(broken)
+    checks = by_id(run_fault(lab02, "flood-entry-down"))
+    assert checks["fault.error"]["observed"] == "RuntimeError: leaf1 eth3 capture never listened"
+    assert checks["fault.restore"]["passed"] and lab02.tunnel_up()
+
+
+def test_an_observer_that_records_no_wire_check_fails(lab02, wire):
+    wire.replace(lambda lab, scenario: None)
+    assert failed(run_fault(lab02, "flood-entry-down")) == ["fault.observer"]
+
+
+LEAF2_LINK = {  # `ip -d -j link show` on a rendered leaf2, trimmed
+    "ifindex": 3, "ifname": "vxlan10010", "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"], "mtu": 1500,
+    "master": "br10", "operstate": "UNKNOWN", "address": "3a:bd:45:42:db:b0",
+    "linkinfo": {"info_kind": "vxlan", "info_data": {
+        "id": 10010, "local": "10.254.0.12", "port": 4789, "ttl": 0, "df": "set", "ageing": 300, "external": False,
+        "learning": False, "proxy": False, "l2miss": False, "l3miss": False, "udp_csum": True},
+        "info_slave_kind": "bridge", "info_slave_data": {"state": "forwarding", "learning": False, "flood": True}}}
+
+
+def test_tunnels_reads_a_rendered_leaf_as_its_baseline():
+    fdb = [{"mac": "3a:bd:45:42:db:b0", "ifname": "vxlan10010", "vlan": 1, "flags": [], "master": "br10",
+            "state": "permanent"},
+           {"mac": ZERO, "ifname": "vxlan10010", "dst": VTEP["leaf1"], "flags": ["self"], "state": "permanent"},
+           {"mac": ZERO, "ifname": "eth9", "dst": VTEP["leaf1"], "flags": ["self"], "state": "permanent"}]
+    m = manifest()
+    assert fault_static.tunnels(m, [LEAF2_LINK], fdb) == fault_static.baseline_tunnels(m, "leaf2")
+    down = {**LEAF2_LINK, "flags": ["BROADCAST", "MULTICAST"]}
+    assert fault_static.tunnels(m, [down], [])["vxlan10010"] | {"up": True, "flood": fdb[1:2]} != (
+        fault_static.baseline_tunnels(m, "leaf2")["vxlan10010"])
+    assert fault_static.tunnels(m, [down], [])["vxlan10010"]["up"] is False
+
+
+def test_static_helpers_derive_ends_names_and_cached_mtu_from_the_manifest():
+    m = manifest()
+    assert fault_static.fabric_ends(m) == [(n, i, 1600) for n in ("leaf1", "leaf2", "spine1", "spine2")
+                                           for i in ("eth1", "eth2")]
+    assert fault_static.tunnel_names(m) == ("vxlan10010", "vxlan10011")
+    assert fault_static.access_mtu(m, "leaf2") == fault_static.access_mtu(m, "hosta") == 1500
+    assert all(re.fullmatch("02(:[0-9a-f]{2}){5}", fault_static.spare_mac()) for _ in range(20))
+    route = {"dst": "192.168.10.12", "from": "192.168.10.11", "dev": "eth1", "flags": [], "uid": 0, "cache": []}
+    assert fault_static.cached_mtu([{**route, "expires": 599, "metrics": [{"mtu": 1450}]}]) == 1450
+    assert fault_static.cached_mtu([route]) is None
+
+
+@pytest.mark.parametrize("cached,passed", [(None, True), (1450, True), (1400, False), (1500, False)])
+def test_mtu_during_state_needs_eight_lowered_ends_and_accepts_a_silent_drop_or_the_reduced_pmtu(
+        lab02, wire, cached, passed):
+    answer, lower = lab02.answer, lab02.exec
+
+    def lowered(node, *argv, **kwargs):
+        out = lower(node, *argv, **kwargs)
+        if argv[-2:] == ("mtu", "1500"):
+            lab02.pmtu.update({"hosta": cached} if cached else {})
+        return out
+
+    lab02.exec = lowered
+    lab02.answer = lambda node, payload: (False, None) if node == "hosta" and 1500 in lab02.mtu.values() and (
+        lab02.mtu["leaf1", "eth1"] == 1500) else answer(node, payload)
+    during = by_id(run_fault(lab02, "mtu-too-small"))["fault.state.during"]
+    assert during["passed"] is passed and during["observed"]["value"]["pmtu"]["hosta"] == cached
+
+
+def test_an_unreadable_mtu_state_fails_during_without_aborting_the_fault(lab02, wire):
+    read = lab02.exec
+
+    def flaky(node, *argv, **kwargs):
+        if node == "hostb" and "route" in argv and lab02.mtu["leaf1", "eth1"] == 1500:
+            raise RuntimeError("hostb: `ip -j route get` exited 1")
+        return read(node, *argv, **kwargs)
+
+    lab02.exec = flaky
+    checks = by_id(run_fault(lab02, "mtu-too-small"))
+    assert failed(checks.values()) == ["fault.state.during"] and "error" in checks["fault.state.during"]["observed"]["value"]
+
+
+def test_mtu_during_state_fails_when_one_end_keeps_its_mtu(lab02, wire):
+    lower = lab02.exec
+    lab02.exec = lambda node, *argv, **kw: "" if (node, argv[-3:]) == ("spine2", ("eth2", "mtu", "1500")) else lower(
+        node, *argv, **kw)
+    during = by_id(run_fault(lab02, "mtu-too-small"))["fault.state.during"]
+    assert not during["passed"] and during["observed"]["value"]["mtu"]["spine2:eth2"] == 1600

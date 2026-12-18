@@ -13,7 +13,10 @@ from typing import TYPE_CHECKING
 
 from scripts import fault_parse as parse
 from scripts import fault_probe as probe
+from scripts import fault_static as static
+from scripts import fault_wire
 from scripts.runtime import LABS
+from scripts.verify_static import ICMP_IPV4_HEADERS, VXLAN_IPV4_OVERHEAD, ZERO_MAC
 
 if TYPE_CHECKING:
     from scripts.runtime import Run
@@ -30,6 +33,7 @@ CONVERGENCE_TIMEOUT_S = 3.0
 PIN_COUNT = 3
 PIN_CAPTURE_S = 6.0
 PHASES = ("inject", "injected", "repair", "repaired")
+FLUSH_PMTU = ("ip", "route", "flush", "cache")
 
 
 @dataclass(frozen=True)
@@ -80,6 +84,10 @@ class FaultRun:
         else:
             self.probe = ("hosta", nodes["hosta"]["ip"], nodes["hostb"]["ip"])
         self.control = (LEAF, self.local, self.remote) if self.overlay == "static" else None
+        self.static = m.get("static")
+        self.payload, self.pmtu = probe.PAYLOAD_BYTES, None
+        if scenario == "mtu-too-small":
+            self.payload, self.pmtu = static.access_mtu(m, self.probe[0]) - ICMP_IPV4_HEADERS, "probe"
         self.remote_mac = nodes["hostb"].get("mac")
         uid = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + secrets.token_hex(2)
         self.dir = run.path / "faults" / scenario / uid
@@ -216,6 +224,24 @@ class FaultRun:
                         {"after_s": after_s, "ready": cap["ready"], "ready_s": cap["ready_s"], "pings_s": cap["pings_s"],
                          "tcpdump": counts, "capture": self.rel(f"{check_id}-{LEAF}-any.txt"), "uplinks": members})
 
+    def tunnels(self, node: str) -> dict:
+        return static.tunnels(self.run.manifest, self.json(node, "ip", "-d", "-j", "link", "show"),
+                              self.json(node, "bridge", "-j", "fdb", "show"))
+
+    def owns(self, node: str, name: str, mac: str) -> bool:
+        return any(link.get("ifname") == name and link.get("address") == mac
+                   for link in self.json(node, "ip", "-j", "link", "show"))
+
+    def mtus(self) -> dict:
+        ends = static.fabric_ends(self.run.manifest)
+        seen = {node: {link["ifname"]: link.get("mtu") for link in self.json(node, "ip", "-j", "link", "show")}
+                for node in dict.fromkeys(node for node, _, _ in ends)}
+        _, a, b = self.probe
+        paths = ((LEAF, self.local, self.remote), (REMOTE, self.remote, self.local), ("hosta", a, b), ("hostb", b, a))
+        return {"mtu": {f"{node}:{iface}": seen[node].get(iface) for node, iface, _ in ends},
+                "pmtu": {node: static.cached_mtu(self.json(node, "ip", "-j", "route", "get", dst, "from", src))
+                         for node, src, dst in paths}}
+
     def underlay_plan(self, expect: probe.Outcome, actions: list[Action], failed: list[Uplink], extra=()) -> Plan:
         survivors = [u for u in self.uplinks if u not in failed]
 
@@ -319,11 +345,69 @@ def plan_overlay_peer(lab: FaultRun) -> Plan | None:
     return Plan("uninterrupted", [action], during, after)
 
 
+def static_plan(lab: FaultRun, node: str, read: Callable[[], object], baseline: object, faulted: object,
+                actions: list[Action], cleanup: tuple[tuple[str, tuple[str, ...]], ...] = (),
+                changed: Callable[[object], bool] | None = None) -> Plan | None:
+    if not lab.poll_check("fault.state.before", node, baseline, read, deadline=0):
+        return None
+
+    def during() -> None:
+        lab.poll_check("fault.state.during", node, faulted, read, ok=changed)
+        first = len(lab.checks)
+        fault_wire.observe(lab, lab.scenario)
+        if not any(c["id"].startswith("fault.wire.") for c in lab.checks[first:]):
+            lab.add("fault.observer", False, node, "the wire observer records fault.wire.* checks", "none recorded")
+
+    return Plan("outage", actions, during, lambda: lab.poll_check("fault.state.after", node, baseline, read), cleanup)
+
+
+def plan_flood_entry(lab: FaultRun) -> Plan | None:
+    vxlan = lab.static["vxlan"]
+    row = (ZERO_MAC, "dev", vxlan, "dst", lab.remote)
+    baseline = static.baseline_tunnels(lab.run.manifest, LEAF)
+    faulted = {**baseline, vxlan: {**baseline[vxlan], "flood": []}}
+    return static_plan(lab, LEAF, lambda: lab.tunnels(LEAF), baseline, faulted,
+                       [Action(LEAF, ("bridge", "fdb", "del", *row), ("bridge", "fdb", "append", *row))])
+
+
+def plan_vni_mismatch(lab: FaultRun) -> Plan | None:
+    m, s = lab.run.manifest, lab.static
+    vxlan, spare = static.tunnel_names(m)
+    baseline = static.baseline_tunnels(m, REMOTE)
+    tunnel, mac = baseline[vxlan], static.spare_mac()
+    faulted = {vxlan: {**tunnel, "up": False}, spare: {**tunnel, "vni": m["vni"] + 1}}
+    add = ("ip", "link", "add", spare, "address", mac, "mtu", str(tunnel["mtu"]), "master", s["bridge"], "type", "vxlan",
+           "id", str(m["vni"] + 1), "local", lab.remote, "dstport", str(s["port"]), "nolearning", "df", s["df"])
+    # Deleting the side device also removes its flood entry and port settings.
+    actions = [Action(REMOTE, add, ("ip", "link", "del", "dev", spare), owned=lambda: lab.owns(REMOTE, spare, mac)),
+               Action(REMOTE, ("bridge", "fdb", "append", ZERO_MAC, "dev", spare, "dst", lab.local)),
+               Action(REMOTE, ("ip", "link", "set", "dev", spare, "up", "type", "bridge_slave", "learning", "off")),
+               Action(REMOTE, ("ip", "link", "set", "dev", vxlan, "down"), ("ip", "link", "set", "dev", vxlan, "up"))]
+    return static_plan(lab, REMOTE, lambda: lab.tunnels(REMOTE), baseline, faulted, actions)
+
+
+def plan_mtu_too_small(lab: FaultRun) -> Plan | None:
+    ends = static.fabric_ends(lab.run.manifest)
+    lowered = static.access_mtu(lab.run.manifest, LEAF)
+    actions = [Action(node, ("ip", "link", "set", "dev", iface, "mtu", str(lowered)),
+                      ("ip", "link", "set", "dev", iface, "mtu", str(mtu))) for node, iface, mtu in ends]
+    flushed = (LEAF, REMOTE, "hosta", "hostb")
+    baseline = {"mtu": {f"{node}:{iface}": mtu for node, iface, mtu in ends}, "pmtu": dict.fromkeys(flushed)}
+    lowered_mtus, learned = dict.fromkeys(baseline["mtu"], lowered), [None, lowered - VXLAN_IPV4_OVERHEAD]
+    faulted = {"mtu": lowered_mtus, "pmtu": {"hosta": learned, "others": "recorded"}}
+    nodes = ",".join(sorted({node for node, _, _ in ends} | set(flushed)))
+    return static_plan(lab, nodes, lab.mtus, baseline, faulted, actions, tuple((node, FLUSH_PMTU) for node in flushed),
+                       changed=lambda seen: seen.get("mtu") == lowered_mtus and seen.get("pmtu", {}).get("hosta") in learned)
+
+
 SCENARIOS: dict[str, Callable[[FaultRun], Plan | None]] = {
     "active-uplink-down": plan_active_uplink,
     "both-uplinks-down": plan_both_uplinks,
     "spine-down": plan_spine,
     "overlay-peer-down": plan_overlay_peer,
+    "flood-entry-down": plan_flood_entry,
+    "vni-mismatch": plan_vni_mismatch,
+    "mtu-too-small": plan_mtu_too_small,
 }
 
 
@@ -425,7 +509,7 @@ def fault(run: Run, scenario: str) -> list[dict]:
     with _handling(_interrupt, signal.SIGTERM):
         try:
             node, src, dst = lab.probe
-            streams["probe"] = probe.Stream(run, node, src, dst, lab.dir / "probe.log")
+            streams["probe"] = probe.Stream(run, node, src, dst, lab.dir / "probe.log", lab.payload, lab.pmtu)
             lab.origin = lab.since = streams["probe"].marks["start"]
             if lab.control:
                 node, src, dst = lab.control

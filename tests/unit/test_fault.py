@@ -9,6 +9,7 @@ import pytest
 
 from scripts import fault, fault_probe
 from scripts.fault import fault as run_fault
+from scripts.runtime import LINK_FAULTS
 
 UPLINKS = {"eth1": ("spine1", "eth1", "10.0.0.0"), "eth2": ("spine2", "eth1", "10.0.0.2")}
 RRS = ("10.255.0.1", "10.255.0.2")
@@ -471,7 +472,7 @@ def forwarding(checks):
 
 
 @pytest.mark.parametrize("overlay", ["none", "ibgp"])
-@pytest.mark.parametrize("scenario", fault.SCENARIOS.keys() - {"overlay-peer-down"})
+@pytest.mark.parametrize("scenario", LINK_FAULTS)
 def test_every_link_repair_proves_each_uplink_forwards_between_the_vteps(fabric, overlay, scenario):
     fabric.manifest = manifest(overlay)
     checks = by_id(run_fault(fabric, scenario))
