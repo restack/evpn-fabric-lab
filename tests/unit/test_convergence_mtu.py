@@ -69,14 +69,21 @@ def test_first_drop_can_precede_injected_mark_and_cache_rejects_later_requests(t
     assert seen["inner_outer_bytes"] == [[148, 198], [mtu, mtu + 50]]
 
 
-def test_no_cached_error_required_and_control_can_take_another_path(tmp_path):
+def test_no_cached_error_required(tmp_path):
     taps = trial()
     del taps[SOURCE][4.11]
-    taps["leaf1-eth2"][4] = taps[NEAR].pop(4)
-    taps["leaf2-eth2"][4] = taps[FAR].pop(4)
     expected, seen = judge(tmp_path, taps)
     assert seen == expected
     assert seen["inner_mtu"] == []
+
+
+def test_only_small_requests_on_the_reduced_path_can_prove_the_mtu_contrast(tmp_path):
+    taps = trial()
+    taps["leaf1-eth2"][4] = taps[NEAR].pop(4)
+    taps["leaf2-eth2"][4] = taps[FAR].pop(4)
+    expected, seen = judge(tmp_path, taps)
+    assert seen != expected
+    assert seen["control"] == 0
 
 
 @pytest.mark.parametrize("bad", [

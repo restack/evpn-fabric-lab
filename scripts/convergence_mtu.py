@@ -105,6 +105,8 @@ def judge(manifest: dict, directory: Path, spine: str, timing: dict) -> tuple[di
         elif stage == "fault":
             if host == a:
                 attempts[key] = _ethernet(frame).payload
+        elif stage == "control" and iface != port:
+            continue
         elif host == a:
             sent.add((stage, key))
         else:
