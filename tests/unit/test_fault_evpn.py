@@ -1,4 +1,5 @@
 import copy
+import itertools
 import json
 
 import pytest
@@ -207,6 +208,10 @@ def lab(tmp_path, manifest, scenario):
     return fault.FaultRun(Net(tmp_path, manifest), scenario)
 
 
+def retry(run):
+    return fault.FaultRun(run.run, run.scenario)
+
+
 def mismatch(run):
     value = run.checks[-1]["observed"]["value"]
     return value.get("error") or value["mismatch"]
@@ -218,20 +223,17 @@ def test_each_fault_moves_from_baseline_to_its_own_state_and_back(tmp_path, rend
     m = rendered if inventory == "rendered" else alternative(rendered)
     run = lab(tmp_path, m, scenario)
     assert fault_evpn.check_state(run, "before"), mismatch(run)
-    assert not fault_evpn.check_state(run, "during")
+    assert not fault_evpn.check_state(retry(run), "during")
     run.run.apply(scenario, fault_evpn.alt_rt(m["evpn"]))
     assert fault_evpn.check_state(run, "during"), mismatch(run)
-    assert not fault_evpn.check_state(run, "after")
+    assert not fault_evpn.check_state(retry(run), "after")
     run.run.__init__(run.run.path, m)
     assert fault_evpn.check_state(run, "after"), mismatch(run)
-    assert [c["id"] for c in run.checks] == [f"fault.state.{p}" for p in ("before", "during", "during", "after", "after")]
+    assert [c["id"] for c in run.checks] == [f"fault.state.{p}" for p in ("before", "during", "after")]
 
 
-@pytest.mark.parametrize("scenario", SCENARIOS)
-@pytest.mark.parametrize("other", SCENARIOS)
+@pytest.mark.parametrize("scenario,other", list(itertools.permutations(SCENARIOS, 2)))
 def test_no_fault_passes_for_another(tmp_path, rendered, scenario, other):
-    if other == scenario:
-        pytest.skip("same fault")
     run = lab(tmp_path, rendered, scenario)
     run.run.apply(other, fault_evpn.alt_rt(rendered["evpn"]))
     assert not fault_evpn.check_state(run, "during")
@@ -264,6 +266,7 @@ def test_vtep_withdrawal_requires_both_spines_and_the_router_id_anchor(tmp_path,
     assert not fault_evpn.check_state(run, "during")
     assert list(mismatch(run)) == [t2]
     assert mismatch(run)[t2]["observed"][0] | {"valid": False, "accessible": False} == mismatch(run)[t2]["expected"][0]
+    run = retry(run)
     run.run.patches = {("leaf1", "ip -j route show"): lambda routes: [r for r in routes if r["dst"] != "10.255.0.12"]}
     assert not fault_evpn.check_state(run, "during")
     assert mismatch(run) == {"leaf1/routes/10.255.0.12/32": {"expected": [["10.0.0.0", "eth1"], ["10.0.0.2", "eth2"]],
@@ -392,11 +395,15 @@ def test_saves_compared_views_and_raw_responses(tmp_path, rendered):
     check = run.checks[-1]
     assert check["node"] == "leaf1,leaf2,spine1,spine2"
     assert check["observed"]["value"] == {"error": "spine2: `vtysh` exited 1: daemon down"}
-    folder = run.dir / "fault.state.before"
-    assert (folder / "spine2" / "show-bgp-l2vpn-evpn-route-detail-json.err").read_text().startswith("spine2:")
-    assert json.loads((folder / "observed.json").read_text()) is None
+    failed = run.dir / "fault.state.before"
+    error = failed / "spine2" / "show-bgp-l2vpn-evpn-route-detail-json.err"
+    assert error.read_text().startswith("spine2:")
+    assert json.loads((failed / "observed.json").read_text()) is None
     run.run.fail = {}
+    run = retry(run)
     assert fault_evpn.check_state(run, "before")
+    assert error.read_text().startswith("spine2:")
+    folder = run.dir / "fault.state.before"
     check = run.checks[-1]
     assert check["evidence"] == run.rel("fault.state.before.json")
     assert check["expected"] == {"view": run.rel("fault.state.before/expected.json"), "mismatch": {}}
@@ -407,6 +414,34 @@ def test_saves_compared_views_and_raw_responses(tmp_path, rendered):
             "leaf2/show-bgp-vni-10010-json.json"} <= raw
     assert len(raw) == len(run.run.calls) // 2 == 24
     assert json.loads((folder / "leaf1" / "show-evpn-vni-10010-json.json").read_text())["numRemoteVteps"] == 1
+
+
+def files(root):
+    return {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+
+def test_a_repeated_phase_keeps_the_first_evidence_and_fails_closed(tmp_path, rendered):
+    run = lab(tmp_path, rendered, "rt-mismatch")
+    assert fault_evpn.check_state(run, "before"), mismatch(run)
+    saved, calls = files(run.dir), len(run.run.calls)
+    assert {"fault.state.before.json", "fault.state.before/expected.json", "fault.state.before/observed.json"} <= set(saved)
+    assert not fault_evpn.check_state(run, "before")
+    assert files(run.dir) == saved
+    assert len(run.run.calls) == calls
+    assert run.checks[-1]["evidence"] == run.rel("fault.state.before")
+
+
+@pytest.mark.parametrize("target", ["directory", "dangling"])
+def test_a_symlinked_phase_folder_is_never_written_through(tmp_path, rendered, target):
+    run = lab(tmp_path, rendered, "vtep-withdraw")
+    outside = tmp_path / "outside"
+    if target == "directory":
+        outside.mkdir()
+    (run.dir / "fault.state.during").symlink_to(outside, target_is_directory=True)
+    assert not fault_evpn.check_state(run, "during")
+    assert not outside.exists() or list(outside.iterdir()) == []
+    assert (run.dir / "fault.state.during").is_symlink()
+    assert run.run.calls == [] and [path.name for path in run.dir.iterdir()] == ["fault.state.during"]
 
 
 def test_polls_until_the_withdrawal_lands(tmp_path, rendered, monkeypatch):

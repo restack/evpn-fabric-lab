@@ -3,7 +3,6 @@ from __future__ import annotations
 import copy
 import json
 import re
-import shutil
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -433,7 +432,11 @@ def check_state(lab: FaultRun, phase: Phase) -> bool:
 
     check_id, fab = f"fault.state.{phase}", Fabric.of(lab)
     folder = lab.dir / check_id
-    shutil.rmtree(folder, ignore_errors=True)
+    try:
+        folder.mkdir()
+    except FileExistsError:
+        return lab.add(check_id, False, fab.local, "one measurement of each phase per fault run",
+                       {"error": f"{lab.rel(check_id)} already exists"}, evidence=lab.rel(check_id))
     try:
         expected = expect(fab, lab.scenario, phase)
     except ValueError as exc:
