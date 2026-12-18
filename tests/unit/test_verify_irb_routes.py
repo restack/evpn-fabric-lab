@@ -228,10 +228,13 @@ ABSENCE_FAULTS = {
     "a-route": type5_extra,
     "no-prefix-counter": lambda responses, node: responses[node, TYPE5].pop("numPrefix"),
     "no-path-counter": lambda responses, node: responses[node, TYPE5].pop("numPaths"),
+    "null-counter": lambda responses, node: responses[node, TYPE5].update(numPrefix=None),
     "string-counter": lambda responses, node: responses[node, TYPE5].update(numPaths="0"),
+    "false-counters": lambda responses, node: responses[node, TYPE5].update(numPrefix=False, numPaths=False),
     "unlisted-route": lambda responses, node: responses[node, TYPE5].update(numPrefix=1, numPaths=1),
     "unlisted-path": lambda responses, node: responses[node, TYPE5].update(numPaths=1),
     "unreadable": lambda responses, node: responses.update({(node, TYPE5): "% Unknown command: type 5"}),
+    "list-table": lambda responses, node: responses.update({(node, TYPE5): []}),
 }
 
 
@@ -250,6 +253,13 @@ def test_external_fabric_carries_only_the_approved_type5(tmp_path, node):
     responses = healthy(EXTERNAL)
     type5_extra(responses, node)
     assert failed(run_checks(tmp_path, EXTERNAL, responses)) == [("irb.type5-routes", node)]
+
+
+@pytest.mark.parametrize("counters", [{"numPrefix": True, "numPaths": True}, {"numPrefix": 1, "numPaths": "1"}])
+def test_a_listed_type5_needs_integer_counters(tmp_path, counters):
+    responses = healthy(EXTERNAL)
+    responses["spine1", TYPE5].update(counters)
+    assert failed(run_checks(tmp_path, EXTERNAL, responses)) == [("irb.type5-routes", "spine1")]
 
 
 def test_the_approved_type5_must_be_under_the_border_l3_rd(tmp_path):

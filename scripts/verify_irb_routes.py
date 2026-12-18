@@ -23,8 +23,20 @@ def checks(session: Session) -> list[dict]:
     return results
 
 
+def _object(value: Any, what: str) -> dict:
+    if not isinstance(value, dict):
+        raise TypeError(f"{what} is a JSON {type(value).__name__}, not an object")
+    return value
+
+
+def _counted(reply: dict, listed: dict[str, int], what: str) -> None:
+    counts = {key: reply.get(key) for key in listed}
+    if not all(type(count) is int for count in counts.values()) or counts != listed:
+        raise ValueError(f"{what} counters {counts} disagree with the {listed} it lists")
+
+
 def _evpn_table(session: Session, node: str, route_type: int) -> dict[str, dict[str, list[dict]]]:
-    table = session.vtysh(node, f"show bgp l2vpn evpn route detail type {route_type} json")
+    table = _object(session.vtysh(node, f"show bgp l2vpn evpn route detail type {route_type} json"), "EVPN table")
     routes = {
         rd: {
             prefix: [path for group in route["paths"] for path in (group if isinstance(group, list) else [group])]
@@ -39,9 +51,7 @@ def _evpn_table(session: Session, node: str, route_type: int) -> dict[str, dict[
         "numPrefix": sum(map(len, routes.values())),
         "numPaths": sum(len(paths) for found in routes.values() for paths in found.values()),
     }
-    counts = {key: table.get(key) for key in listed}
-    if counts != listed:
-        raise ValueError(f"type {route_type} table counters {counts} disagree with the {listed} it lists")
+    _counted(table, listed, f"type {route_type} table")
     return routes
 
 
