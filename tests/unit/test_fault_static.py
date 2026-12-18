@@ -228,6 +228,50 @@ def saved(fabric, name, scenario="flood-entry-down"):
     return json.loads(next((fabric.path / "faults" / scenario).glob(f"*/{name}")).read_text())
 
 
+DST = {"probe": HOST["hostb"], "control": VTEP["leaf2"]}
+
+
+def assert_replays(fabric):
+    for name, dst in DST.items():
+        data = saved(fabric, f"{name}.json")
+        timing = data["timing"]
+        probes = fault_probe.parse_ping((fabric.path / data["log"]).read_text(), dst, timing["wall_minus_monotonic_s"])
+        assert json.loads(json.dumps(fault_probe.assess(probes, timing["marks"], timing["expect"]))) == data["result"]
+
+
+class Stopped(fault_probe.Stream):
+    def __init__(self, lab, name, node, wall_minus_monotonic, marks):
+        self.node, self.dst, self.log, self.exited_early = node, DST[name], lab.dir / f"{name}.log", None
+        self.wall_minus_monotonic, self.marks = wall_minus_monotonic, marks
+
+    def write(self, sends, replied):
+        stamp = self.wall_minus_monotonic + 0.00005
+        self.log.write_text("".join(f"[{t + stamp:.6f}] 128 bytes from {self.dst}: icmp_seq={seq} ttl=63 time=0.050 ms\n"
+                                    for seq, t in enumerate(sends, 1) if replied(t)) + f"\n{len(sends)} packets transmitted\n")
+
+    def stop(self):
+        pass
+
+
+def test_each_stream_saves_its_own_clock_and_the_shared_phases_that_replay_sub_millisecond_boundaries(tmp_path):
+    lab = fault.FaultRun(Lab02(tmp_path), "flood-entry-down")
+    t0, wall = 7000.0, 1797558136.974125
+    phases = {"inject": t0 + 2.0, "injected": t0 + 2.03, "repair": t0 + 6.0, "repaired": t0 + 6.03}
+    tenant = Stopped(lab, "probe", "hosta", wall, {"start": t0, **phases, "stop": t0 + 9.0, "drift": 1e-06})
+    vtep = Stopped(lab, "control", "leaf1", wall - 0.0004, {"start": t0 + 0.0006, "stop": t0 + 9.0313, "drift": 0.0})
+    tenant.write([t0 + 0.024 + 0.1 * i for i in range(90)], lambda t: not phases["inject"] <= t < phases["repair"])
+    vtep.write([phases["repair"] - 0.0002 - 0.1 * i for i in range(59, -1, -1)]
+               + [vtep.marks["stop"] + 0.0001 - 0.1 * i for i in range(29, -1, -1)], lambda t: True)
+    fault._record(lab, {"probe": tenant, "control": vtep}, drop_flood(lab))
+    timing = {name: saved(lab.run, f"{name}.json")["timing"] for name in DST}
+    assert timing == {"probe": {"wall_minus_monotonic_s": wall, "marks": tenant.marks, "expect": "outage"},
+                      "control": {"wall_minus_monotonic_s": wall - 0.0004, "marks": {**vtep.marks, **phases},
+                                  "expect": "uninterrupted"}}
+    assert_replays(lab.run)
+    windows = saved(lab.run, "control.json")["result"]
+    assert [windows[w][2]["probes"] for w in ("baseline", "fault", "repair")] == [20, 40, 29]
+
+
 def test_the_vtep_control_runs_beside_the_tenant_outage_on_the_same_marks(lab02, stub):
     checks = by_id(run_fault(lab02, "flood-entry-down"))
     assert not failed(checks.values())
@@ -242,6 +286,7 @@ def test_the_vtep_control_runs_beside_the_tenant_outage_on_the_same_marks(lab02,
     assert [s.argv[-2:] for s in lab02.streams.values()] == [[HOST["hosta"], HOST["hostb"]], [VTEP["leaf1"], VTEP["leaf2"]]]
     assert all(s.stopped.is_set() for s in lab02.streams.values())
     assert saved(lab02, "control.json")["log"].endswith("control.log")
+    assert_replays(lab02)
 
 
 def test_control_loss_during_the_fault_fails_only_the_control(lab02, stub):
@@ -303,6 +348,7 @@ def test_a_signal_while_stopping_the_tenant_stream_still_stops_the_control(lab02
     assert all(s.stopped.is_set() for s in lab02.streams.values()) and lab02.tunnel_up()
     checks = by_id(saved(lab02, "checks.json"))
     assert checks["fault.restore"]["passed"] and "fault.control.repair" in checks
+    assert_replays(lab02)
 
 
 FLUSH = ("ip", "route", "flush", "cache")

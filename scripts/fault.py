@@ -491,9 +491,11 @@ def _record(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan | None) 
         expect = {"probe": plan.expect if plan else "recover", "control": "uninterrupted"}
         phases = {k: v for k, v in streams["probe"].marks.items() if k in PHASES} if streams else {}
         for name, s in streams.items():
-            result = probe.assess(s.probes(), {**s.marks, **phases}, expect[name])
+            timing = {"wall_minus_monotonic_s": s.wall_minus_monotonic, "marks": {**s.marks, **phases}, "expect": expect[name]}
+            result = probe.assess(s.probes(), timing["marks"], timing["expect"])
             exited = s.exited_early
-            evidence = lab.save(f"{name}.json", {"log": lab.rel(f"{name}.log"), "exited_early": exited, "result": result})
+            evidence = lab.save(f"{name}.json", {"log": lab.rel(f"{name}.log"), "exited_early": exited, "result": result,
+                                                 "timing": timing})
             for window, (passed, expected, observed) in result.items():
                 lab.add(f"fault.{name}.{window}", passed and exited is None, s.node,
                         {**expected, "ping_exit_before_stop": None}, {**observed, "ping_exit_before_stop": exited},
