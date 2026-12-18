@@ -377,3 +377,21 @@ def test_capture_fails_closed_on_any_capture_it_cannot_account_for(listening, da
 
     assert observed.items() <= status.items()
     assert status["complete"] is False
+
+
+@pytest.mark.parametrize("decoder,wrap", [(decode_wire, tunnel), (decode_access, lambda x: x)])
+@pytest.mark.parametrize("ihl", [5, 7])
+@pytest.mark.parametrize("difference", [-1, 0, 1])
+def test_numbered_udp_probe_needs_exact_datagram_lengths(decoder, wrap, ihl, difference):
+    data = b"mh-unicast-46001"
+    udp = struct.pack("!HHHH", 46001, 45100, len(data) + 8 + difference, 0) + data
+    frame = tagged(ether(A["mac"], B["mac"], ipv4(B["ip"], A["ip"], 17, udp, ihl=ihl)))
+    packet = decoder(wrap(frame + b"padding"), with_payload=True)
+    if difference:
+        assert "udp_payload" not in packet
+    else:
+        assert (packet["udp_src"], packet["udp_dst"], packet["udp_payload"]) == (46001, 45100, data.hex())
+        assert "udp_payload" not in decoder(wrap(frame))
+        assert "udp_payload" not in decoder(wrap(frame[:-1]), with_payload=True)
+        fragment = ether(A["mac"], B["mac"], ipv4(B["ip"], A["ip"], 17, udp, flags=MF))
+        assert "udp_payload" not in decoder(wrap(fragment), with_payload=True)

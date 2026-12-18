@@ -109,6 +109,7 @@ assert sys.argv[sys.argv.index("-s") + 1] == "0"
 assert sys.argv[sys.argv.index("-w") + 1] == "-"
 assert all(x in " ".join(sys.argv) for x in ("icmp", "arp", "4789", "0x3fff"))
 directory = Path(__file__).parent
+(directory / (iface + ".filter")).write_text(sys.argv[-1])
 
 def stop(*args):
     print("4096 packets captured", file=sys.stderr)
@@ -180,3 +181,11 @@ def test_early_clean_exit_is_not_a_healthy_capture(tmp_path, run):
             pytest.fail("one tcpdump exited before the others started")
     assert not capture.status["leaf1-early"]["complete"]
     assert capture.status == status(tmp_path, taps)
+
+
+def test_additional_udp_capture_is_opt_in(tmp_path, run):
+    directory = tmp_path / "proof"
+    with Capture(run, directory, TAPS):
+        assert "45100" not in (tmp_path / "eth1.filter").read_text()
+    with Capture(run, directory, TAPS, udp_port=45100):
+        assert "udp port 45100" in (tmp_path / "eth1.filter").read_text()

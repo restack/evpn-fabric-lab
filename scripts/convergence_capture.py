@@ -112,7 +112,8 @@ wait "$pid"
 
 
 class Capture:
-    def __init__(self, run: Run, directory: Path, taps: Taps):
+    def __init__(self, run: Run, directory: Path, taps: Taps, *, udp_port: int | None = None):
+        self.bpf = _BPF if udp_port is None else f"{_BPF} or udp port {udp_port}"
         self.run, self.directory, self.taps = run, directory, taps
         self.status: dict[str, dict] = {}
         self._procs: dict[str, subprocess.Popen] = {}
@@ -128,7 +129,7 @@ class Capture:
                 if key in self._procs:
                     raise ValueError(f"duplicate capture tap {key}")
                 argv = ["docker", "exec", "-i", self.run.container(node), "sh", "-c", _CAPTURE, "sh",
-                        "tcpdump", "-i", iface, "-nn", "-s", "0", "--immediate-mode", "-U", "-w", "-", _BPF]
+                        "tcpdump", "-i", iface, "-nn", "-s", "0", "--immediate-mode", "-U", "-w", "-", self.bpf]
                 with (
                     handle_termination(defer=True),
                     (self.directory / f"{key}.pcap").open("wb") as out,

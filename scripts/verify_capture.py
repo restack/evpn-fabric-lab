@@ -214,6 +214,10 @@ def _payload(ethertype: int, body: bytes, with_ttl: bool, with_payload: bool) ->
     packet = {"kind": f"ipv4-proto-{ip.proto}", "inner_src": ip.src, "inner_dst": ip.dst, "inner_len": ip.length, "inner_df": ip.df}
     if with_ttl:
         packet["inner_ttl"] = ip.ttl
+    if with_payload and ip.proto == 17 and not ip.fragmented and len(ip.payload) >= 8:
+        src, dst, length = struct.unpack_from("!HHH", ip.payload)
+        if 8 <= length <= len(ip.payload) and length == ip.length - (body[0] & 0x0F) * 4:
+            packet.update(udp_src=src, udp_dst=dst, udp_payload=ip.payload[8:length].hex())
     if ip.proto == 1 and len(ip.payload) >= 8 and not ip.fragmented:
         kind, code, _, identifier, seq = struct.unpack_from("!BBHHH", ip.payload)
         if code == 0 and kind in (0, 8):
