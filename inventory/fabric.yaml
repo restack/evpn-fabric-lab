@@ -33,3 +33,20 @@ reserved:
     leaf3: {asn: 65104, router_id: 10.255.0.14, vtep: 10.254.0.14}
     ce1: {asn: 65201, router_id: 10.255.0.21}
   subnets: [10.0.0.8/31, 10.0.0.10/31, 10.0.0.12/31, 10.0.0.14/31, 10.1.0.0/31]
+
+irb:
+  vrf: {name: tenant-a, table: 1001, l3vni: 50001, l3vlan: 4001}
+  rmac: {leaf1: "02:00:00:00:04:01", leaf2: "02:00:00:00:04:02", border1: "02:00:00:00:04:03"}
+  anycast_mac: "02:00:00:00:00:0a"
+  segment: {vlan: 20, vni: 10020, subnet: 192.168.20.0/24, host: hostb, ip: 192.168.20.12}
+  links:
+    - {a: spine1, a_if: eth3, b: border1, b_if: eth1, subnet: 10.0.0.8/31}
+    - {a: spine2, a_if: eth3, b: border1, b_if: eth2, subnet: 10.0.0.10/31}
+    - {a: border1, a_if: eth3, b: ce1, b_if: eth1, subnet: 10.1.0.0/31}
+  external:
+    border: border1
+    ce: ce1
+    approved: 203.0.113.0/24
+    rejected: 198.51.100.0/24
+    border_mac: "02:00:00:00:04:04"
+    ce_mac: "02:00:00:00:04:05"

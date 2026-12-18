@@ -172,21 +172,23 @@ def _node(name: Any, spec: Any) -> Router | Host:
     return Host(name, **values) if role == "host" else Router(name, role, **values)
 
 
-def _links(specs: Any, nodes: dict[str, Router | Host], fabric_mtu: int, access_mtu: int) -> tuple[Link, ...]:
+def _links(
+    specs: Any, nodes: dict[str, Router | Host], fabric_mtu: int, access_mtu: int, field: str = "links"
+) -> tuple[Link, ...]:
     links, ports = [], set()
-    for index, spec in enumerate(_list(specs, "links")):
-        where = f"links[{index}]"
+    for index, spec in enumerate(_list(specs, field)):
+        where = f"{field}[{index}]"
         for end in ("a", "b"):
             name = _mapping(spec, where).get(end)
             if not isinstance(name, str) or name not in nodes:
                 raise ValueError(f"{where}.{end}: unknown node {name!r}")
         roles = (nodes[spec["a"]].role, nodes[spec["b"]].role)
-        if roles == ("spine", "leaf"):
+        if roles in (("spine", "leaf"), ("leaf", "ce")):
             _fields(spec, where, ("a", "a_if", "b", "b_if", "subnet"))
             subnet = _ip(spec["subnet"], f"{where}.subnet", IPv4Network)
             if subnet.prefixlen != 31:
                 raise ValueError(f"{where}.subnet: expected a /31, got {subnet}")
-            mtu = fabric_mtu
+            mtu = fabric_mtu if roles[1] == "leaf" else access_mtu
         elif roles == ("leaf", "host"):
             _fields(spec, where, ("a", "a_if", "b", "b_if"))
             subnet, mtu = None, access_mtu
@@ -202,7 +204,7 @@ def _links(specs: Any, nodes: dict[str, Router | Host], fabric_mtu: int, access_
 
 
 def parse_inventory(data: Any) -> Fabric:
-    top = _fields(data, "inventory", ("overlay", "segment", "mtu", "nodes", "links", "reserved"))
+    top = _fields(data, "inventory", ("overlay", "segment", "mtu", "nodes", "links", "reserved"), ("irb",))
     overlay = _fields(top["overlay"], "overlay", ("asn", "local_preference"))
     overlay_asn = _int(overlay["asn"], "overlay.asn", 1, RT_ASN_MAX)
     local_preference = _int(overlay["local_preference"], "overlay.local_preference", 0, 4294967295)
