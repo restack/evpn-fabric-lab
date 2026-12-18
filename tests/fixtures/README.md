@@ -139,6 +139,18 @@ done
 jq '.outputs' "$R/foreign-import/both.json" > tests/fixtures/tenants/foreign-import.json
 ```
 
+## Lab 07 MAC move
+
+[`convergence/move.tar.xz`](convergence/move.tar.xz) contains the complete injection directory from run `8e29574ce4fd` at `1c822d5`. The [walkthrough](../../labs/07-failure-convergence/README.md) reads the final poll in each phase and follows the echo packets on both attachments of host F. The [replay tests](../unit/test_convergence_recordings.py) check both streams against the pcaps and the state changes against the router replies.
+
+To rebuild it with GNU tar, set `run` to the original run directory.
+
+```bash
+LC_ALL=C tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --mode='u=rwX,go=rX' \
+    -cJf tests/fixtures/convergence/move.tar.xz -C "${run:?set run to the original 8e29574ce4fd directory}" \
+    faults/mac-move/20261218T165304Z-8wcqyc7n
+```
+
 ## Lab 07 uplink cut
 
 [`convergence/uplink.tar.xz`](convergence/uplink.tar.xz) preserves the complete injection directory from run `itfa04c5627c` at `0cdb5ee`. Both baseline verifications passed. The [replay test](../unit/test_convergence_recordings.py) checks the captures, clocks, ping logs, raw router replies, fault commands and restoration. [Trace request 24 and its missing reply](../../labs/07-failure-convergence/measurements.md#where-did-reply-24-stop).

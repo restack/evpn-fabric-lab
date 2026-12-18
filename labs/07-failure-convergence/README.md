@@ -2,9 +2,15 @@
 
 When host F moves to another VTEP, which packet first takes the new path? Compare the Type 2 route on leaf1 with the kernel forwarding database (FDB) and the captured echo requests.
 
-[Prepare the host](../../README.md#prepare-the-host). Use the default inventory on an isolated Linux host. Install `jq` for the offline steps. Start a dedicated Bash shell at the repository root and run the blocks in order. The shell exits on failure.
+Start a Bash shell at the repository root with `jq` installed. To follow the [recorded move](../../tests/fixtures/README.md#lab-07-mac-move) offline, extract it with GNU tar and skip to [Match the Type 2 route to the FDB](#match-the-type-2-route-to-the-fdb).
+
+```sh
+run=$(mktemp -d) && tar -xJf tests/fixtures/convergence/move.tar.xz -C "$run"
+```
 
 ## Move F from leaf2 to border1
+
+For a live run, [prepare an isolated Linux host](../../README.md#prepare-the-host). Use the default inventory and a dedicated Bash shell. The shell exits on failure.
 
 The two [routed tenants](../05-multi-tenancy/README.md) both send from `192.168.10.11` to `192.168.20.12`. A reaches B in VNI 50001. C reaches D in VNI 50002. The [filtered border](../04-symmetric-irb/README.md) imports only `203.0.113.0/24` from ce1 into tenant-a. Neither tenant should reach `198.51.100.1`.
 
@@ -66,7 +72,7 @@ jq -ce 'first(.[] | select(.remote_vtep == "10.254.0.13" and (.replies_s | lengt
   | {seq, vni, request, request_frames, reply, reply_frames}' "$fault/probe.paths.json"
 ```
 
-Run `f7a4c03e74` recorded these values for `02:00:00:00:07:12` in VNI 10210.
+Run `8e29574ce4fd` recorded these values for `02:00:00:00:07:12` in VNI 10210.
 
 | Phase | Type 2 community | Zebra sequence | Next hop and FDB destination |
 | --- | --- | --- | --- |
@@ -89,9 +95,11 @@ for flow in probe control; do
 done
 ```
 
-Find the first request to `10.254.0.13` in VXLAN over UDP/4789. In the sample run, sequence 25 reached F through border1. The control kept using leaf2. Check `replies_s` for receipt at the sender. A reply visible on one link can still be lost.
+In the recording, request 24 reached the old port on leaf2 and no reply came back. Request 25 used `10.254.0.13` on UDP/4789. Look at frames 2 and 3 in `wire/border1-eth4.pcap` for that request and its reply. Check `replies_s` for receipt at the sender.
 
-The two directions can cross different spines. In the same run's `active-uplink-down` capture, request 99 crossed spine1 and its reply crossed spine2. See [how the lab measures convergence](../../docs/concepts/convergence.md) for the probe deadlines and recovery criteria.
+On the move back, request 45 reached the old port on border1. Request 46 received the first reply through leaf2. The control kept using leaf2 for all 65 requests.
+
+The two directions can cross different spines. In the [recorded uplink cut](measurements.md#where-did-reply-24-stop), request 24 crossed spine2 and its reply left leaf2 toward spine1. See [how the lab measures convergence](../../docs/concepts/convergence.md) for the probe deadlines and recovery criteria.
 
 ## Change the fault
 

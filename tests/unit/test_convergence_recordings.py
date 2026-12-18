@@ -38,6 +38,22 @@ def replay_attempt(tmp_path, manifest, filename, scenario):
     return folder
 
 
+def test_move_changes_the_destination_before_the_first_reply_on_each_attachment(tmp_path, manifest):
+    folder = replay_attempt(tmp_path, manifest, "move.tar.xz", "mac-move")
+    for phase, sequence in (("before", 0), ("during", 1), ("after", 2)):
+        last = json.loads((folder / f"fault.state.{phase}.json").read_bytes())[-1]
+        state = json.loads((tmp_path / last["view"]).read_bytes())
+        assert state["zebra"]["leaf1"]["remoteSequence"] == sequence
+    rows = json.loads((folder / "probe.paths.json").read_bytes())
+    for missed, first, old, new in ((24, 25, "leaf2-eth5", "border1-eth4"), (45, 46, "border1-eth4", "leaf2-eth5")):
+        lost, recovered = rows[missed - 1:first]
+        assert lost["seq"] == missed and lost["request"][-1] == old and not lost["reply"]
+        assert recovered["seq"] == first and recovered["request"][-1] == new
+        assert recovered["reply"][0] == new and recovered["replies_s"]
+    assert all(r["request"][-1] == "leaf2-eth3" and r["replies_s"]
+               for r in json.loads((folder / "control.paths.json").read_bytes()))
+
+
 def test_cut_uplink_loses_the_reply_on_the_old_path(tmp_path, manifest):
     folder = replay_attempt(tmp_path, manifest, "uplink.tar.xz", "active-uplink-down")
     before, lost, recovered = json.loads((folder / "probe.paths.json").read_bytes())[22:25]
