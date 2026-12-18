@@ -78,9 +78,12 @@ ARP_EXCHANGES = {
 }
 ROUTE_KINDS = {
     "overlay.type2-paths": "MAC-only Type 2", "svi.macip-paths": "MAC/IP Type 2", "overlay.type3-paths": "IMET Type 3",
-    "irb.type2-macip": "MAC/IP Type 2", "irb.type5-paths": "IP prefix Type 5",
+    "irb.type2-macip": "MAC/IP Type 2", "irb.type5-paths": "IP prefix Type 5", "tenants.type2": "Type 2",
 }
-CONTROL_FLOWS = {"vtep-withdraw": "router ID control probes", "type5-withdraw": "internal host control probes"}
+CONTROL_FLOWS = {
+    "vtep-withdraw": "router ID control probes", "type5-withdraw": "internal host control probes",
+    "tenant-import-withdraw": "other tenant C to D control probes",
+}
 
 
 def now() -> str:
@@ -602,6 +605,97 @@ def route_line(node: str, check_id: str, prefix: str, rd: str, paths: list) -> s
     )
 
 
+def tenants_gateway_line(node: str, resolution: dict) -> str | None:
+    parts = []
+    for host, frames in resolution.items():
+        match frames:
+            case [{"kind": "arp-request", "src": str(src), "dst": str(dst)},
+                  {"kind": "arp-reply", "src": str(gateway), "dst": str(receiver), "src_mac": str(mac)}] if (
+                gateway == dst and receiver == src
+            ):
+                parts.append(f"{host} ({gateway} at {mac})")
+            case _:
+                return None
+    return f"{node} captured gateway ARP replies for {', '.join(parts)}" if parts else None
+
+
+def tenants_bgp_line(node: str, tenants: dict) -> str | None:
+    parts, empty = [], []
+    for vrf, table in tenants.items():
+        match table:
+            case {"rib": {}, "paths": {}} if table["rib"] == table["paths"] == {}:
+                empty.append(vrf)
+                continue
+            case {"rib": {**rib}, "paths": {**routes}} if routes and routes.keys() == rib.keys():
+                pass
+            case _:
+                return None
+        for prefix, paths in routes.items():
+            if not isinstance(paths, list) or not paths:
+                return None
+            rds, vnis, hops = set(), set(), set()
+            for path in paths:
+                match path:
+                    case {"importedFrom": str(rd), "vni": str(vni), "valid": True, "nexthops": [*nexthops]} if nexthops:
+                        rds.add(rd)
+                        vnis.add(vni)
+                    case _:
+                        return None
+                for hop in nexthops:
+                    match hop:
+                        case {"ip": str(ip), "accessible": True}:
+                            hops.add(ip)
+                        case _:
+                            return None
+            parts.append(f"{prefix} into {vrf} (RD {', '.join(sorted(rds))}, VNI {', '.join(sorted(vnis))}, "
+                         f"{len(paths)} paths via {', '.join(sorted(hops))})")
+    if empty and not parts:
+        return f"{node} has no imported IPv4 BGP routes in {', '.join(empty)}"
+    return f"{node} imported {'; '.join(parts)}" if parts and not empty else None
+
+
+def tenants_wire_line(node: str, streams: dict, seen: dict) -> str | None:
+    if not streams or streams.keys() != seen.keys():
+        return None
+    lines = []
+    for name, stream in streams.items():
+        match stream, seen[name]:
+            case {"host": str(host), "pattern": str(pattern), "hops": {**hops}}, {
+                "echoes": {**echoes}, "mismatched": [], "payloads": {**payloads}
+            } if len(pattern) == 2 and hops and echoes.keys() == hops.keys():
+                pass
+            case _:
+                return None
+        fabric = [leg["request"] for leg in hops.values()
+                  if isinstance(leg, dict) and isinstance(leg.get("request"), dict) and "vni" in leg["request"]]
+        receivers = [tap for tap in hops if not tap.startswith(f"{node} ")]
+        match fabric, receivers:
+            case [{"vni": int(vni), "inner_src": str(src), "inner_dst": str(dst)}], [str(receiver)]:
+                pass
+            case _:
+                return None
+        requests, replies = None, None
+        for legs in echoes.values():
+            match legs:
+                case {"request": [*asked], "reply": [*answered]} if asked:
+                    if requests is None:
+                        requests, replies = asked, answered
+                    if (asked, answered) != (requests, replies):
+                        return None
+                case _:
+                    return None
+        if replies not in ([], requests) or not all(isinstance(seq, int) for seq in requests):
+            return None
+        if set(payloads) != {str(seq) for seq in requests}:
+            return None
+        if not all(isinstance(payload, str) and len(payload) == 112 and payload[32:] == pattern * 40
+                   for payload in payloads.values()):
+            return None
+        lines.append(f"{node} matched {name} pattern {pattern} from {host} ({src}) to {dst} at {receiver} in VNI {vni}: "
+                     f"{len(requests)} requests, {len(replies)} replies at each of {len(echoes)} capture points")
+    return "\n  ".join([*lines, "No mismatched or stray packets were observed in the capture window"])
+
+
 def irb_outage(expected: dict, window: dict) -> str:
     match expected, window:
         case {"settle_s": float(settle)}, {"dark": {"lost": int(lost), "probes": int(count)}}:
@@ -660,7 +754,7 @@ def observation(check: dict, lab: str, scenario: str | None) -> str | None:
             if check["id"].startswith("fault.control."):
                 flow = CONTROL_FLOWS.get(scenario, "VTEP control probes")
             line = f"{node} lost {lost}/{count} {flow} {phase} ({duplicates} duplicates)"
-            if LABS[lab].case and check["id"] == "fault.probe.fault":
+            if (LABS[lab].case or LABS[lab].tenant_case) and check["id"] == "fault.probe.fault":
                 line += irb_outage(check["expected"], window)
             if window.get("recovered") and window.get("recovery_s") is not None:
                 line += f", first sustained reply after {window['recovery_s']:.3f} s"
@@ -718,6 +812,31 @@ def observation(check: dict, lab: str, scenario: str | None) -> str | None:
             match next(iter(routes.items())):
                 case str(prefix), {"rds": [str(rd)], "paths": [*paths]}:
                     return route_line(node, check["id"], prefix, rd, paths)
+        case "tenants.gateway", _, {"gateway": str(gateway), "mac": str(mac), "dev": str(dev), "learned": True}:
+            return f"{node} learned gateway {gateway} at {mac} on {dev}"
+        case "tenants.gateway-arp", _, {"resolution": {**resolution}}:
+            return tenants_gateway_line(node, resolution)
+        case "tenants.vrf-bgp", _, {**tenants}:
+            return tenants_bgp_line(node, tenants)
+        case "tenants.type2", _, {**routes} if node == "leaf1":
+            lines = []
+            for rd, entries in routes.items():
+                if not isinstance(entries, dict):
+                    return None
+                for prefix, paths in entries.items():
+                    if not isinstance(paths, list) or not paths or not all(isinstance(path, dict) for path in paths):
+                        return None
+                    if any(path.get("peer") == "0.0.0.0" for path in paths):
+                        continue
+                    if LABS[lab].tenant_case == "routed" and ":[32]:" not in prefix:
+                        continue
+                    line = route_line(node, check["id"], prefix, rd, paths)
+                    if line is None:
+                        return None
+                    lines.append(line)
+            return "\n  ".join(lines) or None
+        case "tenants.wire.isolation", {"streams": {**streams}}, {"streams": {**seen}, "stray": [], "unpinned": []}:
+            return tenants_wire_line(node, streams, seen)
         case "ce.import", _, {
             "received": {**received}, "accepted": {**accepted}, "rejected_in_vrf": False,
             "counters": {"totalPrefixCounter": int(total), "filteredPrefixCounter": int(filtered)},
@@ -757,14 +876,14 @@ def observation(check: dict, lab: str, scenario: str | None) -> str | None:
         } if LABS[lab].svi and fdb_dst == dst:
             return f"{node} has a HER flood entry to {dst} for VNI {vni} on {dev}"
         case "fault.state.during", _, {"value": {"view": str(view)}} as state if (
-            (LABS[lab].svi or LABS[lab].case) and view.startswith(f"faults/{scenario}/")
+            (LABS[lab].svi or LABS[lab].case or LABS[lab].tenant_case) and view.startswith(f"faults/{scenario}/")
         ):
             line = f"{node} state during the fault is saved in {view}"
             match state:
-                case {"after_s": float(delay), "attempts": int(attempts)} if LABS[lab].case:
+                case {"after_s": float(delay), "attempts": int(attempts)} if LABS[lab].case or LABS[lab].tenant_case:
                     line += f" (matched {delay:.3f} s after injection finished on poll {attempts})"
             return line
-        case "fault.state.after", _, {"after_s": float(delay), "attempts": int(attempts)} if LABS[lab].case:
+        case "fault.state.after", _, {"after_s": float(delay), "attempts": int(attempts)} if LABS[lab].case or LABS[lab].tenant_case:
             return f"{node} matched the restored state {delay:.3f} s after repair began on poll {attempts}"
         case "svi.restore", _, {"events": [*events]} if LABS[lab].svi and (ran := sum(
             isinstance(event, dict) and event.get("ok") is True and "skipped" not in event for event in events

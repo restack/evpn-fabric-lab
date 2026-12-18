@@ -1683,3 +1683,166 @@ def test_make_exports_literal_selector_values(via_environment):
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == list(selectors.values())
+
+
+def tenants_check(check_id, observed, expected=None, node="leaf1"):
+    return {"id": f"tenants.{check_id}", "passed": True, "node": node, "expected": expected or {},
+            "observed": observed, "evidence": f"verify/{check_id}.json"}
+
+
+def tenant_gateway_arp():
+    resolution = {}
+    for host, ip, gateway, mac in (
+        ("hosta", "198.51.100.11", "198.51.100.1", "02:00:00:00:04:01"),
+        ("hostb", "203.0.113.12", "203.0.113.1", "02:00:00:00:04:02"),
+        ("hostc", "198.51.100.11", "198.51.100.1", "02:00:00:00:05:01"),
+        ("hostd", "203.0.113.12", "203.0.113.1", "02:00:00:00:05:02"),
+    ):
+        resolution[host] = [{"kind": "arp-request", "src": ip, "dst": gateway},
+                            {"kind": "arp-reply", "src": gateway, "dst": ip, "src_mac": mac}]
+    return tenants_check("gateway-arp", {"resolution": resolution}, node="leaf1,leaf2")
+
+
+def tenant_bgp():
+    observed = {}
+    for vrf, l2, l3 in (("green", 20020, 50077), ("gold", 20120, 50088)):
+        paths = [{"importedFrom": f"10.255.7.12:{l2}", "vni": f"{l2}/{l3}", "peer": rr,
+                  "valid": True, "nexthops": [{"ip": "10.254.7.12", "accessible": True}]} for rr in RRS]
+        observed[vrf] = {"rib": {"203.0.113.12/32": [{"peer": rr} for rr in RRS]},
+                         "paths": {"203.0.113.12/32": paths}}
+    return tenants_check("vrf-bgp", observed)
+
+
+def tenant_wire(stretched=False):
+    expected, observed = {}, {}
+    for vrf, host, pattern, vni, port in (("green", "hosta", "aa", 50077, "eth7"),
+                                         ("gold", "hostc", "cc", 50088, "eth8")):
+        for kind in ("unicast", "broadcast") if stretched else ("unicast",):
+            name = f"{vrf} {kind}"
+            dst = "198.51.100.255" if kind == "broadcast" else "198.51.100.12"
+            hops = {f"leaf1 {port}": {"request": {}},
+                    "leaf1 eth1+eth2": {"request": {"inner_src": "198.51.100.11", "inner_dst": dst, "vni": vni}},
+                    f"leaf2 {port}": {"request": {}}}
+            expected[name] = {"host": host, "pattern": pattern, "hops": hops}
+            observed[name] = {"echoes": {tap: {"request": [1, 2, 3], "reply": [] if kind == "broadcast" else [1, 2, 3]}
+                                        for tap in hops}, "mismatched": [],
+                              "payloads": {str(seq): "00" * 16 + pattern * 40 for seq in (1, 2, 3)},
+                              "ping": {"transmitted": 3, "received": 0 if kind == "broadcast" else 3}}
+    return tenants_check("wire.isolation", {"streams": observed, "stray": [], "unpinned": []}, {"streams": expected})
+
+
+def test_cli_reports_the_observed_gateway_mac_for_each_overlapping_host(host, monkeypatch, capsys):
+    gateway = tenants_check("gateway", {"gateway": "198.51.100.1", "mac": "02:00:00:00:05:01",
+                                        "dev": "eth9", "learned": True}, node="hostc")
+    assert verify_lines(monkeypatch, capsys, "05-multi-tenancy", [tenant_gateway_arp(), gateway]) == [
+        "leaf1,leaf2 captured gateway ARP replies for hosta (198.51.100.1 at 02:00:00:00:04:01), "
+        "hostb (203.0.113.1 at 02:00:00:00:04:02), hostc (198.51.100.1 at 02:00:00:00:05:01), "
+        "hostd (203.0.113.1 at 02:00:00:00:05:02)",
+        "hostc learned gateway 198.51.100.1 at 02:00:00:00:05:01 on eth9",
+    ]
+
+
+def test_cli_reports_both_vrf_imports_with_distinct_rds_and_vnis(host, monkeypatch, capsys):
+    assert verify_lines(monkeypatch, capsys, "05-multi-tenancy", [tenant_bgp()]) == [
+        "leaf1 imported 203.0.113.12/32 into green (RD 10.255.7.12:20020, VNI 20020/50077, 2 paths via 10.254.7.12); "
+        "203.0.113.12/32 into gold (RD 10.255.7.12:20120, VNI 20120/50088, 2 paths via 10.254.7.12)",
+    ]
+
+
+def test_cli_reports_empty_stretched_vrf_tables(host, monkeypatch, capsys):
+    check = tenants_check("vrf-bgp", {vrf: {"rib": {}, "paths": {}} for vrf in ("green", "gold")}, node="leaf2")
+    assert verify_lines(monkeypatch, capsys, "05-multi-tenancy-stretched", [check]) == [
+        "leaf2 has no imported IPv4 BGP routes in green, gold",
+    ]
+
+
+def test_cli_reports_observed_type2_rts_for_both_tenants(host, monkeypatch, capsys):
+    routes = {}
+    lines = []
+    for l2, l3, mac in ((20020, 50077, "02:00:00:00:10:12"), (20120, 50088, "02:00:00:00:11:12")):
+        prefix = f"[2]:[0]:[48]:[{mac}]:[32]:[203.0.113.12]"
+        check = irb_route("tenants.type2", "leaf1", prefix, f"10.255.7.12:{l2}",
+                          [f"65000:{l2}", f"65000:{l3}"], "02:00:00:00:04:02", "10.254.7.12")
+        routes[f"10.255.7.12:{l2}"] = {prefix: check["observed"][prefix]["paths"]}
+        lines.append(f"leaf1 received Type 2 route {prefix} with RD 10.255.7.12:{l2}, RTs 65000:{l2}, 65000:{l3}, "
+                     "router MAC 02:00:00:00:04:02 and VTEP 10.254.7.12, reflected by 10.255.0.1, 10.255.0.2")
+    assert verify_lines(monkeypatch, capsys, "05-multi-tenancy", [tenants_check("type2", routes)]) == lines
+
+
+@pytest.mark.parametrize("stretched", [False, True])
+def test_cli_reports_each_payload_stream_and_broadcast_without_multiplying_tap_counts(host, monkeypatch, capsys, stretched):
+    name = "05-multi-tenancy-stretched" if stretched else "05-multi-tenancy"
+    lines = verify_lines(monkeypatch, capsys, name, [tenant_wire(stretched)])
+    expected = []
+    for vrf, sender, pattern, vni, port in (("green", "hosta", "aa", 50077, "eth7"), ("gold", "hostc", "cc", 50088, "eth8")):
+        expected.append(f"leaf1 matched {vrf} unicast pattern {pattern} from {sender} (198.51.100.11) "
+                        f"to 198.51.100.12 at leaf2 {port} in VNI {vni}: 3 requests, 3 replies at each of 3 capture points")
+        if stretched:
+            expected.append(f"leaf1 matched {vrf} broadcast pattern {pattern} from {sender} (198.51.100.11) "
+                            f"to 198.51.100.255 at leaf2 {port} in VNI {vni}: 3 requests, 0 replies at each of 3 capture points")
+    expected.append("No mismatched or stray packets were observed in the capture window")
+    assert lines == expected
+
+
+@pytest.mark.parametrize("factory,damage", [
+    (tenant_gateway_arp, lambda c: c["observed"].update(resolution=None)),
+    (tenant_gateway_arp, lambda c: c["observed"]["resolution"].update(hostc=[None])),
+    (tenant_bgp, lambda c: c["observed"]["gold"].update(paths=None)),
+    (tenant_bgp, lambda c: c["observed"]["gold"]["paths"]["203.0.113.12/32"][1].update(importedFrom=None)),
+    (tenant_bgp, lambda c: c["observed"]["gold"]["paths"]["203.0.113.12/32"][1].update(nexthops=[None])),
+    (tenant_wire, lambda c: c["observed"].update(streams=[])),
+    (tenant_wire, lambda c: c["expected"]["streams"]["gold unicast"].update(hops=None)),
+    (tenant_wire, lambda c: c["observed"]["streams"]["gold unicast"]["echoes"].update({"leaf2 eth8": None})),
+    (tenant_wire, lambda c: c["observed"]["streams"]["gold unicast"].update(mismatched=[{}])),
+    (tenant_wire, lambda c: c["observed"]["streams"]["gold unicast"].update(payloads={"1": "aa"})),
+    (tenant_wire, lambda c: c["observed"].update(stray=[{}])),
+])
+def test_cli_skips_incomplete_tenant_observations(host, monkeypatch, capsys, factory, damage):
+    check = factory()
+    damage(check)
+    assert verify_lines(monkeypatch, capsys, "05-multi-tenancy", [check]) == []
+
+
+def test_cli_names_tenant_control_and_keeps_outage_and_state_evidence(host, monkeypatch, capsys):
+    scenario = "tenant-import-withdraw"
+    view = f"faults/{scenario}/test/fault.state.during/observed.json"
+    state = state_check("during", view)
+    state["observed"].update(attempts=2)
+    window = probe_window("probe", "hosta", "fault", 39, 38)
+    window["observed"]["dark"] = {"lost": 29, "probes": 29}
+    window["expected"]["settle_s"] = 1.0
+    control = probe_window("control", "hostc", "fault", 39, 0)
+    assert irb_fault_lines(monkeypatch, capsys, "05-multi-tenancy", scenario, [state, window, control]) == [
+        f"leaf1,leaf2 state during the fault is saved in {view} (matched 0.400 s after injection finished on poll 2)",
+        "hosta lost 38/39 probes during the fault (0 duplicates), 29/29 after 1 s of settling",
+        "hostc lost 0/39 other tenant C to D control probes during the fault (0 duplicates)",
+    ]
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_cli_preserves_completed_tenant_summaries_and_skips_failed_checks(host, monkeypatch, capsys, interrupted):
+    monkeypatch.setenv("LAB", "05-multi-tenancy")
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    passed = tenant_gateway_arp()
+    failed = {**tenant_wire(), "passed": False}
+
+    def verify(run, timeout):
+        if interrupted:
+            raise Interrupted([passed])
+        return [passed, failed]
+
+    monkeypatch.setitem(sys.modules, "scripts.verify", types.SimpleNamespace(verify=verify))
+    assert lab.main(["verify"]) == (130 if interrupted else 1)
+    output = capsys.readouterr().out
+    assert "captured gateway ARP replies for hosta" in output
+    assert "matched green unicast" not in output
+    assert "No mismatched or stray packets" not in output
+
+
+def test_cli_resolves_tenant_receivers_independently_of_json_key_order(host, monkeypatch, capsys):
+    check = tenant_wire()
+    for stream in check["expected"]["streams"].values():
+        stream["hops"] = dict(reversed(list(stream["hops"].items())))
+    lines = verify_lines(monkeypatch, capsys, "05-multi-tenancy", [check])
+    assert "to 198.51.100.12 at leaf2 eth7 in VNI 50077" in lines[0]
+    assert "to 198.51.100.12 at leaf2 eth8 in VNI 50088" in lines[1]
