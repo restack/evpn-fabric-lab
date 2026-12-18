@@ -31,6 +31,8 @@ Look for `hoste (192.168.30.11 to 192.168.30.12) received 3/3 replies on VNI 102
 
 After a successful `make up`, the subshell collects evidence and tears down that run even if a check fails. If deployment fails, follow the cleanup instructions for a partial deployment only. Leave an existing run alone if the ID was taken. On failure, inspect the printed directory and its `results.json` before starting a fresh run.
 
+If the runner cannot confirm cleanup, it refuses another injection on that deployment. You can still use `make verify`, `make collect` and `make down`. Keep the failed run and use a new ID for the next attempt.
+
 ## Match the Type 2 route to the FDB
 
 Select the single fault attempt. Read the final poll in each phase. Compare both reflectors' MAC Mobility communities with Zebra's remote sequence and the destination on `vx0`.

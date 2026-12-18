@@ -71,13 +71,20 @@ The MTU fault reduces the selected spine's link toward leaf2 from 1600
 to 1500 bytes. A 1500-byte inner IPv4 packet needs 1550 bytes after
 encapsulation. The small control needs only 198 bytes for 148 inner bytes.
 
-The single VXLAN device (SVD) setting `df set` alone gave inconclusive
-evidence for the outer Don't Fragment bit. On both uplinks of each leaf
+In the pilot, the single VXLAN device (SVD) setting `df set` left the
+outer Don't Fragment bit clear. The capture contained fragments.
+On both uplinks of each access leaf
 VTEP, the [runner](../../scripts/convergence_tc.py) adds a `clsact` qdisc.
 An egress `flower` filter matches UDP port 4789 between the two VTEPs.
 It sets outer DF with `pedit` and updates the IPv4 checksum with `csum`.
 Check the bit on the wire and match the ICMP fragmentation-needed quote
 to the oversized request. Large probes should fail until repair.
+
+Both streams use A and B. The runner launches the small control half a
+probe interval after the large stream. Each still sends every 100 ms.
+Use the timestamps on leaf1's access port to measure the actual offset.
+If a sequence in the ping log never reached that port, the path check
+fails. A packet with no observed send cannot establish a drop at the spine.
 
 ## What changes when a MAC moves?
 

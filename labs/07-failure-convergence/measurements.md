@@ -1,0 +1,17 @@
+# Lab 07 measurements
+
+The [walkthrough](README.md) shows how to repeat the experiment. The [timing guide](../../docs/concepts/convergence.md#how-precise-is-the-recovery-time) explains how to interpret the probes and the router polls.
+
+## MTU pilot
+
+The first CLI trial (`f74dd16b75a3`) counted 82 transmissions and 81 replies on the small A-to-B control. Sequence 62 was missing from leaf1's access capture. The path check failed even though the large packets stopped at the reduced MTU and the control's other packets succeeded. All 127 checks passed after repair.
+
+I repeated the injection with an additional capture on A's `eth1`. Both streams sent at 100 ms intervals. Each row below represents a separate deployment with verification before and after the batch. These development trials tested the injection code directly.
+
+| Development run | Change | Passing injections | What the recordings show |
+| --- | --- | ---: | --- |
+| `f71d0743fc94` | Launch the streams together | 4/8 | Three gaps already at A, one small request seen only on leaf1's access port |
+| `f75829b0c4c2` | Expire cached MTUs after two seconds on A and leaf1, omit cache flush | 7/8 | One missing small request at A, sequence 24 |
+| `f7b673cc8fe6` | Restore the original cache handling and launch the small stream 50 ms later | 10/10 | Median separation between large requests and their nearest small requests ranged from 47.97 to 48.02 ms across the ten trials |
+
+The runner uses the staggered start. These trials do not establish a kernel cause. The sequence, loss and MTU checks stayed in place.

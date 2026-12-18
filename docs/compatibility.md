@@ -1,6 +1,6 @@
 # Compatibility and evidence
 
-These observations come from one x86-64 Linux host. They cover [Phase 0](../labs/00-compatibility/README.md), [Lab 01](../labs/01-l3-clos/README.md), [Lab 02](../labs/02-static-vxlan/README.md), [Lab 03](../labs/03-evpn-l2/README.md), the [three cases of Lab 04](../labs/04-symmetric-irb/README.md) and [both cases of Lab 05](../labs/05-multi-tenancy/README.md). Other kernels and FRR releases remain untested.
+These observations come from one x86-64 Linux host. They cover [Phase 0](../labs/00-compatibility/README.md), [Lab 01](../labs/01-l3-clos/README.md), [Lab 02](../labs/02-static-vxlan/README.md), [Lab 03](../labs/03-evpn-l2/README.md), the [three cases of Lab 04](../labs/04-symmetric-irb/README.md), [both cases of Lab 05](../labs/05-multi-tenancy/README.md) and [Lab 07](../labs/07-failure-convergence/README.md). Other kernels and FRR releases remain untested.
 
 ## Tested stack
 
@@ -10,15 +10,15 @@ These observations come from one x86-64 Linux host. They cover [Phase 0](../labs
 | Runtime | Docker Engine 29.9.2, Buildx 0.38.1, Containerlab 0.78.0 |
 | Access | Local Docker socket, setuid-root Containerlab with `clab_admins` membership |
 | Automation | Python 3.11.13, GNU Make 4.3, [Python dependencies](../requirements.txt) |
-| Routers | FRR `10.7.1_git` with bgpd and Zebra, iproute2 6.15.0 |
+| Routers | FRR `10.7.1_git` with bgpd and Zebra, plus bfdd on Lab 07's leaf1 and spines, iproute2 6.15.0 |
 | Hosts | netshoot v0.15, iproute2 6.18.0, iputils arping 20250605 |
 | Packet tools on both images | iputils ping 20250605, tcpdump 4.99.6, libpcap 1.10.6 |
 
 [versions.env](../versions.env) pins both base image digests. The build copies the packet tools into the FRR image and normalizes timestamps. Docker can show the Unix epoch as the image creation date. Two uncached builds with this builder gave the same local image ID for each target. See `preflight.json` for the base pins and `collect/<timestamp>/metadata.json` for the running image IDs.
 
-Preflight checks network namespaces, IPv4 multipath and available kernel modules, including built-in support. Lab 02 uses an ordinary bridge and a fixed VNI. Phase 0 and Labs 03 through 05 use a VLAN-filtering bridge, a VXLAN device with `external vnifilter` and a bridge VLAN tunnel map. A known disabled `CONFIG_BRIDGE_VLAN_FILTERING` blocks these EVPN deployments. An unreadable kernel configuration produces a warning.
+Preflight checks network namespaces, IPv4 multipath and available kernel modules, including built-in support. Lab 02 uses an ordinary bridge and a fixed VNI. Phase 0 and Labs 03, 04, 05 and 07 use a VLAN-filtering bridge, a VXLAN device with `external vnifilter` and a bridge VLAN tunnel map. A known disabled `CONFIG_BRIDGE_VLAN_FILTERING` blocks these EVPN deployments. An unreadable kernel configuration produces a warning.
 
-Labs 03 through 05 check for `8021q` before creating VLAN interfaces. Labs 04 and 05 also need `vrf` and `CONFIG_NET_L3_MASTER_DEV`. Their stretched cases require `macvlan` for the shared gateway.
+Labs 03, 04, 05 and 07 check for `8021q` before creating VLAN interfaces. Labs 04, 05 and 07 also need `vrf` and `CONFIG_NET_L3_MASTER_DEV`. The stretched cases in Labs 04 and 05 require `macvlan` for the shared gateway. Lab 07 moves a host between two ports on a VLAN-filtering bridge. Its [MTU and silent-link faults](../labs/07-failure-convergence/README.md#change-the-fault) need additional Linux traffic control features. The runner checks the interfaces before it adds filters.
 
 ## Read one packet
 
@@ -50,16 +50,17 @@ The [fault runner](../scripts/fault.py) starts a source-bound numbered ping at a
 - In Lab 03, IMET withdrawal must stop broadcast ARP while the stream to B's known MAC continues without loss. The import RT and VTEP faults use the same outage and recovery criteria as Lab 02. A separate leaf-to-leaf stream must stay up. It uses the router ID loopbacks when the remote VTEP route is withdrawn and the VTEP loopbacks otherwise.
 - In Lab 04, removing the L3VNI binding or changing the import RT must interrupt A's traffic to B while the VTEPs can still reach each other. Withdrawing the approved CE prefix must interrupt A's traffic to `203.0.113.1` while A keeps reaching B. The same settling and recovery limits apply as in Lab 02.
 - In Lab 05, removing the import RT for `tenant-a` on leaf1 must interrupt A to B. C must still reach D in `tenant-b` using the same pair of IP addresses. Each host pings its gateway before injection. The same settling and recovery limits apply as in Lab 02.
+- In Lab 07, [per-sequence replay](../scripts/convergence_paths.py) pairs each ping with captures from the source access port through the remote VTEP. The measurement uses those send and reply timestamps. A missing source sequence makes the path check fail, even if the remaining packets arrived. Polls time the first matching observation from injection start. The earliest matching poll gives an upper bound on the change.
 
-Labs 02 through 05 use the same injection and repair boundaries for both streams. Compare sequence counts within each stream. During an ARP stall, the host may send fewer numbered probes than the VTEP. Repeated `ping -O` notices for sequence N can precede a single successful send of N+1. When N+1 has no reply, the parser uses the last such notice to estimate its send time and includes it in `estimated_sends`.
+Labs 02 through 05 and Lab 07 use the same injection and repair boundaries for both streams. Compare sequence counts within each stream. During an ARP stall, the host may send fewer numbered probes than the VTEP. Repeated `ping -O` notices for sequence N can precede a single successful send of N+1. When N+1 has no reply, the parser uses the last such notice to estimate its send time and includes it in `estimated_sends`.
 
 A reply that misses the one-second deadline counts as lost and is also marked late. When testing an outage, a late reply to a probe sent after settling still disproves silence if the reply arrives before repair starts. A packet queued during ARP resolution can also receive a late reply after repair begins. That reply counts as a loss without disproving the outage.
 
-To replay a run, read `timing` in `probe.json` and `control.json`. Subtract each stream's `wall_minus_monotonic_s` from its ping timestamps and use `marks` for the exact window boundaries. A probe sent at or after `stop` falls outside the measurement, even if the last ping summary includes it. The displayed `marks_s` values round to milliseconds. Older runs with only these rounded values can differ by one probe at a boundary.
+To replay a run, read `timing` in `probe.json` and `control.json`. Subtract each stream's `wall_minus_monotonic_s` from its ping timestamps and use `marks` for the exact window boundaries. In Phase 0 through Lab 05, a probe sent at or after `stop` falls outside the measurement, even if the last ping summary includes it. Lab 07 records both `stop_requested` and the observed process exit (`stop`). The last packets between those marks count toward the stream totals. The displayed `marks_s` values round to milliseconds. Older runs with only these rounded values can differ by one probe at a boundary.
 
 The runner compares the elapsed time from injection or repair to the first sustained reply against the limit before rounding. The JSON field `recovery_s` preserves that interval. The CLI rounds it to milliseconds. A displayed 3.000 s can therefore exceed a three-second limit. Runs through `76fcac2` rounded the reply timestamp before subtracting the start of the interval. Replaying those logs can change the displayed recovery time by one millisecond.
 
-The three- and 60-second limits are lab acceptance targets. The router configuration uses 3-second BGP keepalives and a 9-second hold time. A carrier failure allows an immediate link event. These tests do not simulate a silent drop with carrier up. The runner requires 20 consecutive replies to confirm sustained forwarding. Zero missed replies means there was no outage visible at the sampling interval. The corresponding `recovery_s` is `null`.
+The recovery limits are lab acceptance targets. The router configuration uses 3-second BGP keepalives and a 9-second hold time. A carrier failure allows an immediate link event. The optional Lab 07 pair drops traffic with carrier up and gives both the BGP-only and BFD trials 15 seconds to recover before repair. The runner requires 20 consecutive replies to confirm sustained forwarding. Zero observed loss across both the preceding boundary and the measured interval yields a `null` recovery time. If the outage lasts through the last pre-repair packet, the runner still times the first sustained reply after repair, even when all new packets succeed.
 
 ## What the probes saw
 
@@ -261,6 +262,10 @@ Each run has its own `artifacts/<lab>/<run-id>/` directory outside Git.
 | `host-veths.json` | Host veth interface indexes before and after each integration deployment. A new link can also come from an unrelated concurrent workload. |
 | `faults/<scenario>/<attempt>/` | Probe logs, loss and recovery windows, uplink traces, injection and repair commands |
 | `faults/<scenario>/<attempt>/fault.state.<phase>/` | Labs 03 through 05 save the raw command output and compare `observed.json` with `expected.json` before, during and after the change. |
+| `faults/<scenario>/<attempt>/contract.json` | Lab 07 records both flows, reply deadlines, recovery bounds and poll budgets before the change. |
+| `faults/<scenario>/<attempt>/wire/` | Lab 07 captures 14 lab interfaces. Match frame numbers in `probe.paths.json` and `control.paths.json` to the request and reply pcaps. |
+| `faults/<scenario>/<attempt>/fault.detect.*.json` | Each applicable Lab 07 timer records every poll and the command evidence for that poll. |
+| `faults/<scenario>/<attempt>/fault.state.<phase>/<poll>/` | Lab 07 retains the scenario-specific FRR and kernel replies, expected and observed views. Compare the six router configurations in `fault.config.before/` and `fault.config.restored/`. |
 | `faults/tenant-import-withdraw/<attempt>/fault.config.*/` | Lab 05 retains both leaves' running configurations before the first numbered probe and after rollback. |
 | `verify/<timestamp>/<node>/irb.wire.*/` | Lab 04 saves a pcap, a tcpdump log and decoded frames per interface. Match ICMP identifier, sequence, direction and payload length before comparing the inner MACs, TTL and VNI. |
 | `verify/<timestamp>/<node>/tenants.gateway-arp/` | Lab 05 captures ARP and gateway echo pairs on four access ports. |
