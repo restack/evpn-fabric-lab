@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, replace
 from ipaddress import IPv4Address, IPv4Network
 
@@ -19,6 +20,10 @@ class Flow:
     expect: fault_probe.Outcome = "uninterrupted"
     payload: int = fault_probe.PAYLOAD_BYTES
     pmtu: str | None = None
+
+
+def matches(expected: object, observed: object) -> bool:
+    return json.dumps(expected, sort_keys=True, allow_nan=False) == json.dumps(observed, sort_keys=True, allow_nan=False)
 
 
 def link(m: dict, a: str, b: str) -> dict:

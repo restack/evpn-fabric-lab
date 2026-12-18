@@ -284,3 +284,44 @@ def test_missing_reflector_in_inventory_cannot_reduce_required_evidence(run):
     del run.manifest["nodes"]["spine2"]
     with pytest.raises(ValueError):
         check(run, "mac-move")
+
+
+@pytest.mark.parametrize("conflict", [
+    None, "no orphan", "foreign", "duplicate", "not local", "wrong port",
+    "different VLAN", "unmatched sequence", "already present", "standby active",
+])
+def test_prune_only_the_learned_tunnel_left_by_the_return_move(run, conflict):
+    mobility(run)
+    before = check(run, "mac-move")
+    mobility(run, False, 2)
+    rows = run.responses["leaf2", irb.FDB]
+    orphan = {"mac": MAC, "ifname": "vx0", "dst": "10.254.0.13", "src_vni": 10210,
+              "flags": ["self", "extern_learn"], "state": ""}
+    rows.append(orphan)
+    match conflict:
+        case "no orphan":
+            rows.pop()
+        case "foreign":
+            orphan["dst"] = "10.254.0.11"
+        case "duplicate":
+            rows.append(orphan)
+        case "not local":
+            rows.pop(0)
+        case "wrong port":
+            rows[0]["ifname"] = "eth9"
+        case "different VLAN":
+            rows[0]["vlan"] = 211
+        case "unmatched sequence":
+            run.responses["leaf2", MACS]["macs"][MAC]["localSequence"] = 3
+        case "already present":
+            before["fdb"]["leaf2"].append(orphan)
+        case "standby active":
+            run.responses["hostf", VLANS].append({"ifname": "eth3", "vlans": [{"vlan": 1, "flags": []}]})
+    expected, observed = access.measure(Session(run, 0), "mac-move", "spine1", "after", before)
+    original = copy.deepcopy(observed)
+    cmd = access.prune_command(run.manifest, before, expected, observed)
+    assert observed == original
+    if conflict is None:
+        assert cmd == ("bridge", "fdb", "del", MAC, "dev", "vx0", "dst", "10.254.0.13", "src_vni", "10210", "self")
+    else:
+        assert cmd is None

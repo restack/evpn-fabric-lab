@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from scripts.convergence import matches
 from scripts.verify_irb_routes import _counted, _evpn_table, _sorted
 from scripts.verify_overlay import ZERO_MAC, _path, reflected_paths
 from scripts.verify_tenants_links import _membership, _ranges, _unique
@@ -191,6 +192,19 @@ def _move(session, phase: str, before: dict | None) -> tuple[dict, dict]:
     }
     expected["zebra"][owner] = {"type": "local", "intf": port, "vlan": vlan, "localSequence": sequence, "isDuplicate": False}
     return expected, observed
+
+
+def prune_command(m: dict, before: dict, expected: dict, observed: dict) -> tuple[str, ...] | None:
+    segment, mac = m["convergence"], m["nodes"]["hostf"]["mac"]
+    border = m["nodes"][m["irb"]["external"]["border"]]["vtep"]
+    rows = expected["fdb"]
+    if not matches(rows["leaf2"], before["fdb"]["leaf2"]):
+        return None
+    tunnel = _remote_fdb(m, mac, border, segment["vlan"], segment["vni"])[1]
+    local = _sorted([*rows["leaf2"], {**tunnel, "state": ""}])
+    if not matches({**expected, "fdb": {**rows, "leaf2": local}}, observed):
+        return None
+    return ("bridge", "fdb", "del", mac, "dev", tunnel["ifname"], "dst", border, "src_vni", str(segment["vni"]), "self")
 
 
 def measure(session, scenario: str, spine: str, phase: str, before: dict | None) -> tuple[dict, dict]:
