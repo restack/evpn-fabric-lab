@@ -496,6 +496,64 @@ def echo_legs(echoes: dict) -> str | None:
     return ", ".join(f"{dev} {len(seen['request'])}/{len(seen['reply'])}" for dev, seen in echoes.items())
 
 
+def matched(echoes: dict) -> int | None:
+    if echo_legs(echoes) is None:
+        return None
+    return sum(len(seen["request"]) + len(seen["reply"]) for seen in echoes.values())
+
+
+def request_hops(flow: object) -> list[tuple[str, str, str, int]]:
+    hops = flow.get("hops") if isinstance(flow, dict) else None
+    rows = []
+    for name, legs in hops.items() if isinstance(hops, dict) else ():
+        match legs:
+            case {"request": {"inner_src_mac": str(src), "inner_dst_mac": str(dst), "inner_ttl": int(ttl)}}:
+                rows.append((name, src, dst, ttl))
+            case _:
+                return []
+    return sorted(rows, key=lambda row: (-row[3], row[0]))
+
+
+def carried(rows: list[tuple[str, str, str, int]]) -> str:
+    groups: dict[tuple[str, str, int], list[str]] = {}
+    for name, *hop in rows:
+        groups.setdefault(tuple(hop), []).append(name)
+    return "; ".join(f"{src} -> {dst} TTL {ttl} at {', '.join(names)}" for (src, dst, ttl), names in groups.items())
+
+
+def resolved(flows: dict, resolution: dict) -> list[str]:
+    parts = []
+    for name in sorted(flows):
+        match flows[name]:
+            case {"host": str(host), "hops": {**hops}} if len(hops) == 1:
+                [(tap, legs)] = hops.items()
+            case _:
+                return []
+        match legs, resolution.get(host):
+            case {"request": {"inner_dst": str(gateway)}}, {"replies": [[str(mac), str()]]}:
+                parts.append(f"{host} ({gateway} at {mac} on {tap})")
+            case _:
+                return []
+    return parts
+
+
+def external_line(node: str, flows: dict, seen: dict, vni: int, taps: dict) -> str | None:
+    answered, blocked = [], []
+    for name in sorted(seen):
+        match seen[name]:
+            case {"ping": {"transmitted": int(sent), "received": 0}, "errors": int(errors), "echoes": {**echoes}} if (
+                others := sorted(taps.keys() - echoes.keys())
+            ):
+                blocked.append(f"The ping from {name} got 0/{sent} replies and {errors} ICMP errors, "
+                               f"and no packet to or from that address reached {', '.join(others)}")
+            case {"ping": {"transmitted": int(sent), "received": int(got)}, "echoes": {**echoes}} if (
+                sent == got and (count := matched(echoes))
+            ):
+                path = ", ".join(row[0] for row in request_hops(flows.get(name))) or ", ".join(sorted(echoes))
+                answered.append(f"{node} matched {count} echo packets for the ping from {name} at {path} (VNI {vni} on the uplinks)")
+    return f"{answered[0]}. {blocked[0]}" if len(seen) == 2 and len(answered) == len(blocked) == 1 else None
+
+
 def route_line(node: str, check_id: str, prefix: str, rd: str, paths: list) -> str | None:
     if not paths or not all(
         isinstance(path, dict) and isinstance(path.get("rts"), list) and path["rts"] and isinstance(path.get("rmacs", []), list)
@@ -631,6 +689,19 @@ def observation(check: dict, lab: str, scenario: str | None) -> str | None:
             match [route for route in routes if isinstance(route, dict) and route.get("protocol") == "bgp"]:
                 case [{"dst": str(dst), "gateway": str(gateway), "dev": str(dev)}] if dst in learned:
                     return f"{node} installed the return route {dst} via {gateway} on {dev}"
+        case "irb.wire.hosts", {"flows": {**flows}}, {"flows": {**seen}, "vnis": [int(vni)]} if len(seen) == 1:
+            [(name, flow)] = seen.items()
+            match flow:
+                case {"echoes": {**echoes}} if count := matched(echoes):
+                    line = f"{node} matched {count} echo packets for the ping from {name} (VNI {vni} on the uplinks)"
+                    rows = request_hops(flows.get(name))
+                    return f"{line}. Requests carried {carried(rows)}" if rows else line
+        case "irb.wire.gateways", {"flows": {**flows}}, {"resolution": {**resolution}, "through_vxlan": [], "unpinned": []} if (
+            parts := resolved(flows, resolution)
+        ):
+            return f"{node} answered ARP for the gateway locally for {' and '.join(parts)}. No gateway packet crossed the live uplinks"
+        case "irb.wire.external", {"flows": {**flows}}, {"flows": {**seen}, "vnis": [int(vni)], "leaks": [], "taps": {**taps}}:
+            return external_line(node, flows, seen, vni, taps)
         case "overlay.flood-list", _, {
             "zebra": [{"ip": str(dst), "flood": "HER"}], "fdb": [{"dst": fdb_dst, "ifname": str(dev), "src_vni": int(vni)}]
         } if LABS[lab].svi and fdb_dst == dst:

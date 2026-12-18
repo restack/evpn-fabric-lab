@@ -1026,6 +1026,120 @@ def test_cli_prints_no_ce_line_from_an_incomplete_record(host, monkeypatch, caps
     assert verify_lines(monkeypatch, capsys, "04-irb-external", [check]) == []
 
 
+MAC_A, MAC_B, ANYCAST = "02:00:00:00:10:11", "02:00:00:00:10:12", "02:00:00:00:00:0a"
+RMAC1, RMAC2, RMAC3 = "02:00:00:00:04:01", "02:00:00:00:04:02", "02:00:00:00:04:03"
+ROUTED_B, GATEWAY, APPROVED_IP, REJECTED_IP = "192.168.20.12", "192.168.10.1", "203.0.113.1", "198.51.100.1"
+ROUTED = {"leaf1 eth3": (MAC_A, RMAC1, 64), "leaf1 eth1+eth2": (RMAC1, RMAC2, 63), "leaf2 eth3": (RMAC2, MAC_B, 62)}
+BRIDGED = {name: (MAC_A, MAC_B, 64) for name in ROUTED}
+HANDOFF = ("02:00:00:00:04:04", "02:00:00:00:04:05", 62)
+EXTERNAL = {"leaf1 eth3": (MAC_A, RMAC1, 64), "leaf1 eth1+eth2": (RMAC1, RMAC3, 63), "border1 eth3": HANDOFF, "ce1 eth1": HANDOFF}
+
+
+def echo_flow(host, dst, hops, answered=True, **seen):
+    def echoes():
+        return {name: {"request": [1, 2, 3], "reply": [1, 2, 3] if answered else []} for name in hops}
+
+    received = 3 if answered else 0
+    expected = {
+        "host": host, "ping": {"transmitted": 3, "received": received}, "echoes": echoes(), "mismatched": [], "foreign": [],
+        "hops": {name: {"request": {"kind": "icmp-echo-request", "inner_dst": dst, "inner_src_mac": src_mac, "inner_dst_mac": dst_mac,
+                                    "inner_ttl": ttl}} for name, (src_mac, dst_mac, ttl) in hops.items()},
+    }
+    observed = {"echo_id": 7, "echoes": echoes(), "mismatched": [], "foreign": [],
+                "ping": {"exit": 0 if answered else 1, "ran": True, "transmitted": 3, "received": received}, **seen}
+    return expected, observed
+
+
+def capture(check_id, node, flows, judged, **observed):
+    return {"id": check_id, "passed": True, "node": node, "evidence": f"verify/{node}/{check_id}/eth3.pcap",
+            "expected": {"flows": {name: flow[0] for name, flow in flows.items()}, "stray": [], **judged},
+            "observed": {"flows": {name: flow[1] for name, flow in flows.items()}, "stray": [], **judged, **observed}}
+
+
+def hosts(dst, hops, vni):
+    return capture("irb.wire.hosts", "leaf1", {f"{A} to {dst}": echo_flow("hosta", dst, hops)}, {"vnis": [vni]})
+
+
+ROUTED_REQUESTS = f"{MAC_A} -> {RMAC1} TTL 64 at leaf1 eth3; {RMAC1} -> {RMAC2} TTL 63 at leaf1 eth1+eth2; {RMAC2} -> {MAC_B} TTL 62 at leaf2 eth3"
+
+
+@pytest.mark.parametrize(("lab_name", "dst", "hops", "vni", "requests"), [
+    ("04-symmetric-irb", ROUTED_B, ROUTED, 50001, ROUTED_REQUESTS),
+    ("04-irb-external", ROUTED_B, ROUTED, 50001, ROUTED_REQUESTS),
+    ("04-irb-stretched", B, BRIDGED, 10010, f"{MAC_A} -> {MAC_B} TTL 64 at leaf1 eth1+eth2, leaf1 eth3, leaf2 eth3"),
+], ids=["routed", "external", "stretched"])
+def test_cli_shows_the_vni_count_macs_and_ttls_of_the_host_ping_in_each_lab04_case(
+    host, monkeypatch, capsys, lab_name, dst, hops, vni, requests
+):
+    assert verify_lines(monkeypatch, capsys, lab_name, [hosts(dst, hops, vni)]) == [
+        f"leaf1 matched 18 echo packets for the ping from {A} to {dst} (VNI {vni} on the uplinks). Requests carried {requests}"
+    ]
+
+
+def test_cli_leaves_out_hop_fields_the_host_capture_did_not_record(host, monkeypatch, capsys):
+    check = hosts(ROUTED_B, ROUTED, 50001)
+    del check["expected"]["flows"][f"{A} to {ROUTED_B}"]["hops"]["leaf2 eth3"]["request"]["inner_ttl"]
+    assert verify_lines(monkeypatch, capsys, "04-symmetric-irb", [check]) == [
+        f"leaf1 matched 18 echo packets for the ping from {A} to {ROUTED_B} (VNI 50001 on the uplinks)"
+    ]
+
+
+def resolution(mac):
+    return {"requests": [[mac, "ff:ff:ff:ff:ff:ff"]], "replies": [[ANYCAST, mac]]}
+
+
+def gateways(**observed):
+    flows = {f"{A} to {GATEWAY}": echo_flow("hosta", GATEWAY, {"leaf1 eth3": (MAC_A, ANYCAST, 64)}),
+             f"{B} to {GATEWAY}": echo_flow("hostb", GATEWAY, {"leaf2 eth3": (MAC_B, ANYCAST, 64)})}
+    judged = {"resolution": {"hosta": resolution(MAC_A), "hostb": resolution(MAC_B)},
+              "gateway_macs": {"leaf1": [ANYCAST], "leaf2": [ANYCAST]}, "through_vxlan": [], "unpinned": []}
+    pinned = {f"{leaf} {iface}": 4 for leaf in ("leaf1", "leaf2") for iface in ("eth1", "eth2")}
+    return capture("irb.wire.gateways", "leaf1,leaf2", flows, judged, pinned=pinned, **observed)
+
+
+def test_cli_shows_each_stretched_host_resolving_the_gateway_on_its_own_leaf(host, monkeypatch, capsys):
+    assert verify_lines(monkeypatch, capsys, "04-irb-stretched", [gateways()]) == [
+        f"leaf1,leaf2 answered ARP for the gateway locally for hosta ({GATEWAY} at {ANYCAST} on leaf1 eth3) "
+        f"and hostb ({GATEWAY} at {ANYCAST} on leaf2 eth3). No gateway packet crossed the live uplinks"
+    ]
+
+
+@pytest.mark.parametrize("check", [
+    gateways(through_vxlan=[{"tap": "leaf1 eth1", "kind": "arp-reply"}]),
+    gateways(unpinned=["leaf2 eth1"]),
+    gateways(resolution={"hosta": resolution(MAC_A), "hostb": {"requests": [[MAC_B, "ff:ff:ff:ff:ff:ff"]], "replies": []}}),
+    gateways(resolution={"hosta": resolution(MAC_A)}),
+], ids=["through-vxlan", "unpinned", "unanswered", "unresolved"])
+def test_cli_prints_no_gateway_line_from_an_incomplete_record(host, monkeypatch, capsys, check):
+    assert verify_lines(monkeypatch, capsys, "04-irb-stretched", [check]) == []
+
+
+def external(blocked=None, **observed):
+    flows = {f"{A} to {APPROVED_IP}": echo_flow("hosta", APPROVED_IP, EXTERNAL),
+             f"{A} to {REJECTED_IP}": blocked or echo_flow("hosta", REJECTED_IP, {"leaf1 eth3": (MAC_A, RMAC1, 64)}, False, errors=2)}
+    taps = {tap: {"complete": True, "listening": True, "malformed": 0}
+            for tap in ("border1 eth3", "ce1 eth1", "leaf1 eth1", "leaf1 eth2", "leaf1 eth3")}
+    return capture("irb.wire.external", "leaf1", flows, {"vnis": [50001], "leaks": [], "unpinned": []}, taps=taps, **observed)
+
+
+def test_cli_contrasts_the_answered_approved_ping_with_the_blocked_one(host, monkeypatch, capsys):
+    assert verify_lines(monkeypatch, capsys, "04-irb-external", [external()]) == [
+        f"leaf1 matched 24 echo packets for the ping from {A} to {APPROVED_IP} at leaf1 eth3, leaf1 eth1+eth2, border1 eth3, "
+        f"ce1 eth1 (VNI 50001 on the uplinks). The ping from {A} to {REJECTED_IP} got 0/3 replies and 2 ICMP errors, "
+        "and no packet to or from that address reached border1 eth3, ce1 eth1, leaf1 eth1, leaf1 eth2"
+    ]
+
+
+@pytest.mark.parametrize("check", [
+    external(leaks=[{"tap": "ce1 eth1", "inner_dst": REJECTED_IP}]),
+    external(vnis=[]),
+    external(echo_flow("hosta", REJECTED_IP, {"leaf1 eth3": (MAC_A, RMAC1, 64)}, False)),
+    external(echo_flow("hosta", REJECTED_IP, {"leaf1 eth3": (MAC_A, RMAC1, 64)}, errors=0)),
+], ids=["leak", "no-vni", "no-error-count", "blocked-answered"])
+def test_cli_prints_no_external_line_from_an_incomplete_record(host, monkeypatch, capsys, check):
+    assert verify_lines(monkeypatch, capsys, "04-irb-external", [check]) == []
+
+
 def test_verify_refuses_a_run_whose_containers_are_gone(host, monkeypatch, capsys):
     assert lab.main(["up", "--run-id", "demo"]) == 0
     calls = use_modules(monkeypatch)
