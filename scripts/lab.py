@@ -477,7 +477,7 @@ def observation(check: dict) -> str | None:
         case "fault.wire.baseline-vni-arrives", {"taps": [*taps], "echo_requests": {"vni": vni, "inner": [src, dst]}}, {
             "echo_requests": int(count)
         }:
-            return f"{node} received {count} echo requests from {src} to {dst} in VNI {vni} on {', '.join(taps)}"
+            return f"{node} received {count} echo requests from {src} to {dst} in VNI {vni} (total across {', '.join(taps)})"
         case "fault.wire.not-delivered", {"tap": tap, "frames_from": {"ip": src}, "tap_alive": {"reverse_requests": [peer, _]}}, {
             "frames": 0, "reverse_requests": [*alive]
         }:
@@ -487,15 +487,15 @@ def observation(check: dict) -> str | None:
         }, {"requests": int(count), "frag_needed": [*errors]} if all(
             isinstance(error, dict) and "next_hop_mtu" in error for error in errors
         ):
-            line = f"{node} captured {count} DF echo requests of {size} bytes from {src} to {dst} on {tap}"
+            line = f"{node} captured {count} echo requests from {src} to {dst} on {tap} ({size}-byte IPv4 packets, DF set)"
             if errors:
                 mtus = ", ".join(str(mtu) for mtu in sorted({error["next_hop_mtu"] for error in errors}))
-                line += f", and {len(errors)} ICMP fragmentation-needed errors quoting them advertised MTU {mtus}"
+                line += f". {len(errors)} matching ICMP fragmentation-needed errors reported MTU {mtus}"
             return line
         case "fault.wire.nothing-large-crosses", {"taps": [*taps], "outer_len_over": size}, {
             "frames": 0, "fragments": 0, "uplinks_live": True
         }:
-            return f"{node} captured no packet over {size} bytes and no fragment on live uplinks {', '.join(taps)}"
+            return f"{node} captured no VTEP IPv4 packet over {size} bytes and no fragments on live uplinks {', '.join(taps)}"
     return None
 
 

@@ -586,7 +586,7 @@ WIRE = {
         [("leaf2", "baseline-vni-arrives", ARRIVES, {"echo_requests": 77}),
          ("leaf2", "not-delivered", NOT_DELIVERED, {"frames": 0, "reverse_requests": SEQS}),
          ("leaf2", "reverse-vni", REVERSE, {"at_access": SEQS, "encapsulated": SEQS, "missing": []})],
-        [f"leaf2 received 77 echo requests from {A} to {B} in VNI 10010 on eth1, eth2",
+        [f"leaf2 received 77 echo requests from {A} to {B} in VNI 10010 (total across eth1, eth2)",
          f"leaf2 captured 0 frames from {A} and 4 echo requests from {B} on eth3"],
     ),
     "mtu-too-small": (
@@ -594,9 +594,9 @@ WIRE = {
          ("leaf1", "large-requests", LARGE, {"requests": 3, "frag_needed": FRAG_NEEDED, "frag_needed_unmatched": 0}),
          ("leaf1", "nothing-large-crosses", NOTHING_LARGE, {"frames": 0, "fragments": 0, "uplinks_live": True}),
          ("leaf1", "small-delivered", SMALL, {"received": 4, "requests": SEQS, "replies": SEQS, "without_outer_df": 0})],
-        [f"leaf1 captured 3 DF echo requests of 1500 bytes from {A} to {B} on eth3, "
-         "and 3 ICMP fragmentation-needed errors quoting them advertised MTU 1450",
-         "leaf1 captured no packet over 1500 bytes and no fragment on live uplinks eth1, eth2"],
+        [f"leaf1 captured 3 echo requests from {A} to {B} on eth3 (1500-byte IPv4 packets, DF set). "
+         "3 matching ICMP fragmentation-needed errors reported MTU 1450",
+         "leaf1 captured no VTEP IPv4 packet over 1500 bytes and no fragments on live uplinks eth1, eth2"],
     ),
 }
 
@@ -623,7 +623,7 @@ def test_cli_explains_where_static_fault_packets_stopped(host, monkeypatch, caps
 def test_cli_claims_no_icmp_error_when_none_was_recorded(host, monkeypatch, capsys):
     observed = {"requests": 3, "frag_needed": [], "frag_needed_unmatched": 2}
     lines = fault_lines(monkeypatch, capsys, "mtu-too-small", [("leaf1", "large-requests", LARGE, observed)])
-    assert lines == [f"leaf1 captured 3 DF echo requests of 1500 bytes from {A} to {B} on eth3"]
+    assert lines == [f"leaf1 captured 3 echo requests from {A} to {B} on eth3 (1500-byte IPv4 packets, DF set)"]
 
 
 @pytest.mark.parametrize("name, expected, observed", [
