@@ -1,11 +1,15 @@
 import json
 import subprocess
+from ipaddress import ip_interface
+from itertools import permutations
 
 import pytest
 
 from scripts import verify as verify_module
+from scripts import verify_underlay
 from scripts.runtime import Run
-from scripts.verify import verify
+from scripts.verify import Session, verify
+from scripts.verify_underlay import fabric_links, node_links
 
 LAB01 = {
     "lab": "01-l3-clos",
@@ -28,6 +32,22 @@ LAB01 = {
         {"a": "spine2", "a_if": "eth2", "a_ip": "10.0.0.6", "b": "leaf2", "b_if": "eth2", "b_ip": "10.0.0.7", "mtu": 1600},
         {"a": "leaf1", "a_if": "eth3", "a_ip": None, "b": "hosta", "b_if": "eth1", "b_ip": None, "mtu": 1500},
         {"a": "leaf2", "a_if": "eth3", "a_ip": None, "b": "hostb", "b_if": "eth1", "b_ip": None, "mtu": 1500},
+    ],
+}
+
+LAB04 = {
+    **LAB01,
+    "irb": {"case": "external"},
+    "nodes": {
+        **LAB01["nodes"],
+        "border1": {"role": "leaf", "asn": 65103, "router_id": "10.255.0.13", "vtep": "10.254.0.13"},
+        "ce1": {"role": "ce", "asn": 65201, "router_id": "10.255.0.21", "vtep": None},
+    },
+    "links": [
+        *LAB01["links"],
+        {"a": "spine1", "a_if": "eth3", "a_ip": "10.0.0.8", "b": "border1", "b_if": "eth1", "b_ip": "10.0.0.9", "mtu": 1600},
+        {"a": "spine2", "a_if": "eth3", "a_ip": "10.0.0.10", "b": "border1", "b_if": "eth2", "b_ip": "10.0.0.11", "mtu": 1600},
+        {"a": "border1", "a_if": "eth3", "a_ip": "10.1.0.0", "b": "ce1", "b_if": "eth1", "b_ip": "10.1.0.1", "mtu": 1500},
     ],
 }
 
@@ -84,50 +104,99 @@ def healthy_underlay():
             {"ifname": "eth1", "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"], "addr_info": []}
         ]
     for leaf, hops in UPLINKS.items():
-        router_id, vtep = LOCAL[leaf]
-        remote_router_id, remote_vtep = REMOTE[leaf]
-        prefix = f"{remote_vtep}/32"
-        responses[leaf, vtysh(f"show bgp ipv4 unicast {prefix} json")] = {
-            "prefix": prefix,
-            "paths": [
-                {
-                    "aspath": {"string": AS_PATH[leaf]},
-                    "valid": True,
-                    "multipath": True,
-                    "bestpath": {"overall": True},
-                    "nexthops": [{"ip": hops[0][0]}],
-                },
-                {"aspath": {"string": AS_PATH[leaf]}, "valid": True, "multipath": True, "nexthops": [{"ip": hops[1][0]}]},
-            ],
-        }
-        responses[leaf, vtysh(f"show ip route {prefix} json")] = {
-            prefix: [
-                {
-                    "protocol": "bgp",
-                    "selected": True,
-                    "installed": True,
-                    "nexthops": [{"ip": ip, "interfaceName": dev, "active": True, "fib": True} for ip, dev in hops],
-                }
-            ]
-        }
-        responses[leaf, ("ip", "-j", "route", "show", prefix)] = [
+        responses.update(pair_replies(leaf, LOCAL[leaf], REMOTE[leaf], hops, AS_PATH[leaf]))
+    return responses
+
+
+def pair_replies(leaf, local, remote, hops, as_path):
+    (router_id, vtep), (remote_router_id, remote_vtep) = local, remote
+    prefix = f"{remote_vtep}/32"
+    responses = {}
+    responses[leaf, vtysh(f"show bgp ipv4 unicast {prefix} json")] = {
+        "prefix": prefix,
+        "paths": [
             {
-                "dst": remote_vtep,
-                "nhid": 25,
+                "aspath": {"string": as_path},
+                "valid": True,
+                "multipath": True,
+                "bestpath": {"overall": True},
+                "nexthops": [{"ip": hops[0][0]}],
+            },
+            {"aspath": {"string": as_path}, "valid": True, "multipath": True, "nexthops": [{"ip": hops[1][0]}]},
+        ],
+    }
+    responses[leaf, vtysh(f"show ip route {prefix} json")] = {
+        prefix: [
+            {
                 "protocol": "bgp",
-                "nexthops": [{"gateway": ip, "dev": dev, "weight": 1, "flags": []} for ip, dev in hops],
+                "selected": True,
+                "installed": True,
+                "nexthops": [{"ip": ip, "interfaceName": dev, "active": True, "fib": True} for ip, dev in hops],
             }
         ]
-        responses[leaf, ("ip", "-j", "nexthop", "show")] = [
-            {"id": 25, "group": [{"id": 23}, {"id": 24}], "protocol": "zebra", "flags": []},
-            {"id": 23, "gateway": hops[0][0], "dev": hops[0][1], "scope": "link", "protocol": "zebra", "flags": []},
-            {"id": 24, "gateway": hops[1][0], "dev": hops[1][1], "scope": "link", "protocol": "zebra", "flags": []},
+    }
+    responses[leaf, ("ip", "-j", "route", "show", prefix)] = [
+        {
+            "dst": remote_vtep,
+            "nhid": 25,
+            "protocol": "bgp",
+            "nexthops": [{"gateway": ip, "dev": dev, "weight": 1, "flags": []} for ip, dev in hops],
+        }
+    ]
+    responses[leaf, ("ip", "-j", "nexthop", "show")] = [
+        {"id": 25, "group": [{"id": 23}, {"id": 24}], "protocol": "zebra", "flags": []},
+        {"id": 23, "gateway": hops[0][0], "dev": hops[0][1], "scope": "link", "protocol": "zebra", "flags": []},
+        {"id": 24, "gateway": hops[1][0], "dev": hops[1][1], "scope": "link", "protocol": "zebra", "flags": []},
+    ]
+    responses[leaf, ("ip", "-j", "route", "get", remote_vtep, "from", vtep)] = [
+        {"dst": remote_vtep, "from": vtep, "gateway": hops[1][0], "dev": hops[1][1], "flags": []}
+    ]
+    for src, dst in ((router_id, remote_router_id), (vtep, remote_vtep)):
+        responses[leaf, (*PING_ARGS, src, dst)] = ping_output(src, dst)
+    return responses
+
+
+def fabric_replies(manifest):
+    nodes = manifest["nodes"]
+    routers = sorted(name for name, node in nodes.items() if node["role"] in ("spine", "leaf"))
+    ports = {name: [] for name in routers}
+    for link in manifest["links"]:
+        if link["a"] in ports and link["b"] in ports:
+            ports[link["a"]].append((link["a_if"], link["a_ip"], link["b"], link["b_ip"]))
+            ports[link["b"]].append((link["b_if"], link["b_ip"], link["a"], link["a_ip"]))
+
+    def own(name):
+        return (nodes[name]["router_id"], nodes[name]["vtep"])
+
+    responses = {}
+    for node in routers:
+        learned = [
+            ip
+            for other in routers
+            if other != node and "leaf" in (nodes[node]["role"], nodes[other]["role"])
+            for ip in own(other)
+            if ip
         ]
-        responses[leaf, ("ip", "-j", "route", "get", remote_vtep, "from", vtep)] = [
-            {"dst": remote_vtep, "from": vtep, "gateway": hops[1][0], "dev": hops[1][1], "flags": []}
+        responses[node, vtysh("show bgp ipv4 unicast summary json")] = {
+            "peers": {ip: {"remoteAs": nodes[peer]["asn"], "state": "Established"} for _, _, peer, ip in ports[node]}
+        }
+        routes = [ip for ip in own(node) if ip] + learned
+        responses[node, vtysh("show bgp ipv4 unicast json")] = {"routes": {f"{ip}/32": [{}] for ip in routes}}
+        responses[node, ("ip", "-j", "route", "show")] = [
+            *(
+                {"dst": str(ip_interface(f"{ip}/31").network), "dev": dev, "protocol": "kernel", "scope": "link"}
+                for dev, ip, _, _ in ports[node]
+            ),
+            *({"dst": ip, "nhid": 25, "protocol": "bgp", "metric": 20} for ip in learned),
         ]
-        for src, dst in ((router_id, remote_router_id), (vtep, remote_vtep)):
-            responses[leaf, (*PING_ARGS, src, dst)] = ping_output(src, dst)
+        if nodes[node]["role"] != "leaf":
+            continue
+        hops = sorted((ip, dev) for dev, _, _, ip in ports[node])
+        spine_asn = nodes[ports[node][0][2]]["asn"]
+        for remote in routers:
+            if remote != node and nodes[remote]["role"] == "leaf":
+                as_path = f"{spine_asn} {nodes[remote]['asn']}"
+                responses.update(pair_replies(node, own(node), own(remote), hops, as_path))
     return responses
 
 
@@ -478,3 +547,100 @@ def test_kernel_ecmp_accepts_inline_paths_equal_explicit_weights_and_other_flags
         "weights": [1, 1],
         "unusable": [],
     }
+
+
+def underlay(path, manifest):
+    path.mkdir(exist_ok=True)
+    return list(verify_underlay.checks(Session(make_run(path, manifest), timeout=0)))
+
+
+def evidence_names(checks):
+    return [path.split("/", 2)[2] for check in checks for path in check["evidence"].split()]
+
+
+PAIR_CHECKS = ("bgp-ecmp", "zebra-ecmp", "kernel-ecmp", "route-get", "ping-router", "ping-vtep")
+THREE_VTEP_KEYS = sorted(
+    [
+        (f"underlay.{name}", node)
+        for name in ("bgp-sessions", "bgp-routes", "kernel-routes")
+        for node in ("border1", "leaf1", "leaf2", "spine1", "spine2")
+    ]
+    + [
+        (f"underlay.{name}.{remote}", leaf)
+        for name in PAIR_CHECKS
+        for leaf, remote in permutations(("border1", "leaf1", "leaf2"), 2)
+    ]
+)
+
+
+def test_ce_handoff_is_a_link_but_not_a_fabric_link():
+    assert node_links(LAB04, "border1") == [
+        ("eth1", "spine1", "10.0.0.8"),
+        ("eth2", "spine2", "10.0.0.10"),
+        ("eth3", "ce1", "10.1.0.1"),
+    ]
+    assert [link.peer for link in fabric_links(LAB04, "border1")] == ["spine1", "spine2"]
+    assert node_links(LAB04, "ce1") == [("eth1", "border1", "10.1.0.0")]
+    assert fabric_links(LAB04, "ce1") == []
+
+
+def test_two_leaf_irb_case_keeps_the_lab01_check_ids_and_commands(tmp_path, docker):
+    docker.update(fabric_replies(LAB01))
+
+    plain = underlay(tmp_path / "plain", LAB01)
+    irb = underlay(tmp_path / "irb", {**LAB01, "irb": {"case": "routed"}})
+
+    assert failed(plain) == failed(irb) == []
+    assert [(check["id"], check["node"]) for check in irb] == [(check["id"], check["node"]) for check in plain]
+    absence = ("underlay.no-overlay", "underlay.host-unaddressed")
+    assert sorted(by_key(irb)) == [key for key in UNDERLAY_KEYS if key[0] not in absence]
+    assert evidence_names(irb) == evidence_names(plain)
+
+
+def test_three_vteps_get_separate_checks_and_evidence_per_ordered_pair(tmp_path, docker):
+    docker.update(fabric_replies(LAB04))
+
+    checks = underlay(tmp_path, LAB04)
+
+    assert failed(checks) == []
+    assert sorted(by_key(checks)) == THREE_VTEP_KEYS
+    assert len(checks) == len(THREE_VTEP_KEYS)
+    evidence = [path for check in checks for path in check["evidence"].split()]
+    assert len(evidence) == len(set(evidence))
+    assert all((tmp_path / path).is_file() for path in evidence)
+    keyed = by_key(checks)
+    assert keyed["underlay.kernel-ecmp.border1", "leaf1"]["expected"]["prefix"] == "10.254.0.13/32"
+    assert keyed["underlay.bgp-ecmp.leaf2", "border1"]["expected"]["used"] == [
+        ["10.0.0.10", "65000 65102"],
+        ["10.0.0.8", "65000 65102"],
+    ]
+    assert keyed["underlay.ping-vtep.leaf1", "border1"]["observed"] == {
+        "src": "10.254.0.13",
+        "dst": "10.254.0.11",
+        "transmitted": 3,
+        "received": 3,
+    }
+    assert keyed["underlay.bgp-sessions", "border1"]["expected"] == {
+        "10.0.0.8": {"remoteAs": 65000, "state": "Established"},
+        "10.0.0.10": {"remoteAs": 65000, "state": "Established"},
+    }
+
+
+def test_one_broken_pair_fails_only_its_own_checks(tmp_path, docker):
+    docker.update(fabric_replies(LAB04))
+    docker["leaf1", vtysh("show ip route 10.254.0.13/32 json")]["10.254.0.13/32"][0]["nexthops"].pop()
+    docker["leaf2", (*PING_ARGS, "10.254.0.12", "10.254.0.13")] = ping_output("10.254.0.12", "10.254.0.13", 3, 0)
+
+    checks = underlay(tmp_path, LAB04)
+
+    assert failed(checks) == [("underlay.ping-vtep.border1", "leaf2"), ("underlay.zebra-ecmp.border1", "leaf1")]
+
+
+def test_ce_session_in_the_default_vrf_is_an_underlay_leak(tmp_path, docker):
+    docker.update(fabric_replies(LAB04))
+    summary = docker["border1", vtysh("show bgp ipv4 unicast summary json")]
+    summary["peers"]["10.1.0.1"] = {"remoteAs": 65201, "state": "Established"}
+
+    checks = underlay(tmp_path, LAB04)
+
+    assert failed(checks) == [("underlay.bgp-sessions", "border1")]

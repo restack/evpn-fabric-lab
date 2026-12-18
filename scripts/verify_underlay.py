@@ -31,7 +31,12 @@ def node_links(manifest: dict, node: str) -> list[LinkEndpoint]:
 
 
 def fabric_links(manifest: dict, node: str) -> list[LinkEndpoint]:
-    return [link for link in node_links(manifest, node) if link.peer_ip is not None]
+    roles = {name: info["role"] for name, info in manifest["nodes"].items()}
+    return [
+        link
+        for link in node_links(manifest, node)
+        if link.peer_ip is not None and "ce" not in (roles[node], roles[link.peer])
+    ]
 
 
 def loopbacks(manifest: dict, node: str) -> list[str]:
@@ -85,11 +90,16 @@ def checks(session: Session) -> Iterator[dict]:
         for key, label in (("router_id", "router"), ("vtep", "vtep")):
             src, dst = manifest["nodes"][leaf][key], manifest["nodes"][remote][key]
             yield session.check(
-                f"underlay.ping-{label}",
+                _pair_id(manifest, f"ping-{label}", remote),
                 leaf,
                 {"src": src, "dst": dst, "received": PING_COUNT},
                 lambda leaf=leaf, src=src, dst=dst: ping(session, leaf, src, dst),
             )
+
+
+def _pair_id(manifest: dict, name: str, remote: str) -> str:
+    check_id = f"underlay.{name}"
+    return check_id if len(nodes(manifest, "leaf")) <= 2 else f"{check_id}.{remote}"
 
 
 def _sessions(session: Session, node: str) -> dict:
@@ -195,15 +205,16 @@ def _ecmp(session: Session, leaf: str, remote: str) -> Iterator[dict]:
         hop = [route.get("gateway"), route.get("dev")]
         return hop in uplinks, {"nexthop": hop}
 
-    yield session.check("underlay.bgp-ecmp", leaf, {"prefix": prefix, "used": as_paths}, bgp)
-    yield session.check("underlay.zebra-ecmp", leaf, {"prefix": prefix, "nexthops": uplinks}, zebra)
+    yield session.check(_pair_id(manifest, "bgp-ecmp", remote), leaf, {"prefix": prefix, "used": as_paths}, bgp)
+    yield session.check(_pair_id(manifest, "zebra-ecmp", remote), leaf, {"prefix": prefix, "nexthops": uplinks}, zebra)
     yield session.check(
-        "underlay.kernel-ecmp",
+        _pair_id(manifest, "kernel-ecmp", remote),
         leaf,
         {"prefix": prefix, "nexthops": uplinks, "equal_weights": True, "unusable": []},
         kernel,
     )
-    yield session.check("underlay.route-get", leaf, {"src": source, "dst": target, "one_of": uplinks}, route_get)
+    expected = {"src": source, "dst": target, "one_of": uplinks}
+    yield session.check(_pair_id(manifest, "route-get", remote), leaf, expected, route_get)
 
 
 def overlay_absent(session: Session) -> list[dict]:
