@@ -12,7 +12,7 @@ import pytest
 import yaml
 
 from scripts import lab, preflight
-from scripts.runtime import topology_name
+from scripts.runtime import LABS, topology_name
 
 ROLES = {"spine1": "spine", "spine2": "spine", "leaf1": "leaf", "leaf2": "leaf", "hosta": "host", "hostb": "host"}
 LINKS = [
@@ -44,7 +44,7 @@ def fake_render(lab_name, run_id, out, topo=None):
         "lab": lab_name,
         "run_id": run_id,
         "name": name,
-        "overlay": "ibgp" if lab_name == "00-compatibility" else "none",
+        "overlay": LABS[lab_name].overlay,
         "vni": 10010,
         "nodes": {node: {"role": role} for node, role in ROLES.items()},
         "links": [{"a": a, "a_if": ai, "b": b, "b_if": bi} for a, ai, b, bi in LINKS],
@@ -169,12 +169,12 @@ def run_dir(run_id, lab_name="01-l3-clos"):
     return lab.ARTIFACTS / lab_name / run_id
 
 
-def run_state(run_id):
-    return json.loads((run_dir(run_id) / "run.json").read_text())
+def run_state(run_id, lab_name="01-l3-clos"):
+    return json.loads((run_dir(run_id, lab_name) / "run.json").read_text())
 
 
-def events(run_id):
-    return json.loads((run_dir(run_id) / "results.json").read_text())["events"]
+def events(run_id, lab_name="01-l3-clos"):
+    return json.loads((run_dir(run_id, lab_name) / "results.json").read_text())["events"]
 
 
 def use_modules(monkeypatch, checks=None, fault=None):
@@ -219,6 +219,13 @@ def test_up_generates_a_fresh_run_id(host):
         ({"RUN_ID": "../../etc"}, "invalid RUN_ID"),
         ({"SCENARIO": "overlay-peer-down"}, "not one of 01-l3-clos's scenarios"),
         ({"SCENARIO": "rm -rf /"}, "not one of"),
+        ({"SCENARIO": "vni-mismatch"}, "not one of 01-l3-clos's scenarios"),
+        ({"LAB": "00-compatibility", "SCENARIO": "mtu-too-small"}, "not one of 00-compatibility's scenarios"),
+        (
+            {"LAB": "02-static-vxlan", "SCENARIO": "spine-down"},
+            "not one of 02-static-vxlan's scenarios: flood-entry-down, vni-mismatch, mtu-too-small",
+        ),
+        ({"LAB": "02-static-vxlan", "SCENARIO": "overlay-peer-down"}, "not one of 02-static-vxlan's scenarios"),
     ],
 )
 def test_unsafe_inputs_fail_before_any_command_runs(host, monkeypatch, capsys, env, message):
@@ -228,6 +235,25 @@ def test_unsafe_inputs_fail_before_any_command_runs(host, monkeypatch, capsys, e
     assert message in capsys.readouterr().err
     assert host.calls == []
     assert not lab.ARTIFACTS.exists()
+
+
+@pytest.mark.parametrize("scenario", ["flood-entry-down", "vni-mismatch", "mtu-too-small"])
+def test_the_static_lab_runs_each_of_its_scenarios_through_the_lifecycle(host, monkeypatch, scenario):
+    monkeypatch.setenv("LAB", "02-static-vxlan")
+    monkeypatch.setenv("SCENARIO", scenario)
+    assert lab.main(["up", "--run-id", "s"]) == 0
+    injected = []
+
+    def fault(run, name):
+        injected.append((run.name, name))
+        return [{"id": "fault.x", "passed": True, "node": "leaf1", "expected": 1, "observed": 1, "evidence": "f.json"}]
+
+    use_modules(monkeypatch, fault=fault)
+    assert lab.main(["fault"]) == 0
+    assert injected == [("efl-l2-s", scenario)]
+    assert [(e["phase"], e["passed"]) for e in events("s", "02-static-vxlan")] == [("pre", True), ("inject", True), ("post", True)]
+    assert lab.main(["down"]) == 0
+    assert run_state("s", "02-static-vxlan")["state"] == "down" and not host.containers
 
 
 def test_up_rejects_an_existing_run_or_containers_already_using_the_name(host, monkeypatch, capsys):
@@ -536,14 +562,36 @@ def test_collect_saves_metadata_with_input_hash_and_node_state(host, monkeypatch
     assert meta["inputs_changed"] == ["configs/leaf1/frr.conf"] and meta["not_running"] == ["hostb"]
 
 
-def test_collect_includes_evpn_path_detail_for_the_overlay_lab(host, monkeypatch):
-    monkeypatch.setenv("LAB", "00-compatibility")
-    assert lab.main(["up", "--run-id", "m0"]) == 0
+FRR_COMMANDS = [
+    "show version",
+    "show daemons",
+    "show running-config",
+    "show bgp vrf all summary json",
+    "show bgp ipv4 unicast json",
+    "show ip route json",
+]
+BGP_EVPN = ["show bgp l2vpn evpn summary json", "show bgp l2vpn evpn route detail json"]
+
+
+@pytest.mark.parametrize(
+    ("lab_name", "evpn"),
+    [
+        ("00-compatibility", [*BGP_EVPN, "show evpn vni detail json", "show evpn mac vni all json"]),
+        ("01-l3-clos", []),
+        ("02-static-vxlan", BGP_EVPN),
+    ],
+)
+def test_collect_records_kernel_forwarding_state_and_the_evpn_state_of_each_lab(host, monkeypatch, lab_name, evpn):
+    monkeypatch.setenv("LAB", lab_name)
+    assert lab.main(["up", "--run-id", "c"]) == 0
     assert lab.main(["collect"]) == 0
-    [dest] = (run_dir("m0", "00-compatibility") / "collect").iterdir()
+    [dest] = (run_dir("c", lab_name) / "collect").iterdir()
     index = json.loads((dest / "index.json").read_text())
-    [entry] = [e for e in index if e["file"] == "leaf2/frr-evpn-routes.json"]
-    assert entry["argv"][-3:] == ["vtysh", "-c", "show bgp l2vpn evpn route detail json"]
+    for node, role in ROLES.items():
+        execs = [e["argv"][3:] for e in index if e["node"] == node and e["argv"][1] == "exec"]
+        assert [argv[2] for argv in execs if argv[0] == "vtysh"] == ([] if role == "host" else FRR_COMMANDS + evpn)
+        assert ["ip", "-d", "-j", "link", "show"] in execs and ["bridge", "-j", "fdb", "show"] in execs
+    assert (dest / "leaf2" / "frr-evpn-routes.json").is_file() == bool(evpn)
 
 
 def test_collect_surfaces_failed_commands(host, capsys):
@@ -571,6 +619,22 @@ def test_render_replaces_the_static_preview(host):
     assert not stale.exists()
     assert yaml.safe_load((lab.BUILD / "01-l3-clos" / "topology.clab.yml").read_text())["name"] == "efl-l1-preview"
     assert host.calls == []
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
+def test_make_help_lists_every_lab_with_its_scenarios_without_reading_selectors():
+    root = Path(lab.__file__).resolve().parents[1]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MAKE")}
+
+    def make(*argv):
+        return subprocess.run(["make", "--no-print-directory", *argv], cwd=root, env=env, capture_output=True, text=True, check=True).stdout
+
+    assert "marker" not in make("-n", "help", "LAB=lab-marker;touch pwned", "RUN_ID=run-marker", "SCENARIO=scenario-marker")
+    assert make("help").splitlines()[-3:] == [
+        "  00-compatibility: active-uplink-down both-uplinks-down spine-down overlay-peer-down",
+        "  01-l3-clos: active-uplink-down both-uplinks-down spine-down",
+        "  02-static-vxlan: flood-entry-down vni-mismatch mtu-too-small",
+    ]
 
 
 @pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")

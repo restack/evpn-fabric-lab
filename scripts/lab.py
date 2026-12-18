@@ -47,12 +47,18 @@ FRR_STATE = (
     ("frr-bgp-ipv4.json", "show bgp ipv4 unicast json"),
     ("frr-route.json", "show ip route json"),
 )
-EVPN_STATE = (
+BGP_EVPN = (
     ("frr-evpn-summary.json", "show bgp l2vpn evpn summary json"),
     ("frr-evpn-routes.json", "show bgp l2vpn evpn route detail json"),
-    ("frr-evpn-vni.json", "show evpn vni detail json"),
-    ("frr-evpn-mac.json", "show evpn mac vni all json"),
 )
+OVERLAY_STATE = {
+    "none": (),
+    "static": BGP_EVPN,
+    "ibgp": BGP_EVPN + (
+        ("frr-evpn-vni.json", "show evpn vni detail json"),
+        ("frr-evpn-mac.json", "show evpn mac vni all json"),
+    ),
+}
 
 
 def now() -> str:
@@ -291,7 +297,7 @@ def containerlab(log: Path, *argv: str, timeout: float) -> int:
 
 
 def snapshot(run: Run, dest: Path, owned: dict[str, dict]) -> list[dict]:
-    overlay = run.manifest.get("overlay", "none") != "none"
+    frr = FRR_STATE + OVERLAY_STATE[run.manifest.get("overlay", "none")]
     index = []
     for node, spec in run.manifest["nodes"].items():
         container = owned.get(node)
@@ -303,7 +309,7 @@ def snapshot(run: Run, dest: Path, owned: dict[str, dict]) -> list[dict]:
         if container["State"].get("Running"):
             commands += list(KERNEL_STATE)
             if spec.get("role") != "host":
-                commands += [(file, ("vtysh", "-c", command)) for file, command in FRR_STATE + (EVPN_STATE if overlay else ())]
+                commands += [(file, ("vtysh", "-c", command)) for file, command in frr]
         for file, argv in commands:
             args = ("logs", "--tail", "200", run.container(node)) if argv is None else ("exec", run.container(node), *argv)
             try:
