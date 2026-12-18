@@ -124,7 +124,7 @@ def path(m, origin, peer, local):
         "locPrf": m["evpn"]["local_preference"], "valid": True, "multipath": True,
         "extendedCommunity": {"string": f"RT:{rt} ET:8"},
         "originatorId": node["router_id"], "clusterList": {"list": [peer]},
-        "nexthops": [{"ip": node["vtep"], "hostname": "spine", "afi": "ipv4", "used": True}],
+        "nexthops": [{"ip": node["vtep"], "hostname": "spine", "afi": "ipv4", "accessible": True, "used": True}],
         "peer": {"peerId": peer, "routerId": peer, "type": "external"},
     }
 
@@ -416,6 +416,11 @@ def zebra_neighbor(responses):
     responses["leaf1", ZEBRA]["numArpNd"] = 1
 
 
+def inaccessible_imet(responses):
+    route = responses["leaf1", TYPE3]["10.255.0.12:10010"]["[3]:[0]:[32]:[10.254.0.12]"]
+    route["paths"][1][0]["nexthops"][0]["accessible"] = False
+
+
 def extra_vxlan(responses):
     responses["spine1", VXLAN_TYPE] = [{"ifname": "vxlan10010", "linkinfo": {"info_kind": "vxlan"}}]
 
@@ -433,9 +438,10 @@ def extra_vxlan(responses):
         (static_remote_mac, [("l2.tunnels-before-traffic", "leaf2")]),
         (zebra_neighbor, [("l2.routes-before-traffic", "leaf1")]),
         (extra_vxlan, [("l2.vxlan-inventory", "spine1")]),
+        (inaccessible_imet, [("overlay.type3-paths", "leaf1")]),
     ],
     ids=["imet-withdrawn", "rt-mismatch", "svi-left-behind", "static-flood-entry", "static-remote-mac", "zebra-neighbor",
-         "extra-vxlan"],
+         "extra-vxlan", "inaccessible-imet"],
 )
 def test_a_broken_l2_baseline_sends_no_tenant_traffic(lab, change, failures):
     lab.responses = fabric(learned=True)
@@ -541,6 +547,11 @@ def one_reflector(responses):
     del responses["leaf1", TYPE2]["10.255.0.12:10010"]["[2]:[0]:[48]:[02:00:00:00:10:12]"]["paths"][1]
 
 
+def unencapsulated_reflector(responses):
+    route = responses["leaf1", TYPE2]["10.255.0.12:10010"]["[2]:[0]:[48]:[02:00:00:00:10:12]"]
+    route["paths"][1][0]["extendedCommunity"]["string"] = "RT:65530:10010"
+
+
 def mac_ip_after_traffic(responses):
     responses["leaf2", ROUTES] = route_table(LAB03, "leaf2", learned=True, svi=True)
 
@@ -562,12 +573,14 @@ def unlearned(responses):
     ("change", "failures"),
     [
         (one_reflector, [("overlay.type2-paths", "leaf1")]),
+        (unencapsulated_reflector, [("overlay.type2-paths", "leaf1")]),
         (mac_ip_after_traffic, [("l2.routes-after-traffic", "leaf2")]),
         (static_tunnel_entry, [("l2.tunnels-after-traffic", "leaf2"), ("overlay.remote-mac", "leaf2")]),
         (lost_tunnel_entry, [("l2.tunnels-after-traffic", "leaf1"), ("overlay.remote-mac", "leaf1")]),
         (unlearned, [("l2.routes-after-traffic", "leaf1")]),
     ],
-    ids=["one-reflector", "mac-ip-route", "static-tunnel-entry", "lost-tunnel-entry", "no-type2"],
+    ids=["one-reflector", "unencapsulated-reflector", "mac-ip-route", "static-tunnel-entry", "lost-tunnel-entry",
+         "no-type2"],
 )
 def test_learning_must_be_exact_after_traffic_before_any_svi(lab, change, failures):
     lab.after_traffic.append(change)

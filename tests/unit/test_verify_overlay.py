@@ -227,7 +227,7 @@ def evpn_route(prefix, origin, loc_prf=175, spines=("10.255.0.1", "10.255.0.2"),
                 "extendedCommunity": {"string": "RT:65530:10010 ET:8"},
                 "originatorId": router_id,
                 "clusterList": {"list": [spine]},
-                "nexthops": [{"ip": vtep, "afi": "ipv4", "used": True}],
+                "nexthops": [{"ip": vtep, "afi": "ipv4", "accessible": True, "used": True}],
                 "peer": {"peerId": spine, "routerId": spine, "type": "external"},
             }
         ]
@@ -407,6 +407,45 @@ def test_reflection_needs_both_spines_local_preference_and_the_origin_rd(tmp_pat
     assert [path["peer"] for path in checks["overlay.type3-paths", "leaf2"]["observed"]["paths"]] == ["10.255.0.1"]
     assert {path["locPrf"] for path in checks["overlay.type2-paths", "leaf1"]["observed"]["paths"]} == {100}
     assert checks["overlay.type2-paths", "leaf2"]["observed"] == {"rds": ["10.255.0.11:2"], "prefixes": [], "paths": []}
+
+
+def leaf1_paths(responses, route_type):
+    table = responses["leaf2", ("vtysh", "-c", f"show bgp l2vpn evpn route detail type {route_type} json")]
+    [route] = [route for prefix, route in table["10.255.0.11:10010"].items() if prefix.startswith("[")]
+    return [path for group in route["paths"] for path in group]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda path: path["extendedCommunity"].update(string="RT:65530:10010"),
+        lambda path: path.pop("extendedCommunity"),
+        lambda path: path["nexthops"][0].update(accessible=False),
+        lambda path: path["nexthops"][0].pop("accessible"),
+        lambda path: path["nexthops"].append({**path["nexthops"][0], "ip": "10.254.0.99"}),
+        lambda path: path["nexthops"].clear(),
+    ],
+    ids=["no-vxlan-encapsulation", "no-extended-community", "inaccessible", "unknown-access", "two-nexthops", "no-nexthop"],
+)
+def test_a_reflected_path_needs_vxlan_encapsulation_and_one_accessible_nexthop(tmp_path, wire, change):
+    responses = healthy_overlay()
+    for route_type in (2, 3):
+        change(leaf1_paths(responses, route_type)[1])
+
+    checks = {(c["id"], c["node"]): c for c in overlay_checks(tmp_path, responses)}
+
+    assert failed(checks.values()) == [("overlay.type2-paths", "leaf2"), ("overlay.type3-paths", "leaf2")]
+    for check_id in ("overlay.type2-paths", "overlay.type3-paths"):
+        check = checks[check_id, "leaf2"]
+        assert check["observed"] is None and check["error"].startswith("ValueError: ") and "10.255.0.2" in check["error"]
+
+
+def test_a_reflected_path_may_carry_more_extended_communities(tmp_path, wire):
+    responses = healthy_overlay()
+    for path in leaf1_paths(responses, 2):
+        path["extendedCommunity"]["string"] = "RT:65530:10010 ET:8 MM:23"
+
+    assert failed(overlay_checks(tmp_path, responses)) == []
 
 
 def fdb_entry(responses, leaf, mac, with_dst):

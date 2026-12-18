@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from scripts.runtime import Interrupted
-from scripts.verify_overlay import _path, _reflected
+from scripts.verify_overlay import _path, _reflected, reflected_paths
 from scripts.verify_underlay import PING_COUNT, node_links, nodes, ping
 
 if TYPE_CHECKING:
@@ -319,7 +319,7 @@ class Stage:
     def macip(self, check_id: str, leaf: str, remote: str, host: str) -> dict:
         manifest = self.session.manifest
         rd, anchor = manifest["nodes"][remote]["rd"], _anchor(manifest["nodes"][host])
-        expected = {"rd": rd, "anchor": anchor, "paths": _paths(manifest, remote), "macip": []}
+        expected = {"rd": rd, "anchor": anchor, "paths": reflected_paths(manifest, remote), "macip": []}
 
         def probe() -> tuple[bool, Any]:
             table = _dict(self.session.vtysh(leaf, "show bgp l2vpn evpn route detail type 2 json"))
@@ -438,15 +438,6 @@ def _plan(manifest: dict, leaves: list[str]) -> tuple[str, dict[str, str]]:
     ):
         raise ValueError(f"manifest svi must name one interface and one IPv4 address/prefix per leaf {leaves}, got {svi!r}")
     return ifname, {leaf: str(ipaddress.IPv4Interface(addresses[leaf])) for leaf in leaves}
-
-
-def _paths(manifest: dict, remote: str) -> list[dict]:
-    evpn, origin = manifest["evpn"], manifest["nodes"][remote]
-    return [
-        {"peer": rr, "nexthop": origin["vtep"], "rts": [evpn["rt"]], "originator": origin["router_id"],
-         "clusters": [rr], "locPrf": evpn["local_preference"], "valid": True}
-        for rr in sorted(manifest["nodes"][spine]["router_id"] for spine in nodes(manifest, "spine"))
-    ]
 
 
 def _anchor(host: dict) -> str:

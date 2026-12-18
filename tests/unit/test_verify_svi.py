@@ -624,6 +624,9 @@ def neigh_edit(node, ip, change):
      ("svi.macip-paths", "leaf2")),
     (edit_bgp("leaf1", lambda p: p.endswith("[192.168.10.12]"), lambda routes, p: routes[p]["paths"].pop()),
      ("svi.macip-paths", "leaf1")),
+    (edit_bgp("leaf2", lambda p: p.endswith("[192.168.10.11]"),
+              lambda routes, p: routes[p]["paths"][1][0]["nexthops"][0].update(accessible=False)),
+     ("svi.macip-paths", "leaf2")),
     (arp_cache_edit("leaf1", "192.168.10.12", mac="02:00:00:00:10:99"), ("svi.remote-neighbor", "leaf1")),
     (arp_cache_edit("leaf2", "192.168.10.11", remoteVtep="10.254.0.99"), ("svi.remote-neighbor", "leaf2")),
     (arp_cache_edit("leaf1", "192.168.10.12", isDuplicate=True), ("svi.remote-neighbor", "leaf1")),
@@ -633,8 +636,8 @@ def neigh_edit(node, ip, change):
     (arp_cache_edit("leaf2", "192.168.10.12", type="remote"), ("svi.local-neighbor", "leaf2")),
     (lambda node, argv, reply: "" if argv[-1] == "show evpn arp-cache vni 10010 json" and node == "leaf1" else reply,
      ("svi.local-neighbor", "leaf1")),
-], ids=["wrong-rt", "wrong-ip", "one-reflector", "wrong-mac", "wrong-vtep", "duplicate", "no-extern-learn", "neighbor-mac",
-        "local-failed", "local-typed-remote", "empty-arp-cache"])
+], ids=["wrong-rt", "wrong-ip", "one-reflector", "inaccessible", "wrong-mac", "wrong-vtep", "duplicate", "no-extern-learn",
+        "neighbor-mac", "local-failed", "local-typed-remote", "empty-arp-cache"])
 def test_learning_mismatch_skips_suppression_and_still_restores(tmp_path, arp, edit, failing):
     fabric = Fabric(tmp_path)
     fabric.edits.append(edit)
@@ -712,6 +715,22 @@ def test_a_macip_route_that_outlives_the_svis_fails_within_the_bound(tmp_path, a
     assert failed(checks) == [("svi.macip-withdrawn", "leaf1")]
     assert withdrawn["observed"]["macip"] == ["10.255.0.12:10010 [2]:[0]:[48]:[02:00:00:00:10:12]:[32]:[192.168.10.12]"]
     assert withdrawn["attempts"] > 1 and time.monotonic() - start < 5
+
+
+@pytest.mark.parametrize("change", [
+    lambda path: path["nexthops"][0].update(accessible=False),
+    lambda path: path["extendedCommunity"].update(string="RT:65530:10010"),
+], ids=["inaccessible", "no-vxlan-encapsulation"])
+def test_a_mac_only_path_left_after_the_svis_must_still_be_usable(tmp_path, arp, change):
+    fabric = Fabric(tmp_path)
+    mac_only = edit_bgp("leaf1", lambda p: p == "[2]:[0]:[48]:[02:00:00:00:10:12]",
+                        lambda routes, p: change(routes[p]["paths"][0][0]))
+    arp[1]["suppressed"] = lambda f: f.edits.append(mac_only)
+    checks = run(fabric)
+    withdrawn = {(c["id"], c["node"]): c for c in checks}["svi.macip-withdrawn", "leaf1"]
+
+    assert failed(checks) == [("svi.macip-withdrawn", "leaf1")]
+    assert withdrawn["observed"] is None and withdrawn["error"].startswith("ValueError: ")
 
 
 def test_cleanup_and_its_validation_get_their_own_time_after_the_session_deadline(tmp_path, arp, monkeypatch):

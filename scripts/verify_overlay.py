@@ -12,6 +12,7 @@ if TYPE_CHECKING:
 ZERO_MAC = "00:00:00:00:00:00"
 CAPTURE_SECONDS = 4
 FDB_FIELDS = ("ifname", "dst", "src_vni", "vlan", "master")
+VXLAN_ENCAPSULATION = "ET:8"
 
 
 def checks(session: Session) -> list[dict]:
@@ -57,11 +58,27 @@ def _sessions(session: Session, node: str) -> dict:
     return session.check("overlay.evpn-sessions", node, expected, probe)
 
 
+def reflected_paths(manifest: dict, remote: str) -> list[dict]:
+    evpn, origin = manifest["evpn"], manifest["nodes"][remote]
+    return [
+        {"peer": rr, "nexthop": origin["vtep"], "rts": [evpn["rt"]], "originator": origin["router_id"],
+         "clusters": [rr], "locPrf": evpn["local_preference"], "valid": True}
+        for rr in sorted(manifest["nodes"][spine]["router_id"] for spine in nodes(manifest, "spine"))
+    ]
+
+
 def _path(path: dict) -> dict:
+    peer, hops = path["peer"]["peerId"], path["nexthops"]
     communities = path.get("extendedCommunity", {}).get("string", "").split()
+    if VXLAN_ENCAPSULATION not in communities:
+        raise ValueError(f"path from {peer} has extendedCommunity {' '.join(communities) or 'none'}, "
+                         f"without the VXLAN encapsulation {VXLAN_ENCAPSULATION}")
+    if not (isinstance(hops, list) and len(hops) == 1 and isinstance(hops[0], dict)
+            and hops[0].get("accessible") is True):
+        raise ValueError(f"path from {peer} has nexthops {hops!r}, not one accessible nexthop")
     return {
-        "peer": path["peer"]["peerId"],
-        "nexthop": path["nexthops"][0]["ip"],
+        "peer": peer,
+        "nexthop": hops[0]["ip"],
         "rts": sorted(c.removeprefix("RT:") for c in communities if c.startswith("RT:")),
         "originator": path.get("originatorId"),
         "clusters": path.get("clusterList", {}).get("list"),
@@ -71,21 +88,8 @@ def _path(path: dict) -> dict:
 
 
 def _reflected(session: Session, check_id: str, leaf: str, remote: str, route_type: int, prefix: str) -> dict:
-    manifest = session.manifest
-    evpn, origin = manifest["evpn"], manifest["nodes"][remote]
-    reflectors = sorted(manifest["nodes"][spine]["router_id"] for spine in nodes(manifest, "spine"))
-    paths = [
-        {
-            "peer": rr,
-            "nexthop": origin["vtep"],
-            "rts": [evpn["rt"]],
-            "originator": origin["router_id"],
-            "clusters": [rr],
-            "locPrf": evpn["local_preference"],
-            "valid": True,
-        }
-        for rr in reflectors
-    ]
+    origin = session.manifest["nodes"][remote]
+    paths = reflected_paths(session.manifest, remote)
 
     def probe() -> tuple[bool, Any]:
         table = session.vtysh(leaf, f"show bgp l2vpn evpn route detail type {route_type} json")
