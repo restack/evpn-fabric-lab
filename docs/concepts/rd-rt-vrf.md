@@ -93,11 +93,67 @@ B's MAC/IP route has RD `10.255.0.12:10020` and two RTs. Leaf1 has no VNI 10020,
 
 ## Overlapping address spaces need distinct identifiers
 
-The following example is not from a run. It applies the Lab 03 scheme to a second tenant that reuses `192.168.10.0/24` in VNI 10110.
+[Lab 05](../../labs/05-multi-tenancy/README.md) repeats [Lab 04 case A](../../labs/04-symmetric-irb/README.md) in two tenants. A and C both send from `192.168.10.11`. B and D both answer at `192.168.20.12` in the routed run and `192.168.10.12` in the stretched run. These examples use the [recordings from runs `t5r778c5a15` and `t5s3422c10c`](../../tests/fixtures/README.md#lab-05-overlapping-tenants).
 
-| Tenant | Host on leaf2 | VNI | RD on leaf2 | RT |
+### Control plane and VRF installation
+
+Leaf2 advertised Type 2 MAC/IP routes in the routed run and MAC-only routes in the stretched run. The RD keeps each originating MAC-VRF distinct in BGP. Both route reflectors (RRs) pass both routes to leaf1 with next hop `10.254.0.12`.
+
+| Run and host | Leaf2 RD | L2 RT | L3 RT |
+| --- | --- | --- | --- |
+| Routed B | `10.255.0.12:10020` | `65530:10020` | `65530:50001` |
+| Routed D | `10.255.0.12:10120` | `65530:10120` | `65530:50002` |
+| Stretched B | `10.255.0.12:10010` | `65530:10010` | None |
+| Stretched D | `10.255.0.12:10110` | `65530:10110` | None |
+
+```mermaid
+flowchart LR
+    L["leaf2 · B and D"] --> R1["spine1 RR"]
+    L --> R2["spine2 RR"]
+    R1 --> G["leaf1 global EVPN table"]
+    R2 --> G
+    G -->|"RT 65530:50001"| A["tenant-a · B /32"]
+    G -->|"RT 65530:50002"| B["tenant-b · D /32"]
+```
+
+In the routed baseline, the ingress VLAN selects the IP-VRF. Each VRF imports only its own host route. On leaf1, `ip -j route show vrf tenant-a` showed `192.168.20.12` via `vlan4001` in table 1001. The same lookup in `tenant-b` showed `vlan4002` in table 1002. The global EVPN table alone cannot confirm either installation.
+
+Compare all imported paths in the separate foreign-import experiment. Run both examples from the repository root.
+
+```bash
+jq -r 'to_entries[] | select(.value.paths) |
+	(.key | split(" ")[3]) as $vrf | .value.paths[] |
+	[$vrf, .peer.hostname, .importedFrom, .vni,
+	 (.bestpath.overall // false), .multipath] | @tsv' tests/fixtures/tenants/foreign-import.json
+```
+
+Read the columns as VRF, RR, RD, L2/L3 VNIs, best path and multipath. Tenant A preferred B, yet it also imported D's `10.255.0.12:10120` through both RRs. Either foreign path violates policy. FRR marked both as multipath. The best-path flag alone cannot tell which path forwarded a packet.
+
+### Which host replied?
+
+```mermaid
+flowchart LR
+    A["A · leaf1 eth3"] -->|"routed 50001 or stretched 10010"| B["B · leaf2 eth3"]
+    C["C · leaf1 eth4"] -->|"routed 50002 or stretched 10110"| D["D · leaf2 eth4"]
+```
+
+| Sender MAC | Reply source MAC on leaf2 | Ping pattern | Routed ID | Stretched ID |
 | --- | --- | --- | --- | --- |
-| A | `192.168.10.12` | 10010 | `10.255.0.12:10010` | `65530:10010` |
-| B | `192.168.10.12` | 10110 | `10.255.0.12:10110` | `65530:10110` |
+| A `02:00:00:00:10:11` | B `02:00:00:00:10:12` | `aa` | 30071 | 36049 |
+| C `02:00:00:00:11:11` | D `02:00:00:00:11:12` | `cc` | 7692 | 56202 |
 
-The distinct RDs would keep both MAC/IP routes in every global table. The distinct RTs would import each route only into its own VNI. RTs control only that import. Isolation also depends on separate VLANs and bridge ports, tenant VRF membership and kernel forwarding rules on each leaf. A repeated host address across tenants is expected. A repeated RD across MAC-VRFs on one leaf is an error.
+Compare each request and reply across the uplink and both receiving ports. Match the ICMP ID, sequence 1 through 3 and full payload (16 timestamp bytes followed by 40 pattern bytes). Check the reply's source MAC on the receiving port.
+
+```bash
+for mode in routed stretched; do
+	dir=tests/fixtures/tenants/$mode
+	for tap in leaf1-eth1 leaf2-eth3 leaf2-eth4; do
+		tcpdump -nntevX -r "$dir/$tap.pcap" 'icmp or udp port 4789'
+	done
+	jq '.stimuli | with_entries(select(.key | endswith("unicast")))' "$dir/evidence.json"
+done
+```
+
+Both routed requests started at TTL 64. Inside VXLAN they shared router MACs `02:00:00:00:04:01` to `02:00:00:00:04:02` and TTL 63. Leaf2 routed them to B and D at TTL 62. The L3VNI distinguishes the tenants on the wire.
+
+Stretched requests kept the host MACs and TTL 64. Each L2 RT admitted the remote MAC only to its own MAC-VRF. Broadcast IDs 36050 and 56203 went to `ff:ff:ff:ff:ff:ff` in VNIs 10010 and 10110 respectively. In both runs each sender received three unicast replies, and only its intended peer's port saw the matching exchange.
