@@ -201,6 +201,21 @@ def test_repeat_flushes_only_the_cached_dynamic_entry_for_hostb(tmp_path, wire):
     }
 
 
+@pytest.mark.parametrize("before", [
+    [{}],
+    [{"dev": "eth1", "dst": B["ip"]}],
+    [{**CACHED_B, "state": []}],
+    [{**CACHED_B, "state": "PERMANENT"}],
+    [{**CACHED_B, "state": ["UNKNOWN"]}],
+    [{**CACHED_B, "state": ["STALE", "REACHABLE"]}],
+    [CACHED_B, neigh(B["ip"], "PERMANENT", B["mac"])],
+], ids=["missing-key", "missing-state", "empty-state", "string", "unknown", "two-states", "duplicate-key"])
+def test_an_ambiguous_neighbor_table_never_authorizes_a_flush_or_ping(tmp_path, wire, before):
+    run, checks = run_checks(tmp_path, responses(before=before, after=[]))
+    assert not only(checks)["passed"]
+    assert touched(run, "hosta") == [NEIGH]
+
+
 NEIGHBOR_FAULTS = {
     "permanent-entry": ({"before": [neigh(B["ip"], "PERMANENT", B["mac"])]}, False),
     "noarp-entry": ({"before": [neigh(B["ip"], "NOARP", B["mac"])]}, False),

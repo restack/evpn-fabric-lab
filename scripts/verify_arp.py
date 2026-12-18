@@ -18,7 +18,7 @@ SETTLE_POLL_S = 0.5
 BROADCAST = "ff:ff:ff:ff:ff:ff"
 NEIGH = ("ip", "neigh", "show", "nud", "all")
 RESOLVING = {"INCOMPLETE", "DELAY", "PROBE"}
-STATIC = {"PERMANENT", "NOARP"}
+DYNAMIC = RESOLVING | {"REACHABLE", "STALE", "FAILED"}
 ERRORS = (OSError, RuntimeError, LookupError, ValueError, TypeError)
 PAIRING = ("paired", "vnis", "fragments", "mismatched", "malformed")
 
@@ -106,11 +106,18 @@ def _expected(manifest: dict, a: Edge, b: Edge, suppressed: bool) -> dict:
 
 
 def _entry(entries: list[dict], ip: str, dev: str) -> dict | None:
-    return next((entry for entry in entries if (entry.get("dst"), entry.get("dev")) == (ip, dev)), None)
+    found = [entry for entry in entries if (entry["dst"], entry["dev"]) == (ip, dev)]
+    match found:
+        case []:
+            return None
+        case [{"state": [str(state)]} as row] if state in DYNAMIC or state in {"PERMANENT", "NOARP"}:
+            return row
+        case _:
+            raise ValueError(f"expected one neighbor state for {ip} on {dev}, got {found!r}")
 
 
 def _resolving(entry: dict | None) -> bool:
-    return entry is not None and bool(RESOLVING & set(entry.get("state", ())))
+    return entry is not None and entry["state"][0] in RESOLVING
 
 
 def _settle(session: Session, b: Edge, a_ip: str) -> tuple[dict | None, float]:
@@ -127,7 +134,7 @@ def _clear(session: Session, a: Edge, b_ip: str) -> dict:
     try:
         before = session.iproute_json(a.host, *NEIGH)
         entry = _entry(before, b_ip, a.host_if)
-        flushed = entry is not None and not STATIC & set(entry.get("state", ()))
+        flushed = entry is not None and entry["state"][0] in DYNAMIC
         if flushed:
             session.exec(a.host, "ip", "neigh", "flush", "to", b_ip, "dev", a.host_if)
         after = session.iproute_json(a.host, *NEIGH) if flushed else before
