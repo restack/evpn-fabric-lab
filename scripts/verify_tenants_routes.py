@@ -197,7 +197,6 @@ def imported_paths(reply: dict) -> list[dict]:
 
 
 def vrf_imports(session: Session, leaf: str, tenant: dict) -> tuple[bool, dict]:
-    """Probe one tenant for fault tests; Session.check supplies polling and evidence."""
     vrf = tenant["vrf"]
     table = session.vtysh(leaf, f"show bgp vrf {vrf} ipv4 unicast json")
     if table["vrfName"] != vrf:
