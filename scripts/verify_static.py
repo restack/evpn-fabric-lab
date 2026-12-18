@@ -20,8 +20,10 @@ VXLAN_IPV4_OVERHEAD = 50
 def checks(session: Session) -> list[dict]:
     manifest = session.manifest
     leaves = nodes(manifest, "leaf")
+    routers = nodes(manifest, "spine", "leaf")
     first, second = nodes(manifest, "host")
-    results = [_no_evpn(session, node) for node in nodes(manifest, "spine", "leaf")]
+    results = [_no_evpn(session, node) for node in routers]
+    results += [_vxlan_inventory(session, node) for node in routers]
     results += [_link_mtu(session, node) for node in sorted(manifest["nodes"])]
     for leaf in leaves:
         results += [_bridge(session, leaf), _vxlan_device(session, leaf)]
@@ -72,6 +74,18 @@ def _no_evpn(session: Session, node: str) -> dict:
         return observed == expected, observed
 
     return session.check("static.no-evpn", node, expected, probe)
+
+
+def _vxlan_inventory(session: Session, node: str) -> dict:
+    manifest = session.manifest
+    expected = {"vxlan": [manifest["static"]["vxlan"]] if manifest["nodes"][node]["role"] == "leaf" else []}
+
+    def probe() -> tuple[bool, Any]:
+        links = session.iproute_json(node, "ip", "-d", "link", "show", "type", "vxlan")
+        observed = {"vxlan": sorted(link["ifname"] for link in links)}
+        return observed == expected, observed
+
+    return session.check("static.vxlan-inventory", node, expected, probe)
 
 
 def _link_mtu(session: Session, node: str) -> dict:

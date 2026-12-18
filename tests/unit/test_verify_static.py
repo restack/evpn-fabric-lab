@@ -37,6 +37,7 @@ ZERO = "00:00:00:00:00:00"
 UP = ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"]
 LEAVES = {"leaf1": (LEAF1, LEAF2, A, "3e:b6:92:b1:cc:3d"), "leaf2": (LEAF2, LEAF1, B, "4e:d7:c5:e3:3b:21")}
 FILTER = f"ip and host {LEAF1} and host {LEAF2}"
+VXLAN_TYPE = ("ip", "-j", "-d", "link", "show", "type", "vxlan")
 JUMBO = ("ping", "-n", "-c", "5", "-i", "0.2", "-w", "3", "-M", "do", "-s", "1472", "-I", A["ip"], B["ip"])
 
 
@@ -74,12 +75,17 @@ def vxlan_link(local):
     }
 
 
+def _kind(link):
+    return link.get("linkinfo", {}).get("info_kind")
+
+
 def healthy_static():
     responses = {}
     for node in ("spine1", "spine2", "leaf1", "leaf2"):
         responses[node, vtysh("show bgp l2vpn evpn summary json")] = {}
         responses[node, vtysh("show bgp l2vpn evpn route detail json")] = {"numPrefix": 0, "numPaths": 0}
     for spine in ("spine1", "spine2"):
+        responses[spine, VXLAN_TYPE] = []
         responses[spine, ("ip", "-j", "link", "show")] = [{"ifname": dev, "flags": UP, "mtu": 1600} for dev in ("eth1", "eth2")]
     for host, src, dst in (("hosta", A, B), ("hostb", B, A)):
         responses[host, ("ip", "-j", "link", "show")] = [
@@ -102,6 +108,7 @@ def healthy_static():
         ]
         responses[leaf, ("ip", "-j", "-d", "link", "show")] = links
         responses[leaf, ("ip", "-j", "link", "show")] = links
+        responses[leaf, VXLAN_TYPE] = lambda links=links: [link for link in links if _kind(link) == "vxlan"]
         responses[leaf, ("ip", "-j", "-d", "link", "show", "dev", "vxlan10010")] = [vxlan]
         responses[leaf, ("bridge", "-j", "fdb", "show")] = [
             {"mac": "33:33:00:00:00:01", "ifname": "br10", "flags": ["self"], "state": "permanent"},
@@ -200,6 +207,10 @@ def test_healthy_static_vxlan_checks_state_then_traffic_then_state_again(tmp_pat
         ("static.no-evpn", "leaf2"),
         ("static.no-evpn", "spine1"),
         ("static.no-evpn", "spine2"),
+        ("static.vxlan-inventory", "leaf1"),
+        ("static.vxlan-inventory", "leaf2"),
+        ("static.vxlan-inventory", "spine1"),
+        ("static.vxlan-inventory", "spine2"),
         ("static.link-mtu", "hosta"),
         ("static.link-mtu", "hostb"),
         ("static.link-mtu", "leaf1"),
@@ -368,6 +379,53 @@ def test_bridge_has_exactly_the_access_and_tunnel_ports(tmp_path, wire, fault):
     assert ("static.bridge", "leaf2") in failed(static_checks(tmp_path, responses)[1])
 
 
+def stray_vxlan(vni, local, flags):
+    data = {"id": vni, "local": local, "port": 4789, "df": "set", "external": False, "learning": False, "proxy": False}
+    return {"ifname": f"vxlan{vni}", "flags": flags, "mtu": 1500, "operstate": "DOWN", "linkinfo": {"info_kind": "vxlan", "info_data": data}}
+
+
+INVENTORY_FAULTS = {
+    "detached-other-vni-up": ("leaf2", lambda r: leaf_links(r, "leaf2").append(stray_vxlan(10011, LEAF2, UP))),
+    "detached-other-vni-down": ("leaf2", lambda r: leaf_links(r, "leaf2").append(stray_vxlan(10011, LEAF2, ["BROADCAST", "MULTICAST"]))),
+    "spine-with-vxlan": ("spine1", lambda r: r.update({("spine1", VXLAN_TYPE): [stray_vxlan(10010, "10.255.0.1", UP)]})),
+}
+
+
+def leaf_links(responses, leaf):
+    return responses[leaf, ("ip", "-j", "-d", "link", "show")]
+
+
+@pytest.mark.parametrize("fault", INVENTORY_FAULTS)
+def test_routers_hold_only_the_manifest_vxlan_device(tmp_path, wire, fault):
+    node, mutate = INVENTORY_FAULTS[fault]
+    responses = healthy_static()
+    mutate(responses)
+
+    checks = static_checks(tmp_path, responses)[1]
+
+    assert failed(checks) == [("static.vxlan-inventory", node)]
+    check = by_key(checks)["static.vxlan-inventory", node]
+    assert check["expected"] == {"vxlan": ["vxlan10010"] if node.startswith("leaf") else []}
+    assert check["observed"] == {"vxlan": ["vxlan10010", "vxlan10011"] if node.startswith("leaf") else ["vxlan10010"]}
+
+
+def test_a_leaf_without_its_vxlan_device_fails_the_inventory(tmp_path, wire):
+    responses = healthy_static()
+    responses["leaf1", VXLAN_TYPE] = []
+
+    check = by_key(static_checks(tmp_path, responses)[1])["static.vxlan-inventory", "leaf1"]
+
+    assert not check["passed"]
+    assert check["observed"] == {"vxlan": []}
+
+
+def test_a_detached_manifest_device_fails_the_bridge_but_not_the_inventory(tmp_path, wire):
+    responses = healthy_static()
+    leaf_link(responses, "leaf1", "vxlan10010").pop("master")
+
+    assert failed(static_checks(tmp_path, responses)[1]) == [("static.bridge", "leaf1"), ("static.vxlan-device", "leaf1")]
+
+
 def flood_entry(responses, leaf):
     return next(entry for entry in responses[leaf, ("bridge", "-j", "fdb", "show")] if entry["mac"] == ZERO)
 
@@ -461,4 +519,7 @@ def test_static_checks_read_names_from_the_manifest(tmp_path, wire):
 
     assert checks["static.vxlan-device", "leaf1"]["expected"]["device"] == "vx10010"
     assert ("leaf1", ("ip", "-j", "-d", "link", "show", "dev", "vx10010")) in run.calls
+    assert checks["static.vxlan-inventory", "leaf1"]["expected"] == {"vxlan": ["vx10010"]}
+    assert checks["static.vxlan-inventory", "leaf1"]["observed"] == {"vxlan": ["vxlan10010"]}
+    assert checks["static.vxlan-inventory", "spine1"]["passed"]
     assert not checks["static.fdb-before-traffic", "leaf1"]["passed"]
