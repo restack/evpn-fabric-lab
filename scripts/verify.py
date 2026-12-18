@@ -6,7 +6,7 @@ import time
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable
 
-from scripts import verify_overlay, verify_underlay
+from scripts import verify_overlay, verify_static, verify_underlay
 
 if TYPE_CHECKING:
     from scripts.runtime import Run
@@ -94,6 +94,8 @@ def verify(run: Run, *, timeout: float = 45) -> list[dict]:
     checks = verify_underlay.checks(session)
     if run.manifest["overlay"] == "none":
         checks += verify_underlay.overlay_absent(session)
+    elif run.manifest["overlay"] == "static":
+        checks += verify_static.checks(session)
     else:
         checks += verify_overlay.checks(session)
     (session.dir / "checks.json").write_text(json.dumps(checks, indent=2) + "\n")
