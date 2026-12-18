@@ -269,3 +269,27 @@ cat /proc/net/bonding/bond0
 
 The archive has SHA-256 `3f7c22e794c760260aff307693a668e4d9d03f32dcad6702c35973f305f08cf7`.
 The tests read the replies directly from the archive in memory.
+
+
+### Numbered frames in Lab 06
+
+`multihoming/windows.tar.xz` holds all 104 original pcap and log files
+from a second assisted deployment (`mhdd5f1682`, rendered at `8ebfd0e`,
+captured with the UDP option from `602183e`). Each phase above has ten
+captures, ten tcpdump logs and six ping logs. The archive SHA-256 is
+`aff90c73fa6eb6ae3218fa5f18d3d28f729d49c8640b9b0f7dfd61aabcab33d2`.
+
+After host learning, B sent three echoes with ID 1105, then one UDP
+datagram from each port 46001 through 46040 to A port 45100. The ASCII
+payload was `mh-unicast-` followed by the source port. Both hosts then
+sent three broadcasts per ID. A used 1100 through 1103 and B used 1104.
+Each access port, the host bond and the six leaf uplinks were captured
+together. The test replays each complete window, including the empty
+pcap files, and changes packet copies in memory. The UDP port has no
+listener. The trace includes some ICMP port-unreachable messages.
+
+```sh
+python3 -m pytest -q tests/unit/test_mh_wire.py
+tar -xOJf tests/fixtures/multihoming/windows.tar.xz steady/hosta-eth2.pcap |
+  tcpdump -nn -r - 'udp dst port 45100'
+```
