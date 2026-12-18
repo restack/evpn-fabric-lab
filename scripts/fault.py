@@ -378,7 +378,6 @@ def plan_vni_mismatch(lab: FaultRun) -> Plan | None:
     faulted = {vxlan: {**tunnel, "up": False}, spare: {**tunnel, "vni": m["vni"] + 1}}
     add = ("ip", "link", "add", spare, "address", mac, "mtu", str(tunnel["mtu"]), "master", s["bridge"], "type", "vxlan",
            "id", str(m["vni"] + 1), "local", lab.remote, "dstport", str(s["port"]), "nolearning", "df", s["df"])
-    # Deleting the side device also removes its flood entry and port settings.
     actions = [Action(REMOTE, add, ("ip", "link", "del", "dev", spare), owned=lambda: lab.owns(REMOTE, spare, mac)),
                Action(REMOTE, ("bridge", "fdb", "append", ZERO_MAC, "dev", spare, "dst", lab.local)),
                Action(REMOTE, ("ip", "link", "set", "dev", spare, "up", "type", "bridge_slave", "learning", "off")),

@@ -37,8 +37,6 @@ def vxlan(leaf, vni, mac):
 
 
 class Lab02:
-    """Kernel state of the six Lab 02 namespaces that the static faults change and read."""
-
     def __init__(self, path):
         self.path, self.manifest = path, manifest()
         self.calls, self.streams, self.fail, self.signal_on = [], {}, {}, None
@@ -529,7 +527,7 @@ def test_an_observer_that_records_no_wire_check_fails(lab02, wire):
     assert failed(run_fault(lab02, "flood-entry-down")) == ["fault.observer"]
 
 
-LEAF2_LINK = {  # `ip -d -j link show` on a rendered leaf2, trimmed
+LEAF2_LINK = {
     "ifindex": 3, "ifname": "vxlan10010", "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"], "mtu": 1500,
     "master": "br10", "operstate": "UNKNOWN", "address": "3a:bd:45:42:db:b0",
     "linkinfo": {"info_kind": "vxlan", "info_data": {

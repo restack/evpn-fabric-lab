@@ -70,8 +70,6 @@ PINNED_OUT, PINNED_BACK = [underlay(L1, L2, 200)] * 4, [underlay(L2, L1, 200)] *
 
 
 class Fabric:
-    """Ports of a fake Lab 02 fabric. Each holds the frames already on it plus those each stimulus adds."""
-
     def __init__(self):
         self.frames = defaultdict(list)
         self.reactions = defaultdict(list)
@@ -132,7 +130,6 @@ def pinned(fabric):
 
 
 def flood():
-    """leaf1 without its flood entry. A's ARP retries stop at the bridge while leaf2's own BUM frames still arrive."""
     fabric = Fabric()
     fabric.carry("leaf1", "eth3", echo(A, B))
     fabric.carry("leaf1", "eth2", underlay(L1, L2), underlay(L2, L1), vxlan(ipv6(B), L2, L1))
@@ -147,7 +144,6 @@ def reverse(vni, seqs=range(1, 5)):
 
 
 def mismatch():
-    """leaf2 bridges B into VNI 10011. A's stream still arrives in 10010, on one uplink only."""
     fabric = Fabric()
     fabric.carry("leaf2", "eth2", *[vxlan(echo(A, B, seq=seq)) for seq in range(1, 6)], underlay(L1, L2),
                  underlay(L2, L1), vxlan(ipv6(B), L2, L1, vni=VNI + 1), vxlan(arp(B, A), L2, L1, vni=VNI + 1))
@@ -160,7 +156,6 @@ SMALL = ("hosta", A["ip"])
 
 
 def mtu():
-    """Fabric links at 1500. Leaf1 answers each 1500-byte DF request with frag-needed. Small echoes, ND and ARP cross."""
     fabric = Fabric()
     fabric.carry("leaf1", "eth3", *LARGE, *map(frag_needed, LARGE),
                  frag_needed(echo(A, B, ident=5, seq=99, payload=1472)))
