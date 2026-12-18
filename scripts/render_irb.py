@@ -8,6 +8,7 @@ from ipaddress import IPv4Address, IPv4Network
 from typing import Any
 
 from scripts.render import (
+    ACCESS,
     BRIDGE,
     FIELDS,
     MAC,
@@ -121,8 +122,9 @@ def parse(data: dict, fabric: Fabric) -> Irb:
             raise ValueError(f"{where}: {value} is already used by another segment")
     hosts = [node for node in fabric.nodes.values() if node.role == "host"]
     host = spec["host"]
-    if host not in [node.name for node in hosts]:
-        raise ValueError(f"irb.segment.host: expected one of the hosts, got {host!r}")
+    leaf, destination = ACCESS[1]
+    if host != destination:
+        raise ValueError(f"irb.segment.host: expected {destination} on {leaf}, got {host!r}")
     ip = _ip(spec["ip"], "irb.segment.ip")
     if ip not in segment.subnet or ip in (segment.subnet.network_address, segment.subnet.broadcast_address, segment.gateway):
         raise ValueError(f"irb.segment.ip: {ip} is not a usable host address of {segment.subnet} besides its gateway")
@@ -236,8 +238,8 @@ def plan(case: str, data: dict, fabric: Fabric) -> tuple[Fabric, Plan]:
 
     manifest = {"case": case, **l3, "access": access, "external": None}
     if case == "external":
-        (base_host,) = [link.b for link in access_links if link.b != irb.host]
-        returned = f"{nodes[base_host].ip}/32"
+        _, source = ACCESS[0]
+        returned = f"{nodes[source].ip}/32"
         manifest["external"] = {
             "border": irb.border.name,
             "ce": irb.ce.name,

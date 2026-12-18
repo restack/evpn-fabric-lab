@@ -592,6 +592,19 @@ def test_render_rejects_an_invalid_irb_block_before_writing(tmp_path, use_invent
     assert not (tmp_path / "out").exists()
 
 
+def test_the_ce_return_route_stays_with_hosta_when_links_are_reordered(tmp_path, use_inventory):
+    data = inventory()
+    data["links"].reverse()
+    use_inventory(data)
+    manifest = render(CASES["external"], "t4", tmp_path / "valid")
+    assert manifest["irb"]["external"]["return_prefix"] == f"{manifest['nodes']['hosta']['ip']}/32"
+    data["irb"]["segment"].update(host="hosta", ip="192.168.20.11")
+    use_inventory(data)
+    with pytest.raises(ValueError, match="irb.segment.host.*hostb"):
+        render(CASES["external"], "t4", tmp_path / "invalid")
+    assert not (tmp_path / "invalid").exists()
+
+
 @pytest.mark.parametrize("lab", CASES.values())
 def test_the_render_command_writes_the_same_files_as_render(tmp_path, lab):
     proc = subprocess.run(
