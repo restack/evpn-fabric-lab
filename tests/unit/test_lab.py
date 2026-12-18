@@ -797,10 +797,11 @@ def test_make_help_lists_every_lab_with_its_scenarios_without_reading_selectors(
         return subprocess.run(["make", "--no-print-directory", *argv], cwd=root, env=env, capture_output=True, text=True, check=True).stdout
 
     assert "marker" not in make("-n", "help", "LAB=lab-marker;touch pwned", "RUN_ID=run-marker", "SCENARIO=scenario-marker")
-    assert make("help").splitlines()[-3:] == [
+    assert make("help").splitlines()[-4:] == [
         "  00-compatibility: active-uplink-down both-uplinks-down spine-down overlay-peer-down",
         "  01-l3-clos: active-uplink-down both-uplinks-down spine-down",
         "  02-static-vxlan: flood-entry-down vni-mismatch mtu-too-small",
+        "  03-evpn-l2: imet-withdraw rt-mismatch vtep-withdraw",
     ]
 
 

@@ -19,6 +19,7 @@ class LabSpec:
     kernel_modules: tuple[str, ...]
     scenarios: tuple[str, ...]
     kernel_options: tuple[str, ...] = ()
+    svi: bool = False
 
 
 LINK_FAULTS = ("active-uplink-down", "both-uplinks-down", "spine-down")
@@ -28,6 +29,10 @@ LABS = {
     ),
     "01-l3-clos": LabSpec("l1", "none", ("veth",), LINK_FAULTS),
     "02-static-vxlan": LabSpec("l2", "static", ("veth", "bridge", "vxlan"), ("flood-entry-down", "vni-mismatch", "mtu-too-small")),
+    "03-evpn-l2": LabSpec(
+        "e3", "ibgp", ("veth", "bridge", "vxlan"), ("imet-withdraw", "rt-mismatch", "vtep-withdraw"),
+        ("CONFIG_BRIDGE_VLAN_FILTERING",), svi=True,
+    ),
 }
 SCENARIOS = {lab: spec.scenarios for lab, spec in LABS.items()}
 _RUN_ID = re.compile(r"[a-z0-9]{1,12}")

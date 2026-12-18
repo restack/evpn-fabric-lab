@@ -290,8 +290,24 @@ def _manifest_node(node: Router | Host, addressed: bool, rds: dict[str, str]) ->
     return entry
 
 
+def _svi(fabric: Fabric) -> dict:
+    leaves = [node.name for node in fabric.nodes.values() if node.role == "leaf"]
+    _gateway, *addresses = itertools.islice(fabric.subnet.hosts(), len(leaves) + 1)
+    if len(addresses) < len(leaves):
+        raise ValueError(f"segment.subnet: {fabric.subnet} has no room for a gateway and an SVI on each of {len(leaves)} leaves")
+    hosts = {node.ip: name for name, node in fabric.nodes.items() if isinstance(node, Host)}
+    for leaf, address in zip(leaves, addresses):
+        if address in hosts:
+            raise ValueError(f"nodes.{hosts[address]}.ip: {address} collides with the {leaf} SVI address")
+    return {
+        "ifname": f"vlan{fabric.vlan}",
+        "addresses": {leaf: f"{address}/{fabric.subnet.prefixlen}" for leaf, address in zip(leaves, addresses)},
+    }
+
+
 def _build(lab: str, run_id: str, name: str, fabric: Fabric, images: dict[str, str]) -> tuple[dict, dict[str, str]]:
     spec = LABS[lab]
+    svi = _svi(fabric) if spec.svi else None
     routers = [node for node in fabric.nodes.values() if isinstance(node, Router)]
     loopbacks = [ip for router in routers for ip in router.loopbacks]
     evpn = None
@@ -383,6 +399,8 @@ def _build(lab: str, run_id: str, name: str, fabric: Fabric, images: dict[str, s
         manifest["evpn"] = evpn
     if static:
         manifest["static"] = static
+    if svi:
+        manifest["svi"] = svi
     files["topology.clab.yml"] = yaml.safe_dump(topology, sort_keys=False)
     files["manifest.json"] = json.dumps(manifest, indent=2) + "\n"
     return manifest, files

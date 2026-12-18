@@ -183,7 +183,7 @@ def test_lab01_hosts_stay_idle_and_unaddressed(lab, host):
 @pytest.mark.parametrize(
     ("lab_name", "run_id"),
     [
-        ("03-evpn-l2", "ok"),
+        ("04-symmetric-irb", "ok"),
         (LAB, ""),
         (LAB, "Demo"),
         (LAB, "a" * 13),

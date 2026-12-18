@@ -102,7 +102,7 @@ def failed(report):
     return [c["id"] for c in report["checks"] if not c["passed"]]
 
 
-@pytest.mark.parametrize("lab", ["00-compatibility", "01-l3-clos", "02-static-vxlan"])
+@pytest.mark.parametrize("lab", ["00-compatibility", "01-l3-clos", "02-static-vxlan", "03-evpn-l2"])
 def test_report_passes_on_a_capable_host_and_lists_running_labs(host, lab):
     _, root = host
     report = preflight.run(lab, root, require_images=False)
@@ -113,7 +113,7 @@ def test_report_passes_on_a_capable_host_and_lists_running_labs(host, lab):
     assert all({"id", "passed", "node", "expected", "observed", "evidence"} <= c.keys() for c in report["checks"])
 
 
-@pytest.mark.parametrize("lab", ["00-compatibility", "02-static-vxlan"])
+@pytest.mark.parametrize("lab", ["00-compatibility", "02-static-vxlan", "03-evpn-l2"])
 def test_report_fails_on_unpinned_containerlab_and_missing_kernel_feature(host, lab):
     answers, root = host
     answers[("containerlab", "version")] = "0.77.0"
@@ -141,7 +141,7 @@ def test_optional_host_iproute2_does_not_fail_the_report(host):
     assert failed(report) == ["preflight.iproute2"]
 
 
-@pytest.mark.parametrize("lab", ["00-compatibility", "01-l3-clos", "02-static-vxlan"])
+@pytest.mark.parametrize("lab", ["00-compatibility", "01-l3-clos", "02-static-vxlan", "03-evpn-l2"])
 @pytest.mark.parametrize(
     ("probe", "check_id"),
     [
@@ -157,12 +157,13 @@ def test_report_fails_without_network_namespaces_or_ipv4_multipath(host, lab, pr
     assert failed(report) == [check_id]
 
 
-def test_disabled_bridge_vlan_filtering_fails_phase0_only(host):
+@pytest.mark.parametrize("lab", ["00-compatibility", "03-evpn-l2"])
+def test_disabled_bridge_vlan_filtering_fails_the_vlan_aware_labs(host, lab):
     _, root = host
     (root / "boot/config-7.0.0").write_text(f"# {VLAN_FILTERING} is not set\n")
-    phase0 = preflight.run("00-compatibility", root, require_images=False)
-    assert not phase0["passed"]
-    assert failed(phase0) == [f"preflight.kernel.{VLAN_FILTERING}"]
+    vlan_aware = preflight.run(lab, root, require_images=False)
+    assert not vlan_aware["passed"]
+    assert failed(vlan_aware) == [f"preflight.kernel.{VLAN_FILTERING}"]
     assert preflight.run("01-l3-clos", root, require_images=False)["passed"]
     static = preflight.run("02-static-vxlan", root, require_images=False)
     assert static["passed"], failed(static)
@@ -171,10 +172,11 @@ def test_disabled_bridge_vlan_filtering_fails_phase0_only(host):
     assert f"preflight.kernel.{VLAN_FILTERING}" not in checks
 
 
-def test_unknown_kernel_config_warns_without_failing_phase0(host):
+@pytest.mark.parametrize("lab", ["00-compatibility", "03-evpn-l2"])
+def test_unknown_kernel_config_warns_without_failing_the_vlan_aware_labs(host, lab):
     _, root = host
     (root / "boot/config-7.0.0").unlink()
-    report = preflight.run("00-compatibility", root, require_images=False)
+    report = preflight.run(lab, root, require_images=False)
     assert report["passed"]
     [warning] = [c for c in report["checks"] if not c["passed"]]
     assert warning["id"] == f"preflight.kernel.{VLAN_FILTERING}"

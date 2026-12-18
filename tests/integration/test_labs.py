@@ -23,6 +23,7 @@ CYCLES = [
     ("00-compatibility", "p0", ("overlay-peer-down", *LINK_FAULTS)),
     ("01-l3-clos", "l1", LINK_FAULTS),
     ("02-static-vxlan", "l2", ("flood-entry-down", "vni-mismatch", "mtu-too-small")),
+    ("03-evpn-l2", "e3", ("imet-withdraw", "rt-mismatch", "vtep-withdraw")),
 ]
 VETHS = ("ip", "-j", "link", "show", "type", "veth")
 FDB = ("bridge", "-j", "fdb", "show")
