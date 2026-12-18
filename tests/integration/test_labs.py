@@ -28,6 +28,11 @@ ZERO_MAC = "00:00:00:00:00:00"
 ECHOES = [1, 2, 3, 4, 5]
 ICMP_IPV4_HEADERS = 28
 STATIC_LEAF_CHECKS = ("static.bridge", "static.vxlan-device", "static.fdb-before-traffic", "static.fdb-after-traffic")
+WIRE_CHECKS = {
+    "flood-entry-down": {"uplinks-live", "arp-unanswered", "no-vxlan-from-host"},
+    "vni-mismatch": {"baseline-vni-arrives", "not-delivered", "reverse-vni"},
+    "mtu-too-small": {"uplinks-live", "large-requests", "nothing-large-crosses", "small-delivered"},
+}
 
 
 def resources(name):
@@ -195,6 +200,42 @@ def check_static_verify(path, manifest, event):
         assert status["complete"] and len(frames(saved[f"{port}.pcap"].read_bytes())) == status["frames"], (port, status)
 
 
+def check_static_fault(path, manifest, event):
+    checks = {c["id"]: c for c in event["checks"]}
+    required = {f"fault.wire.{name}" for name in WIRE_CHECKS[event["scenario"]] | {"window"}}
+    required.update({"fault.state.before", "fault.state.during", "fault.state.after"})
+    required.update(
+        f"fault.{flow}.{phase}" for flow in ("probe", "control") for phase in ("clock", "baseline", "fault", "repair")
+    )
+    assert required <= checks.keys(), sorted(required - checks.keys())
+    before, during, after = (checks[f"fault.state.{phase}"]["observed"]["value"] for phase in ("before", "during", "after"))
+    assert before == after and during != before
+    for flow in ("probe", "control"):
+        evidence = path / checks[f"fault.{flow}.clock"]["evidence"]
+        stream = json.loads(evidence.read_text())
+        assert stream["exited_early"] is None and (path / stream["log"]).stat().st_size > 0
+        assert checks[f"fault.{flow}.baseline"]["observed"]["tail_streak"] >= 20
+    outage = checks["fault.probe.fault"]["observed"]["dark"]
+    assert outage["probes"] >= 3 and outage["replied"] == 0
+    repair = checks["fault.probe.repair"]["observed"]
+    assert repair["tail_streak"] >= 20 and 0 <= repair["recovery_s"] <= 60
+    for phase in ("fault", "repair"):
+        control = checks[f"fault.control.{phase}"]["observed"]
+        assert control["probes"] >= 20 and control["lost"] == 0 and control["ping_exit_before_stop"] is None
+
+    window = checks["fault.wire.window"]
+    leaf = "leaf2" if event["scenario"] == "vni-mismatch" else "leaf1"
+    assert window["node"] == leaf
+    ports = {link[f"{end}_if"] for link in manifest["links"] for end in "ab" if link[end] == leaf}
+    taps = window["observed"]["taps"]
+    assert set(taps) == ports
+    for port, status in taps.items():
+        decoded = path / status["decoded"]
+        trace = decoded.with_suffix(".pcap")
+        assert trace.stem == f"wire-{leaf}-{port}" and trace.with_suffix(".log").stat().st_size > 0
+        assert status["complete"] and len(frames(trace.read_bytes())) == len(json.loads(decoded.read_text())) == status["frames"]
+
+
 def check_evidence(path, scenarios, verify_count):
     events = json.loads((path / "results.json").read_text())["events"]
     manifest = json.loads((path / "manifest.json").read_text())
@@ -205,9 +246,12 @@ def check_evidence(path, scenarios, verify_count):
     ]
     for event in events:
         for check in event["checks"]:
+            assert check["passed"], check
             assert check["evidence"] and all((path / item).is_file() for item in check["evidence"].split())
         if event["phase"] == "inject":
             assert {"fault.inject", "fault.restore"} <= {check["id"] for check in event["checks"]}, event["scenario"]
+            if manifest["overlay"] == "static":
+                check_static_fault(path, manifest, event)
         elif manifest["overlay"] == "static":
             check_static_verify(path, manifest, event)
     [snapshot] = (path / "collect").iterdir()
