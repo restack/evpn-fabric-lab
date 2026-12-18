@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
-from scripts.verify_capture import VXLAN_PORT, Capture, decode, inspect
+from scripts.verify_capture import VXLAN_PORT, Capture, decode, capture_frames_and_status
 from scripts.verify_underlay import fabric_links, host_ping, node_links, nodes, ping
 
 if TYPE_CHECKING:
@@ -193,7 +193,7 @@ def _capture(session: Session, hosts: list[str], leaf_of: dict[str, str]) -> dic
             session.save(leaf, f"vxlan-{capture.iface}.pcap", pcap)
             session.save(leaf, f"vxlan-{capture.iface}.log", log)
             listening[capture.iface] = capture.listening
-            records, status = inspect(capture.listening, pcap, log)
+            records, status = capture_frames_and_status(capture.listening, pcap, log)
             complete[capture.iface] = status["complete"]
             decoded[capture.iface] = [packet for packet in map(decode, records) if packet]
         session.save(leaf, "vxlan-decoded.json", json.dumps(decoded, indent=2) + "\n")

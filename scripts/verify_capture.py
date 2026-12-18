@@ -41,8 +41,7 @@ class Capture:
         return pcap, self.banner + err.decode(errors="replace")
 
 
-def inspect(listening: bool, pcap: bytes, log: str) -> tuple[list[bytes], dict]:
-    """Frames of a finished capture, and whether tcpdump wrote every packet its filter accepted."""
+def capture_frames_and_status(listening: bool, pcap: bytes, log: str) -> tuple[list[bytes], dict]:
     counters = {what: int(count) for count, what in _COUNTER.findall(log)}
     records, error = [], None
     if listening:
@@ -113,7 +112,6 @@ WIRE_ONLY = ("outer_len", "outer_df", "fragmented", "proto", "inner_len", "inner
 
 
 def decode(frame: bytes) -> dict | None:
-    """An unfragmented VXLAN packet with the fields Phase 0 reports."""
     packet = decode_wire(frame)
     if packet is None or "vni" not in packet:
         return None
@@ -121,7 +119,6 @@ def decode(frame: bytes) -> dict | None:
 
 
 def decode_wire(frame: bytes) -> dict | None:
-    """Outer IPv4 fields of any packet, fragments included. Only whole VXLAN packets add inner fields."""
     outer = _ethernet(frame)
     ip = _ipv4(outer.payload) if outer and outer.ethertype == 0x0800 else None
     if ip is None:
@@ -144,9 +141,6 @@ def decode_wire(frame: bytes) -> dict | None:
 
 
 def decode_access(frame: bytes) -> dict | None:
-    """An untunneled Ethernet frame with the inner fields that decode reports, plus IPv4 length and DF.
-
-    A fragmentation-needed error also reports the next-hop MTU and the echo request it quotes."""
     ethernet = _ethernet(frame)
     if ethernet is None:
         return None

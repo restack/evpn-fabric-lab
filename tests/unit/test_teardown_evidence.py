@@ -7,7 +7,6 @@ from scripts.render import render
 from scripts.runtime import LABS
 from tests.integration import test_labs as labs
 
-# leaf1 after the five 1472-byte echoes of a live Lab 02 verify, trimmed to bridge and tunnel rows.
 LEAF1_FDB = [
     {"mac": "33:33:00:00:00:01", "ifname": "br10", "flags": ["self"], "state": "permanent"},
     {"mac": "82:66:21:51:e9:8a", "ifname": "vxlan10010", "vlan": 1, "flags": [], "master": "br10", "state": "permanent"},

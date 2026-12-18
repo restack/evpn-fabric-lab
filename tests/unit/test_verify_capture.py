@@ -3,7 +3,7 @@ import struct
 
 import pytest
 
-from scripts.verify_capture import decode, decode_access, decode_wire, inspect
+from scripts.verify_capture import decode, decode_access, decode_wire, capture_frames_and_status
 
 A = {"mac": "02:00:00:00:10:11", "ip": "192.168.10.11"}
 B = {"mac": "02:00:00:00:10:12", "ip": "192.168.10.12"}
@@ -205,12 +205,12 @@ def tcpdump_log(captured, received, dropped="0 packets dropped by kernel\n"):
 TWO = [tunnel(echo(A, B))[:SNAPLEN], tunnel(echo(B, A, 0), LEAF2, LEAF1)[:SNAPLEN]]
 
 
-def test_inspect_accepts_a_capture_that_wrote_every_filtered_packet():
-    records, status = inspect(True, pcap(TWO), tcpdump_log(2, 2))
+def test_capture_accepts_a_capture_that_wrote_every_filtered_packet():
+    records, status = capture_frames_and_status(True, pcap(TWO), tcpdump_log(2, 2))
 
     assert records == TWO
     assert status == {"listening": True, "frames": 2, "captured": 2, "received": 2, "dropped": 0, "error": None, "complete": True}
-    assert inspect(True, pcap([]), tcpdump_log(0, 0))[1]["complete"]
+    assert capture_frames_and_status(True, pcap([]), tcpdump_log(0, 0))[1]["complete"]
 
 
 @pytest.mark.parametrize(
@@ -227,8 +227,8 @@ def test_inspect_accepts_a_capture_that_wrote_every_filtered_packet():
     ],
     ids=["deaf", "kernel-drop", "interface-drop", "no-drop-counter", "unread-tail", "missing-record", "cut-pcap", "killed"],
 )
-def test_inspect_fails_closed_on_any_capture_it_cannot_account_for(listening, data, log, observed):
-    _, status = inspect(listening, data, log)
+def test_capture_fails_closed_on_any_capture_it_cannot_account_for(listening, data, log, observed):
+    _, status = capture_frames_and_status(listening, data, log)
 
     assert observed.items() <= status.items()
     assert status["complete"] is False

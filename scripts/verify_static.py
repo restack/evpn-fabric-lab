@@ -4,7 +4,7 @@ import json
 from collections import Counter
 from typing import TYPE_CHECKING, Any
 
-from scripts.verify_capture import Capture, decode_access, decode_wire, inspect
+from scripts.verify_capture import Capture, decode_access, decode_wire, capture_frames_and_status
 from scripts.verify_underlay import evpn_peers, fabric_links, host_ping, node_links, nodes, ping_counts
 
 if TYPE_CHECKING:
@@ -308,7 +308,7 @@ def _capture(session: Session, src: str, dst: str) -> dict:
             pcap, log = capture.finish()
             session.save(leaf, f"{capture.iface}.pcap", pcap)
             session.save(leaf, f"{capture.iface}.log", log)
-            records, statuses[capture.iface] = inspect(capture.listening, pcap, log)
+            records, statuses[capture.iface] = capture_frames_and_status(capture.listening, pcap, log)
             decoder = decode_access if capture.iface == access else decode_wire
             decoded[capture.iface] = [decoder(record) for record in records]
         session.save(leaf, "decoded.json", json.dumps(decoded, indent=2) + "\n")
