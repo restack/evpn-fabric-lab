@@ -147,21 +147,23 @@ def _vxlan_inventory(session: Session, node: str) -> dict:
     return session.check("l2.vxlan-inventory", node, expected, probe)
 
 
-def _svd(session: Session, leaf: str) -> dict:
+def _svd(session: Session, leaf: str, *, bond: str | None = None, flood: bool = True) -> dict:
     manifest = session.manifest
     evpn, vtep = manifest["evpn"], manifest["nodes"][leaf]["vtep"]
     bridge, vxlan, vlan = evpn["bridge"], evpn["vxlan"], evpn["vlan"]
     port = {"state": "forwarding", "flood": True, "bcast_flood": True, "neigh_suppress": False, "neigh_vlan_suppress": False}
-    access = [link.interface for link in _access(manifest, leaf)]
+    physical = [link.interface for link in _access(manifest, leaf)]
+    access = [bond] if bond else physical
     expected = {
-        "mtus": dict.fromkeys([bridge, vxlan, *access], _ports(manifest, leaf)[access[0]]),
+        "mtus": dict.fromkeys([bridge, vxlan, *physical, *access], _ports(manifest, leaf)[physical[0]]),
         "bridge": {"kind": "bridge", "vlan_filtering": 1, "up": True},
         "vxlan": {
             "kind": "vxlan", "local": vtep, "port": VXLAN_PORT, "external": True, "vnifilter": True, "learning": False,
             "proxy": False, "remote": None, "group": None, "master": bridge, "up": True,
         },
         "ports": {
-            **{ifname: {**port, "learning": True, "vlan_tunnel": False} for ifname in access},
+            **{ifname: {**port, "learning": True, "vlan_tunnel": False, "flood": flood, "bcast_flood": flood}
+               for ifname in access},
             vxlan: {**port, "learning": False, "vlan_tunnel": True},
         },
         "vlans": {
@@ -171,6 +173,8 @@ def _svd(session: Session, leaf: str) -> dict:
         "vnis": {vxlan: [{"vni": evpn["vni"]}]},
         "zebra": {"vni": evpn["vni"], "type": "L2", "vlan": vlan, "bridge": bridge, "vxlanInterface": vxlan, "vtepIp": vtep},
     }
+    if "multihoming" in manifest:
+        expected["tunnels"] = [{"ifname": vxlan, "tunnels": [{"vlan": vlan, "tunid": evpn["vni"]}]}]
 
     def probe() -> tuple[bool, Any]:
         links = {link["ifname"]: link for link in session.iproute_json(leaf, "ip", "-d", "link", "show")}
@@ -200,6 +204,8 @@ def _svd(session: Session, leaf: str) -> dict:
             "vnis": {entry["ifname"]: entry["vnis"] for entry in session.iproute_json(leaf, "bridge", "vni", "show")},
             "zebra": {key: zebra.get(key) for key in expected["zebra"]},
         }
+        if "tunnels" in expected:
+            observed["tunnels"] = session.iproute_json(leaf, "bridge", "vlan", "tunnelshow")
         return observed == expected, observed
 
     return session.check("l2.svd", leaf, expected, probe)

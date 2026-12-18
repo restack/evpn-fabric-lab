@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from scripts import verify_irb, verify_l2, verify_overlay, verify_static, verify_tenants, verify_underlay
+from scripts import verify_irb, verify_l2, verify_mh, verify_overlay, verify_static, verify_tenants, verify_underlay
 from scripts.runtime import LABS, Interrupted, Run
 
 POLL_INTERVAL = 1.0
@@ -129,6 +129,8 @@ def _record(session: Session, checks: list[dict]) -> None:
 def _checks(session: Session, learn: bool) -> list[dict]:
     manifest = session.manifest
     spec = LABS[manifest["lab"]]
+    if spec.multihoming:
+        return verify_mh.checks(session)
     if spec.tenant_case:
         return verify_tenants.checks(session)
     if spec.case:
