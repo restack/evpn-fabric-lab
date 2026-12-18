@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts.fault import PHASES
+from scripts.fault_probe import assess, parse_ping
 from scripts.lab import check_identity, digest, input_files, now, open_run, require_running, write_json
 from scripts.verify_capture import frames
 
@@ -33,6 +35,8 @@ WIRE_CHECKS = {
     "vni-mismatch": {"baseline-vni-arrives", "not-delivered", "reverse-vni"},
     "mtu-too-small": {"uplinks-live", "large-requests", "nothing-large-crosses", "small-delivered"},
 }
+STREAMS = {"probe": ("hostb", "ip", "outage"), "control": ("leaf2", "vtep", "uninterrupted")}
+WINDOWS = ("clock", "baseline", "fault", "repair")
 
 
 def resources(name):
@@ -205,21 +209,33 @@ def check_static_verify(path, manifest, event):
         assert status["complete"] and len(frames(saved[f"{port}.pcap"].read_bytes())) == status["frames"], (port, status)
 
 
+def replay_streams(path, manifest, checks):
+    phases, stopped = [], {"ping_exit_before_stop": None}
+    for flow, (peer, field, outcome) in STREAMS.items():
+        evidence = checks[f"fault.{flow}.clock"]["evidence"]
+        stream = json.loads((path / evidence).read_text())
+        log, timing = (path / stream["log"]).read_text(errors="replace"), stream["timing"]
+        assert log and stream["exited_early"] is None and timing["expect"] == outcome, flow
+        probes = parse_ping(log, manifest["nodes"][peer][field], timing["wall_minus_monotonic_s"])
+        result = json.loads(json.dumps(assess(probes, timing["marks"], timing["expect"])))
+        assert result == stream["result"] and result["baseline"][2]["tail_streak"] >= 20, flow
+        recorded = {window: [checks[f"fault.{flow}.{window}"][key] for key in ("passed", "expected", "observed", "evidence")]
+                    for window in WINDOWS}
+        assert recorded == {window: [passed, {**expected, **stopped}, {**observed, **stopped}, evidence]
+                            for window, (passed, expected, observed) in result.items()}, flow
+        phases.append({phase: timing["marks"].get(phase) for phase in PHASES})
+    assert None not in phases[0].values() and phases[0] == phases[1], phases
+
+
 def check_static_fault(path, manifest, event):
     checks = {c["id"]: c for c in event["checks"]}
     required = {f"fault.wire.{name}" for name in WIRE_CHECKS[event["scenario"]] | {"window"}}
     required.update({"fault.state.before", "fault.state.during", "fault.state.after"})
-    required.update(
-        f"fault.{flow}.{phase}" for flow in ("probe", "control") for phase in ("clock", "baseline", "fault", "repair")
-    )
+    required.update(f"fault.{flow}.{window}" for flow in STREAMS for window in WINDOWS)
     assert required <= checks.keys(), sorted(required - checks.keys())
+    replay_streams(path, manifest, checks)
     before, during, after = (checks[f"fault.state.{phase}"]["observed"]["value"] for phase in ("before", "during", "after"))
     assert before == after and during != before
-    for flow in ("probe", "control"):
-        evidence = path / checks[f"fault.{flow}.clock"]["evidence"]
-        stream = json.loads(evidence.read_text())
-        assert stream["exited_early"] is None and (path / stream["log"]).stat().st_size > 0
-        assert checks[f"fault.{flow}.baseline"]["observed"]["tail_streak"] >= 20
     outage = checks["fault.probe.fault"]["observed"]["dark"]
     assert outage["probes"] >= 3 and outage["replied"] == 0
     repair = checks["fault.probe.repair"]["observed"]
