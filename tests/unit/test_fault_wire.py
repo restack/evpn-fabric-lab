@@ -15,7 +15,7 @@ A = {"mac": "02:00:00:00:10:11", "ip": "192.168.10.11"}
 B = {"mac": "02:00:00:00:10:12", "ip": "192.168.10.12"}
 L1, L2 = "10.254.0.11", "10.254.0.12"
 VNI = 10010
-DF = 0x4000
+DF, MF = 0x4000, 0x2000
 WIRE = f"ip and host {L1} and host {L2}"
 FLUSH = ["ip", "neigh", "flush", "to", B["ip"], "dev", "eth1"]
 
@@ -42,6 +42,11 @@ def arp(src, dst, op=1):
 
 def ipv6(src):
     return ether("33:33:00:00:00:16", src["mac"], bytes(60), 0x86DD)
+
+
+def frag_needed(request, mtu=1450):
+    icmp = struct.pack("!BBHHH", 3, 4, 0, 0, mtu) + request[14:42]
+    return ether(A["mac"], B["mac"], ipv4(B["ip"], A["ip"], 1, icmp))
 
 
 def vxlan(inner, src=L1, dst=L2, *, vni=VNI, flags=DF, vxlan_flags=0x08):
@@ -147,6 +152,26 @@ def mismatch():
     fabric.carry("leaf2", "eth2", *[vxlan(echo(A, B, seq=seq)) for seq in range(1, 6)], underlay(L1, L2),
                  underlay(L2, L1), vxlan(ipv6(B), L2, L1, vni=VNI + 1), vxlan(arp(B, A), L2, L1, vni=VNI + 1))
     fabric.reactions["hostb", B["ip"]] = reverse(VNI + 1)
+    return fabric
+
+
+LARGE = [echo(A, B, ident=5, seq=seq, payload=1472) for seq in range(1, 6)]
+SMALL = ("hosta", A["ip"])
+
+
+def mtu():
+    """Fabric links at 1500. Leaf1 answers each 1500-byte DF request with frag-needed. Small echoes, ND and ARP cross."""
+    fabric = Fabric()
+    fabric.carry("leaf1", "eth3", *LARGE, *map(frag_needed, LARGE),
+                 frag_needed(echo(A, B, ident=5, seq=99, payload=1472)))
+    fabric.carry("leaf1", "eth1", underlay(L1, L2), underlay(L2, L1), vxlan(ipv6(B), L2, L1), vxlan(arp(B, A), L2, L1))
+    requests = [echo(A, B, ident=9, seq=seq) for seq in range(1, 5)]
+    replies = [echo(B, A, 0, ident=9, seq=seq) for seq in range(1, 5)]
+    fabric.react(SMALL, "leaf1", "eth3", *requests, *replies)
+    fabric.react(SMALL, "leaf1", "eth2", vxlan(arp(A, B)), vxlan(ipv6(A)), *map(vxlan, requests))
+    fabric.react(SMALL, "leaf1", "eth1", *[vxlan(frame, L2, L1) for frame in replies])
+    fabric.results[SMALL] = {"exit": 0, "transmitted": 4, "received": 4}
+    pinned(fabric)
     return fabric
 
 
@@ -376,6 +401,58 @@ def test_mismatch_fails_without_its_evidence(observe, change, fails):
     change(fabric)
 
     _, checks = observe("vni-mismatch", fabric)
+
+    assert failed(checks) == fails
+
+
+def test_mtu_proves_large_requests_stop_while_small_ones_cross(observe):
+    fabric = mtu()
+
+    lab, checks = observe("mtu-too-small", fabric)
+
+    assert list(checks) == ["fault.wire.window", "fault.wire.uplinks-live", "fault.wire.large-requests",
+                            "fault.wire.nothing-large-crosses", "fault.wire.small-delivered"]
+    assert failed(checks) == []
+    assert lab.events == []
+    assert pings(fabric)[0] == ("hosta", ping(A["ip"], B["ip"], 120))
+    assert checks["fault.wire.large-requests"]["observed"] == {
+        "requests": 5,
+        "frag_needed": [{"next_hop_mtu": 1450, "quoted_id": 5, "quoted_seq": seq} for seq in range(1, 6)],
+        "frag_needed_unmatched": 1,
+    }
+    probes = [(9, seq) for seq in range(1, 5)]
+    assert checks["fault.wire.small-delivered"]["observed"] == {
+        "received": 4, "requests": probes, "replies": probes, "without_outer_df": 0}
+
+
+def test_mtu_accepts_a_silent_drop(observe):
+    fabric = mtu()
+    fabric.frames["leaf1", "eth3"] = list(LARGE)
+
+    _, checks = observe("mtu-too-small", fabric)
+
+    assert failed(checks) == []
+    assert checks["fault.wire.large-requests"]["observed"]["frag_needed"] == []
+
+
+@pytest.mark.parametrize(("change", "fails"), [
+    (lambda fabric: fabric.carry("leaf1", "eth2", underlay(L1, L2, 64, proto=17, flags=MF | DF)),
+     ["fault.wire.nothing-large-crosses"]),
+    (lambda fabric: fabric.carry("leaf1", "eth1", vxlan(LARGE[0])), ["fault.wire.nothing-large-crosses"]),
+    (lambda fabric: fabric.react(SMALL, "leaf1", "eth2", vxlan(echo(A, B, ident=9, seq=4), flags=0)),
+     ["fault.wire.small-delivered"]),
+    (lambda fabric: fabric.results.update({SMALL: {"exit": 1, "transmitted": 4, "received": 3}}),
+     ["fault.wire.small-delivered"]),
+    (lambda fabric: fabric.reactions[SMALL].pop(), ["fault.wire.small-delivered"]),
+    (lambda fabric: fabric.frames.update({("leaf1", "eth3"): [echo(A, B, ident=5, payload=1400)]}),
+     ["fault.wire.large-requests"]),
+], ids=["fragment", "large-vxlan", "small-vxlan-without-df", "small-ping-lost-one", "no-small-reply-on-wire",
+        "no-full-size-request"])
+def test_mtu_fails_without_its_evidence(observe, change, fails):
+    fabric = mtu()
+    change(fabric)
+
+    _, checks = observe("mtu-too-small", fabric)
 
     assert failed(checks) == fails
 

@@ -187,7 +187,45 @@ def _vni(lab: FaultRun, a: Edge, b: Edge, vni: int) -> None:
              "missing": sorted(requests - encapsulated)})
 
 
+def _mtu(lab: FaultRun, a: Edge, b: Edge, vni: int) -> None:
+    small = SMALL_PAYLOAD + ICMP_IPV4_HEADERS
+    seen, ran, sound = _watch(lab, a, b, lambda: {"small": _ping(lab, a.host, "small", _echo(a.ip, b.ip, SMALL_PAYLOAD)),
+                                                  **_pins(lab, a, b)})
+    live = _uplinks_live(lab, a, b, seen, sound)
+    access = seen[a.access]
+    large = {(p["icmp_id"], p["icmp_seq"]) for p in access if p["kind"] == "icmp-echo-request"
+             and (p["inner_src"], p["inner_dst"], p["inner_len"], p["inner_df"]) == (a.ip, b.ip, a.mtu, True)}
+    errors = [p for p in access if p["kind"] == "icmp-frag-needed"]
+    quoting = [{key: p[key] for key in ("next_hop_mtu", "quoted_id", "quoted_seq")} for p in errors
+               if (p.get("quoted_src"), p.get("quoted_dst")) == (a.ip, b.ip)
+               and (p.get("quoted_id"), p.get("quoted_seq")) in large]
+    lab.add("fault.wire.large-requests", sound and bool(large), a.leaf,
+            {"tap": a.access, "echo_requests": {"from": a.ip, "to": b.ip, "inner_len": a.mtu, "inner_df": True},
+             "count": "at least 1", "frag_needed": "recorded when it quotes a captured request, not required"},
+            {"requests": len(large), "frag_needed": quoting, "frag_needed_unmatched": len(errors) - len(quoting)})
+    wire = [p for iface in a.uplinks for p in seen[iface]]
+    oversized = sum(p["outer_len"] > a.mtu for p in wire)
+    fragments = sum(p["fragmented"] for p in wire)
+    lab.add("fault.wire.nothing-large-crosses", live and oversized == 0 and fragments == 0, a.leaf,
+            {"taps": list(a.uplinks), "outer_len_over": a.mtu, "frames": 0, "fragments": 0,
+             "requires": "fault.wire.uplinks-live"},
+            {"frames": oversized, "fragments": fragments, "uplinks_live": live})
+    echoes = [p for p in wire if p.get("vni") == vni and p.get("inner_len") == small
+              and p["kind"] in ("icmp-echo-request", "icmp-echo-reply")]
+    requests = _echoes(echoes, "icmp-echo-request", (a.ip, b.ip), (a.vtep, b.vtep))
+    replies = _echoes(echoes, "icmp-echo-reply", (b.ip, a.ip), (b.vtep, a.vtep))
+    without_df = sum(not p["outer_df"] for p in echoes)
+    received = ran.get("small", {}).get("received")
+    lab.add("fault.wire.small-delivered",
+            sound and received == ECHOES and _every_probe(requests) and replies == requests and without_df == 0, a.leaf,
+            {"ping": {"from": a.ip, "to": b.ip, "payload": SMALL_PAYLOAD, "received": ECHOES},
+             "vxlan": {"taps": list(a.uplinks), "vni": vni, "inner_len": small, "outer_df": True,
+                       "requests": f"one identifier with sequences 1 to {ECHOES}", "replies": "one per request"}},
+            {"received": received, "requests": sorted(requests), "replies": sorted(replies), "without_outer_df": without_df})
+
+
 SCENARIOS: dict[str, Callable[[FaultRun, Edge, Edge, int], None]] = {
     "flood-entry-down": _flood,
     "vni-mismatch": _vni,
+    "mtu-too-small": _mtu,
 }
