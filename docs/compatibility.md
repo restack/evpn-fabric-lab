@@ -243,6 +243,19 @@ The wire checks match all payload bytes, including the ping timestamp, across bo
 
 Separate development runs used access MTUs of 9,000 bytes in the routed case and 1,280 bytes in the stretched case. They changed VRF names, tables, VLANs, VNIs, addresses and access ports. The routed fault also exercised an alternate-RT collision. These Lab 05 probes contain 84-byte IP packets. Those runs verify configuration propagation and isolation, not jumbo-packet forwarding.
 
+## When does Lab 07 require a new deployment?
+
+A successful ping can coexist with an unfinished cleanup. Before starting another fault, the [Lab 07 runner](../scripts/lab.py) checks the previous attempt's restoration evidence. If it reports `unconfirmed cleanup`, collect the evidence, bring the run down and choose a new `RUN_ID`.
+
+Two separate experiments at `1c822d5` exercised that decision on the tested host.
+
+| Run | Interruption | Observed outcome |
+| --- | --- | --- |
+| `f734b1d9d48d` | Sent SIGTERM during a MAC move and SIGHUP during BFD detection | Both CLI processes exited with status 130. Each restored all six router configurations and passed 127 post-checks. The BFD trial removed its traffic control rules. Both timing results stayed incomplete. |
+| `f7493f19b52d` | Simulated a lost success response after the second real `clsact` install | The runner removed the confirmed install on leaf1 `eth1`. It left the unconfirmed one on `eth2` untouched. The MTU change never ran. All 127 post-checks passed, but `fault.tc.cleanup` failed and the CLI refused the next fault. |
+
+In a third run, `f783d59e581a`, the [MAC move](../labs/07-failure-convergence/README.md#move-f-from-leaf2-to-border1), VNI mismatch, MTU reduction and Type 5 withdrawal passed with changed ports, VLAN 123, VNI 12345, an external /32 and a 1,280-byte access MTU. The oversized request reached the spine as a 1,330-byte IPv4 packet. The spine's ICMP error advertised 1,280 bytes. Subsequent errors at A's access port advertised 1,230 bytes, leaving 50 bytes for encapsulation. All 38 small control probes returned while the MTU was reduced. These separate experiments stay outside the [repeated measurements](../labs/07-failure-convergence/measurements.md).
+
 ## Find the raw results
 
 Each run has its own `artifacts/<lab>/<run-id>/` directory outside Git.
