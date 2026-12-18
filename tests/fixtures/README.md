@@ -67,3 +67,41 @@ The pilot ran on 2026-12-18 at `8e1badd` on temporary topologies named `efl-e3-i
 [The replay tests](../unit/test_verify_irb_wire.py) split a capture into the windows the verifier opens. `c5` and `c-no-suppress` give the host window without the frames that involve 192.168.10.1. `b4` gives the host window and the external window by destination. The tests add one synthetic VTEP echo to each uplink that the verifier pins, because the pilot sent none. `c5`, `c-no-suppress` and `c-no-ignore` give the gateway window without the echoes between the hosts.
 
 To rebuild the file from the pilot's `<capture>/wire/<node>-<iface>.pcap` files, read each with `scripts.verify_capture.frames`, check that `capture_frames_and_status` reports the capture complete and keep, for each frame, the first `n` bytes where `n` is the smallest length whose decode equals the decode of the whole frame.
+
+## Lab 04 VRF state and packet paths
+
+[The VRF tests](../unit/test_verify_vrf.py) replay `irb-leaf1.json` from case A of the pilot, `irbtrial3`. Each key is a command run on leaf1 after both hosts contacted their gateways. The link rows keep device identity, MTU, bridge settings and VRF membership. The address rows keep the two VLAN interfaces. The tests supply the forwarding sysctls and the failed route lookup separately.
+
+The [packet and route tests](../unit/test_irb_recordings.py) use the first verification of these Lab 04 development runs on 2026-12-18. They ran with the renderer and verifier under development on top of `1771934`. A fresh render at `56688ca` reproduces all three input hashes.
+
+| Case | Run | Verification directory | Sample |
+| --- | --- | --- | --- |
+| A · routed | `i4a1007357d` | `20261218T100739753855Z` | Echo 2956, sequence 1, at three hops |
+| B · external | `i4b100619dd` | `20261218T100623102207Z` | Leaf1's complete Type 2 and Type 5 replies |
+| C · stretched | `i4c100800be` | `20261218T100804475283Z` | Echo 3884, sequence 1, on the uplink |
+
+Each pcap holds the first 256 bytes of one frame. Compare their headers with `tcpdump -ennvv -r` followed by a filename. The routed request's TTL falls from 64 to 63 in VNI 50001 and to 62 on egress. The stretched request retains TTL 64 and the host MACs in VNI 10010. All source taps reported equal captured and received counts with zero drops.
+
+`irb-routes.json` maps each `vtysh` command to its parsed output. Look for B's two labels `10020/50001` under RD `10.255.0.12:10020` and the approved /24 under `10.255.0.13:50001`. The file retains empty RDs, local routes and path counts. [The CE tests](../unit/test_verify_ce.py) cover what the border accepted and advertised.
+
+Run each group in its own run directory to extract these samples.
+
+```sh
+# A, run i4a1007357d
+V=verify/20261218T100739753855Z
+editcap -F pcap -r $V/leaf1/irb.wire.hosts/eth3.pcap irb-access.pcap 1
+editcap -F pcap -r $V/leaf1/irb.wire.hosts/eth1.pcap irb-routed.pcap 1
+editcap -F pcap -r $V/leaf2/irb.wire.hosts/eth3.pcap irb-egress.pcap 1
+# C, run i4c100800be
+editcap -F pcap -r verify/20261218T100804475283Z/leaf1/irb.wire.hosts/eth2.pcap irb-stretched.pcap 2
+# B, run i4b100619dd
+V=verify/20261218T100623102207Z
+T=show-bgp-l2vpn-evpn-route-detail-type
+jq -n --arg t2 "vtysh -c 'show bgp l2vpn evpn route detail type 2 json'" \
+	--arg t5 "vtysh -c 'show bgp l2vpn evpn route detail type 5 json'" \
+	--slurpfile type2 $V/leaf1/irb.type2-macip/$T-2-json.json \
+	--slurpfile type5 $V/leaf1/irb.type5-paths/$T-5-json.json \
+	'{($t2): $type2[0], ($t5): $type5[0]}' > irb-routes.json
+```
+
+On a fresh deployment, check the decoded JSON beside each capture for the first echo request. The identifier, uplink and frame number can change.
