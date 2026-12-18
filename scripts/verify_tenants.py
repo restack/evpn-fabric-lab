@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from scripts import verify_irb, verify_irb_wire, verify_overlay, verify_static, verify_underlay
+from scripts import convergence, verify_ce, verify_convergence, verify_irb, verify_irb_wire
+from scripts import verify_overlay, verify_static, verify_underlay
 from scripts import verify_tenants_links as links
 from scripts import verify_tenants_routes as routes
 from scripts import verify_tenants_wire as wire
-from scripts.runtime import Interrupted, handle_termination
+from scripts.runtime import LABS, Interrupted, handle_termination
 from scripts.tenants import LEAVES, pair
 from scripts.verify_irb_wire import BROADCAST, Tap
 
@@ -15,17 +16,22 @@ if TYPE_CHECKING:
 
 
 def checks(session: Session) -> list[dict]:
+    combined = LABS[session.manifest["lab"]].convergence
+    if combined:
+        convergence.validate(session.manifest)
     tenants = pair(session.manifest)
     results = []
     try:
         with handle_termination():
             results.extend(verify_underlay.checks(session))
-            for spine in verify_underlay.nodes(session.manifest, "spine"):
-                results.append(verify_static.link_mtu(session, "tenants.link-mtu", spine))
+            for node in verify_underlay.nodes(session.manifest, "spine", "ce"):
+                results.append(verify_static.link_mtu(session, "tenants.link-mtu", node))
             for node in verify_underlay.nodes(session.manifest, "spine", "leaf"):
                 results.append(verify_overlay._sessions(session, node))
-            for leaf in LEAVES:
+            for leaf in verify_underlay.nodes(session.manifest, "leaf"):
                 results.extend(links.checks(session, leaf))
+            if combined:
+                results.append(verify_convergence.mobility_host(session))
             if not all(c["passed"] for c in results):
                 results.extend(routes.vrf_bgp(session, leaf) for leaf in LEAVES)
                 return results
@@ -34,9 +40,14 @@ def checks(session: Session) -> list[dict]:
             for tenant in tenants:
                 for leaf in LEAVES:
                     results.append(verify_irb.gateway(session, tenant["access"][leaf], check_id="tenants.gateway"))
+            if combined:
+                results.append(verify_underlay.host_ping(session, "convergence.stretched-ping", "hoste", "hostf"))
+                results.extend(verify_ce.checks(session))
             results.extend(routes.checks(session))
             if all(c["passed"] for c in results):
                 results.extend(wire.checks(session))
+                if combined:
+                    results.extend(verify_convergence.captures(session))
     except KeyboardInterrupt as exc:
         raise Interrupted(results + getattr(exc, "checks", [])) from exc
     return results
