@@ -53,7 +53,10 @@ def ping_output(src, dst, size, sent, received):
 
 
 def port(name, learning):
-    slave = {"state": "forwarding", "priority": 32, "learning": learning, "flood": True, "neigh_suppress": False}
+    slave = {
+        "state": "forwarding", "priority": 32, "cost": 2, "hairpin": False, "learning": learning, "flood": True,
+        "forward_delay_timer": 9.87, "proxy_arp": False, "mcast_flood": True, "bcast_flood": True, "neigh_suppress": False,
+    }
     return {
         "ifname": name, "flags": UP, "mtu": 1500, "master": "br10", "operstate": "UP",
         "linkinfo": {"info_kind": "veth", "info_slave_kind": "bridge", "info_slave_data": slave},
@@ -63,7 +66,8 @@ def port(name, learning):
 def vxlan_link(local):
     data = {
         "id": 10010, "local": local, "port_range": {"low": 0, "high": 0}, "port": 4789, "ttl": 0, "df": "set",
-        "ageing": 300, "external": False, "learning": False, "proxy": False, "udp_csum": True, "localbypass": True,
+        "ageing": 300, "reserved_bits": "0xf7ffffff000000ff", "external": False, "learning": False, "proxy": False,
+        "rsc": False, "l2miss": False, "l3miss": False, "udp_csum": True, "localbypass": True,
     }
     return {
         **port("vxlan10010", False),
@@ -344,6 +348,8 @@ VXLAN_FAULTS = {
     "other-local": lambda link, data: data.update(local="10.254.0.13"),
     "other-port": lambda link, data: data.update(port=8472),
     "remote-attribute": lambda link, data: data.update(remote=LEAF2),
+    "proxy": lambda link, data: data.update(proxy=True),
+    "proxy-absent": lambda link, data: data.pop("proxy"),
     "mtu-1450": lambda link, data: link.update(mtu=1450),
     "down": lambda link, data: link.update(flags=["BROADCAST", "MULTICAST"]),
 }
@@ -366,6 +372,18 @@ BRIDGE_FAULTS = {
     "tunnel-port-learning": lambda r: leaf_link(r, "leaf2", "vxlan10010")["linkinfo"]["info_slave_data"].update(learning=True),
     "access-port-not-learning": lambda r: leaf_link(r, "leaf2", "eth3")["linkinfo"]["info_slave_data"].update(learning=False),
     "tunnel-port-disabled": lambda r: leaf_link(r, "leaf2", "vxlan10010")["linkinfo"]["info_slave_data"].update(state="disabled"),
+    "tunnel-port-not-flooding": lambda r: leaf_link(r, "leaf2", "vxlan10010")["linkinfo"]["info_slave_data"].update(flood=False),
+    "tunnel-port-not-flooding-broadcast": lambda r: leaf_link(r, "leaf2", "vxlan10010")["linkinfo"]["info_slave_data"].update(
+        bcast_flood=False
+    ),
+    "tunnel-port-broadcast-flood-absent": lambda r: leaf_link(r, "leaf2", "vxlan10010")["linkinfo"]["info_slave_data"].pop(
+        "bcast_flood"
+    ),
+    "access-port-not-flooding": lambda r: leaf_link(r, "leaf2", "eth3")["linkinfo"]["info_slave_data"].update(flood=False),
+    "access-port-not-flooding-broadcast": lambda r: leaf_link(r, "leaf2", "eth3")["linkinfo"]["info_slave_data"].update(
+        bcast_flood=False
+    ),
+    "access-port-flood-absent": lambda r: leaf_link(r, "leaf2", "eth3")["linkinfo"]["info_slave_data"].pop("flood"),
     "uplink-enslaved": lambda r: leaf_link(r, "leaf2", "eth1").update(master="br10"),
     "bridge-missing": lambda r: leaf_link(r, "leaf2", "br10").update(ifname="br0"),
 }
@@ -376,7 +394,40 @@ def test_bridge_has_exactly_the_access_and_tunnel_ports(tmp_path, wire, fault):
     responses = healthy_static()
     BRIDGE_FAULTS[fault](responses)
 
-    assert ("static.bridge", "leaf2") in failed(static_checks(tmp_path, responses)[1])
+    assert failed(static_checks(tmp_path, responses)[1]) == [("static.bridge", "leaf2")]
+
+
+def test_bridge_ports_report_their_flooding(tmp_path, wire):
+    responses = healthy_static()
+    BRIDGE_FAULTS["tunnel-port-not-flooding-broadcast"](responses)
+
+    check = by_key(static_checks(tmp_path, responses)[1])["static.bridge", "leaf2"]
+
+    assert check["expected"]["ports"]["vxlan10010"] == {
+        "learning": False, "flood": True, "bcast_flood": True, "state": "forwarding", "mtu": 1500
+    }
+    assert check["observed"]["ports"] == {
+        "eth3": {"learning": True, "flood": True, "bcast_flood": True, "state": "forwarding", "mtu": 1500},
+        "vxlan10010": {"learning": False, "flood": True, "bcast_flood": False, "state": "forwarding", "mtu": 1500},
+    }
+
+
+UNASSERTED_NOISE = {
+    "port-timers-and-cost": lambda r: leaf_link(r, "leaf2", "eth3")["linkinfo"]["info_slave_data"].update(
+        cost=100, forward_delay_timer=0.0, hold_timer=0.21
+    ),
+    "bridge-counters": lambda r: leaf_link(r, "leaf2", "br10")["linkinfo"]["info_data"].update(gc_timer=12.5, fdb_n_learned=2),
+    "vxlan-ageing": lambda r: leaf_link(r, "leaf2", "vxlan10010")["linkinfo"]["info_data"].update(ageing=600, rsc=True),
+    "vxlan-promiscuous": lambda r: leaf_link(r, "leaf2", "vxlan10010").update(promiscuity=1, allmulti=1),
+}
+
+
+@pytest.mark.parametrize("noise", UNASSERTED_NOISE)
+def test_unasserted_link_fields_do_not_fail_the_state_checks(tmp_path, wire, noise):
+    responses = healthy_static()
+    UNASSERTED_NOISE[noise](responses)
+
+    assert failed(static_checks(tmp_path, responses)[1]) == []
 
 
 def stray_vxlan(vni, local, flags):

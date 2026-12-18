@@ -15,6 +15,7 @@ CAPTURE_SECONDS = 5
 ECHOES = 5
 ICMP_IPV4_HEADERS = 28
 VXLAN_IPV4_OVERHEAD = 50
+PORT_KEYS = ("learning", "flood", "bcast_flood", "state")
 
 
 def checks(session: Session) -> list[dict]:
@@ -102,15 +103,13 @@ def _link_mtu(session: Session, node: str) -> dict:
 def _bridge(session: Session, leaf: str) -> dict:
     static = session.manifest["static"]
     access, _, mtu = _access(session.manifest, leaf)
+    port = {"flood": True, "bcast_flood": True, "state": "forwarding", "mtu": mtu}
     expected = {
         "kind": "bridge",
         "vlan_filtering": 0,
         "mtu": mtu,
         "up": True,
-        "ports": {
-            access: {"learning": True, "state": "forwarding", "mtu": mtu},
-            static["vxlan"]: {"learning": False, "state": "forwarding", "mtu": mtu},
-        },
+        "ports": {access: {"learning": True, **port}, static["vxlan"]: {"learning": False, **port}},
     }
 
     def probe() -> tuple[bool, Any]:
@@ -120,8 +119,8 @@ def _bridge(session: Session, leaf: str) -> dict:
         ports = {}
         for link in links:
             if link.get("master") == static["bridge"]:
-                port = _linkinfo(link)[2]
-                ports[link["ifname"]] = {"learning": port.get("learning"), "state": port.get("state"), "mtu": link.get("mtu")}
+                slave = _linkinfo(link)[2]
+                ports[link["ifname"]] = {**{key: slave.get(key) for key in PORT_KEYS}, "mtu": link.get("mtu")}
         observed = {
             "kind": kind,
             "vlan_filtering": data.get("vlan_filtering"),
@@ -144,6 +143,7 @@ def _vxlan_device(session: Session, leaf: str) -> dict:
         "port": static["port"],
         "df": static["df"],
         "learning": False,
+        "proxy": False,
         "external": False,
         "vnifilter": False,
         "remote": None,
@@ -160,7 +160,7 @@ def _vxlan_device(session: Session, leaf: str) -> dict:
         kind, data, _ = _linkinfo(links[0])
         observed = {
             "kind": kind,
-            **{key: data.get(key) for key in ("id", "local", "port", "df", "learning", "external")},
+            **{key: data.get(key) for key in ("id", "local", "port", "df", "learning", "proxy", "external")},
             # iproute2 prints vnifilter only when it is on.
             "vnifilter": data.get("vnifilter", False),
             "remote": data.get("remote"),
