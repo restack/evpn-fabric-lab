@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from scripts.runtime import Interrupted, handling, interrupt
-from scripts.verify_overlay import _path, _reflected, reflected_paths
+from scripts.verify_overlay import _path, _reflected, advertised, reflected_paths
 from scripts.verify_underlay import PING_COUNT, node_links, nodes, ping
 
 if TYPE_CHECKING:
@@ -317,7 +317,7 @@ class Stage:
 
     def macip(self, check_id: str, leaf: str, remote: str, host: str) -> dict:
         manifest = self.session.manifest
-        rd, anchor = manifest["nodes"][remote]["rd"], _anchor(manifest["nodes"][host])
+        rd, anchor, label = manifest["nodes"][remote]["rd"], _anchor(manifest["nodes"][host]), advertised(manifest, remote, 2)
         expected = {"rd": rd, "anchor": anchor, "paths": reflected_paths(manifest, remote), "macip": []}
 
         def probe() -> tuple[bool, Any]:
@@ -327,7 +327,7 @@ class Stage:
             if not isinstance(groups, list):
                 raise TypeError(f"paths of {anchor} are {type(groups).__name__}, not a list")
             found = sorted(
-                (_path(path) for group in groups for path in _dicts(group if isinstance(group, list) else [group])),
+                (_path(path, label) for group in groups for path in _dicts(group if isinstance(group, list) else [group])),
                 key=lambda path: path["peer"],
             )
             macip = sorted(f"{key} {prefix}" for key, routes in rds.items() for prefix in routes

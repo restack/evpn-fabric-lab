@@ -13,6 +13,7 @@ ZERO_MAC = "00:00:00:00:00:00"
 CAPTURE_SECONDS = 4
 FDB_FIELDS = ("ifname", "dst", "src_vni", "vlan", "master")
 VXLAN_ENCAPSULATION = "ET:8"
+INGRESS_REPLICATION = "Ingress Replication"
 
 
 def checks(session: Session) -> list[dict]:
@@ -67,6 +68,13 @@ def reflected_paths(manifest: dict, remote: str) -> list[dict]:
     ]
 
 
+def advertised(manifest: dict, remote: str, route_type: int) -> dict:
+    vni = manifest["evpn"]["vni"]
+    if route_type == 2:
+        return {"vni": str(vni)}
+    return {"pmsi": {"tunnelType": INGRESS_REPLICATION, "label": vni, "id": manifest["nodes"][remote]["vtep"]}}
+
+
 def vxlan_path(path: dict, *, detail: bool) -> dict:
     peer = path["peer"]["peerId"] if detail else path["peerId"]
     hops = path["nexthops"]
@@ -91,10 +99,18 @@ def vxlan_path(path: dict, *, detail: bool) -> dict:
     return row
 
 
-def _path(path: dict) -> dict:
+def _path(path: dict, label: dict) -> dict:
     row = vxlan_path(path, detail=True)
     if not row.pop("accessible"):
         raise ValueError(f"path from {row['peer']} has an inaccessible nexthop {row['nexthop']}")
+    seen = {key: path.get(key) for key in label}
+    if "pmsi" in label:
+        pmsi = seen["pmsi"]
+        matches = isinstance(pmsi, dict) and type(pmsi.get("label")) is int and label["pmsi"].items() <= pmsi.items()
+    else:
+        matches = path.get("vni") == label["vni"]
+    if not matches:
+        raise ValueError(f"path from {row['peer']} advertises {seen}, not {label}")
     return {
         **row,
         "originator": path.get("originatorId"),
@@ -105,14 +121,14 @@ def _path(path: dict) -> dict:
 
 def _reflected(session: Session, check_id: str, leaf: str, remote: str, route_type: int, prefix: str) -> dict:
     origin = session.manifest["nodes"][remote]
-    paths = reflected_paths(session.manifest, remote)
+    paths, label = reflected_paths(session.manifest, remote), advertised(session.manifest, remote, route_type)
 
     def probe() -> tuple[bool, Any]:
         table = session.vtysh(leaf, f"show bgp l2vpn evpn route detail type {route_type} json")
         routes = table.get(origin["rd"], {})
         found = sorted(
             (
-                _path(path)
+                _path(path, label)
                 for group in routes.get(prefix, {}).get("paths", [])
                 for path in (group if isinstance(group, list) else [group])
             ),

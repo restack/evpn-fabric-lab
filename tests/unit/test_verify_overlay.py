@@ -216,6 +216,9 @@ def test_capture_reports_a_tcpdump_that_never_listened(fake_docker, monkeypatch)
 
 def evpn_route(prefix, origin, loc_prf=175, spines=("10.255.0.1", "10.255.0.2"), **fields):
     router_id, vtep, _ = LEAF[origin]
+    label = {"vni": "10010"} if prefix.startswith("[2]") else {
+        "pmsi": {"tunnelType": "Ingress Replication", "label": 10010, "id": vtep}
+    }
     paths = [
         [
             {
@@ -226,6 +229,7 @@ def evpn_route(prefix, origin, loc_prf=175, spines=("10.255.0.1", "10.255.0.2"),
                 **({"bestpath": {"overall": True}} if index == 0 else {}),
                 "extendedCommunity": {"string": "RT:65530:10010 ET:8"},
                 "originatorId": router_id,
+                **copy.deepcopy(label),
                 "clusterList": {"list": [spine]},
                 "nexthops": [{"ip": vtep, "afi": "ipv4", "accessible": True, "used": True}],
                 "peer": {"peerId": spine, "routerId": spine, "type": "external"},
@@ -440,12 +444,42 @@ def test_a_reflected_path_needs_vxlan_encapsulation_and_one_accessible_nexthop(t
         assert check["observed"] is None and check["error"].startswith("ValueError: ") and "10.255.0.2" in check["error"]
 
 
-def test_a_reflected_path_may_carry_more_extended_communities(tmp_path, wire):
+def test_a_reflected_path_may_carry_more_extended_communities_and_pmsi_fields(tmp_path, wire):
     responses = healthy_overlay()
     for path in leaf1_paths(responses, 2):
         path["extendedCommunity"]["string"] = "RT:65530:10010 ET:8 MM:23"
+    for path in leaf1_paths(responses, 3):
+        path["pmsi"]["flags"] = 0
 
     assert failed(overlay_checks(tmp_path, responses)) == []
+
+
+@pytest.mark.parametrize(
+    ("route_type", "change"),
+    [
+        (2, lambda path: path.pop("vni")),
+        (2, lambda path: path.update(vni="10011")),
+        (2, lambda path: path.update(vni=10010)),
+        (3, lambda path: path.pop("pmsi")),
+        (3, lambda path: path["pmsi"].update(tunnelType="PIM-SSM")),
+        (3, lambda path: path["pmsi"].update(label=10011)),
+        (3, lambda path: path["pmsi"].update(label="10010")),
+        (3, lambda path: path["pmsi"].update(label=10010.0)),
+        (3, lambda path: path["pmsi"].pop("label")),
+        (3, lambda path: path.update(pmsi="Ingress Replication")),
+        (3, lambda path: path["pmsi"].update(id="10.254.0.12")),
+    ],
+    ids=["no-vni", "wrong-vni", "integer-vni", "no-pmsi", "not-ingress-replication", "wrong-label", "text-label",
+         "float-label", "no-label", "pmsi-not-an-object", "wrong-originating-vtep"],
+)
+def test_a_reflected_path_must_advertise_the_vni_it_carries(tmp_path, wire, route_type, change):
+    responses = healthy_overlay()
+    change(leaf1_paths(responses, route_type)[1])
+
+    check = {(c["id"], c["node"]): c for c in overlay_checks(tmp_path, responses)}[f"overlay.type{route_type}-paths", "leaf2"]
+
+    assert failed([check]) == [(f"overlay.type{route_type}-paths", "leaf2")]
+    assert check["observed"] is None and check["error"].startswith("ValueError: path from 10.255.0.2 advertises ")
 
 
 def fdb_entry(responses, leaf, mac, with_dst):

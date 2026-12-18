@@ -112,8 +112,8 @@ def leaf_addresses(m, leaf, svi):
     return rows
 
 
-def path(m, origin, peer, local):
-    node, rt = m["nodes"][origin], m["evpn"]["rt"]
+def path(m, origin, peer, local, kind):
+    node, rt, vni = m["nodes"][origin], m["evpn"]["rt"], m["evpn"]["vni"]
     if local:
         return {
             "valid": True, "sourced": True, "local": True, "bestpath": {"overall": True},
@@ -126,6 +126,7 @@ def path(m, origin, peer, local):
         "locPrf": m["evpn"]["local_preference"], "valid": True, "multipath": True,
         "extendedCommunity": {"string": f"RT:{rt} ET:8"},
         "originatorId": node["router_id"], "clusterList": {"list": [peer]},
+        **({"vni": str(vni)} if kind == 2 else {"pmsi": {"tunnelType": "Ingress Replication", "label": vni, "id": node["vtep"]}}),
         "nexthops": [{"ip": node["vtep"], "hostname": "spine", "afi": "ipv4", "accessible": True, "used": True}],
         "peer": {"peerId": peer, "routerId": peer, "type": "external"},
     }
@@ -145,7 +146,7 @@ def route_table(m, leaf, *, learned, svi, route_type=None):
                 peers = ["0.0.0.0"] if origin == leaf else ["10.255.0.1", "10.255.0.2"]
                 entry[prefix] = {
                     "prefix": prefix, "prefixLen": 352, "rd": node["rd"], "routeType": kind,
-                    "paths": [[path(m, origin, peer, origin == leaf)] for peer in peers],
+                    "paths": [[path(m, origin, peer, origin == leaf, kind)] for peer in peers],
                 }
                 paths += len(peers)
         entry["numRoutes"] = len(entry) - 1
