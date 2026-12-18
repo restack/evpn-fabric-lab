@@ -3,7 +3,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from scripts.convergence import matches
-from scripts.verify_irb_routes import _counted, _evpn_table, _sorted
+from scripts.convergence_fabric import _selected
+from scripts.verify_irb_routes import _counted, _evpn_table, _flag, _sorted
 from scripts.verify_overlay import ZERO_MAC, _path, reflected_paths
 from scripts.verify_tenants_links import _membership, _ranges, _unique
 from scripts.verify_tenants_routes import _remote_fdb
@@ -135,8 +136,11 @@ def _type2(session, owner: str, sequence: int) -> tuple[dict, dict]:
         for key, routes in entries.items():
             if f"[{mac}]" not in key:
                 continue
+            _selected(routes)
             found = []
             for path in routes:
+                if _flag(path, "stale"):
+                    raise ValueError(f"Stale MAC path for {key} from {path['peer']['peerId']}")
                 communities = path["extendedCommunity"]["string"].split()
                 found.append({**_path(path, label), "vni": path["vni"],
                               "mobility": [c for c in communities if c.startswith("MM:")]})

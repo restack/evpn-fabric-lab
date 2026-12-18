@@ -178,6 +178,9 @@ def mobility(run, moved=False, sequence=0):
         communities.append(f"MM:{sequence}")
     routes = [(origin, rd, PREFIX, "10210", communities, ())]
     replies["leaf1", irb.TYPE2] = irb.evpn_table(m, "leaf1", routes)
+    best, other = irb.paths_of(replies, "leaf1", irb.TYPE2, rd, PREFIX)
+    best["bestpath"] = {"overall": True}
+    best["multipath"] = other["multipath"] = True
     for leaf in LEAVES:
         if leaf == origin:
             zebra = {"type": "local", "intf": port, "vlan": 210, "localSequence": sequence}
@@ -189,6 +192,37 @@ def mobility(run, moved=False, sequence=0):
                    {"mac": MAC, "ifname": "vx0", "dst": vtep, "src_vni": 10210, "flags": ["self", "extern_learn"], "state": ""}]
         replies[leaf, MACS] = {"macs": {MAC: {**zebra, "isDuplicate": False}}, "numMacs": 1}
         replies[leaf, irb.FDB] = fdb
+
+
+@pytest.mark.parametrize("phase", ["before", "during", "after", "prune"])
+@pytest.mark.parametrize("fault", ["stale", "unused", "no best", "two best", "unselected"])
+def test_move_requires_current_selected_paths(run, phase, fault):
+    mobility(run)
+    before = check(run, "mac-move") if phase != "before" else None
+    if phase == "prune":
+        phase = "after"
+        mobility(run, True, 1)
+        orphan = run.responses["leaf2", irb.FDB][1]
+        mobility(run, False, 2)
+        run.responses["leaf2", irb.FDB].append(orphan)
+    else:
+        mobility(run, phase == "during", {"before": 0, "during": 1, "after": 2}[phase])
+    owner = "border1" if phase == "during" else "leaf2"
+    rd = run.manifest["convergence"]["rds"][owner]
+    best, other = irb.paths_of(run.responses, "leaf1", irb.TYPE2, rd, PREFIX)
+    match fault:
+        case "stale":
+            other["stale"] = True
+        case "unused":
+            best["nexthops"][0]["used"] = False
+        case "no best":
+            del best["bestpath"]
+        case "two best":
+            other["bestpath"] = {"overall": True}
+        case "unselected":
+            del other["multipath"]
+    with pytest.raises(ValueError):
+        access.measure(Session(run, 0), "mac-move", "spine1", phase, before)
 
 
 @pytest.mark.parametrize("initial", [0, 4])
