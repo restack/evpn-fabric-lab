@@ -9,10 +9,15 @@ import pytest
 
 from scripts.fault import PHASES
 from scripts.fault_probe import assess, parse_ping
-from scripts.lab import check_identity, digest, input_files, now, open_run, require_running, tenants_state, write_json
+from scripts.lab import (
+    check_identity, convergence_state, digest, input_files, now, open_run, optional_diagnostics,
+    require_running, tenants_state, write_json,
+)
 from scripts.runtime import CORE_CONVERGENCE, LABS, OPTIONAL_CONVERGENCE
 from scripts.verify_capture import frames
-from tests.integration import fault_states, irb_export, lab03, lab04, lab05, tenant_import
+from tests.integration import (
+    convergence_paths, convergence_states, fault_states, irb_export, lab03, lab04, lab05, lab07, tenant_import,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.skipif(
@@ -271,6 +276,28 @@ def check_static_fault(path, manifest, event):
         assert status["complete"] and len(frames(trace.read_bytes())) == len(json.loads(decoded.read_text())) == status["frames"]
 
 
+def check_collection(manifest, commands):
+    spec = LABS[manifest["lab"]]
+    assert commands
+    optional = set()
+    if spec.tenant_case:
+        index = {c["file"]: c for c in commands}
+        assert len(index) == len(commands)
+        for node in manifest["nodes"]:
+            queries = convergence_state(manifest, node) if spec.convergence else tenants_state(manifest, node)
+            if spec.convergence:
+                extra = optional_diagnostics(manifest, node)
+                optional.update(f"{node}/{file}" for file in extra)
+                queries.extend(extra.items())
+            for file, argv in queries:
+                name = f"{node}/{file}"
+                assert name in index
+                item = index[name]
+                assert item["node"] == node and item["argv"] == ["docker", "exec", f"clab-{manifest['name']}-{node}", *argv]
+    assert {c["file"] for c in commands if c.get("optional")} == optional
+    assert all(c["returncode"] == 0 or c["file"] in optional for c in commands)
+
+
 def check_evidence(path, scenarios, verify_count):
     events = json.loads((path / "results.json").read_text())["events"]
     manifest = json.loads((path / "manifest.json").read_text())
@@ -284,7 +311,7 @@ def check_evidence(path, scenarios, verify_count):
         lab04.check_case(manifest)
     if irb == "external" and verify_count == 2:
         irb_export.replay(path, manifest)
-    if spec.tenant_case == "routed" and verify_count == 2:
+    if spec.tenant_case == "routed" and not spec.convergence and verify_count == 2:
         tenant_import.replay(path, manifest)
     assert [(event["scenario"], event["phase"]) for event in events[verify_count:]] == [
         (scenario, phase) for scenario in scenarios for phase in ("pre", "inject", "post")
@@ -306,6 +333,12 @@ def check_evidence(path, scenarios, verify_count):
                 replay_streams(path, checks, {flow: (dst, outcome) for flow, (_, _, dst, outcome) in streams.items()})
                 lab04.check_fault(path, manifest, event)
                 fault_states.check_irb(path, manifest, event)
+            elif spec.convergence:
+                selected = checks["fault.path-selection"]["observed"]
+                assert selected == checks["fault.path-confirmation"]["observed"]
+                assert selected == checks["fault.path-confirmation"]["expected"]
+                convergence_paths.check_paths(path, manifest, event)
+                convergence_states.check_states(path, manifest, event)
             elif spec.tenant_case:
                 replay_streams(path, checks, fault_states.check_tenants(path, manifest, event))
         elif manifest["overlay"] == "static":
@@ -314,6 +347,8 @@ def check_evidence(path, scenarios, verify_count):
             lab03.check_verify(path, manifest, event, learn=event["command"] == "verify")
         elif irb:
             lab04.check_verify(path, manifest, event)
+        elif spec.convergence:
+            lab07.check_verify(path, manifest, event)
         elif spec.tenant_case:
             lab05.check_verify(path, manifest, event)
     if evpn:
@@ -324,23 +359,31 @@ def check_evidence(path, scenarios, verify_count):
     assert not metadata["inputs_changed"] and not metadata["not_running"]
     assert sorted(metadata["nodes"]) == sorted(manifest["nodes"]) and len(manifest["nodes"]) == NODES.get(manifest["lab"], 6)
     commands = json.loads((snapshot / "index.json").read_text())
-    assert commands and all(c["returncode"] == 0 for c in commands)
-    if spec.tenant_case:
-        index = {c["file"]: c["argv"] for c in commands}
-        assert len(index) == len(commands)
-        for node in ("leaf1", "leaf2"):
-            for file, argv in tenants_state(manifest, node):
-                assert index[f"{node}/{file}"] == ["docker", "exec", f"clab-{manifest['name']}-{node}", *argv]
+    check_collection(manifest, commands)
     for command in commands:
         output = snapshot / command["file"]
-        if output.suffix == ".json":
+        assert output.is_file()
+        if output.suffix == ".json" and command["returncode"] == 0:
             json.loads(output.read_text())
 
 
-@pytest.mark.parametrize("lab,slug,scenarios", CYCLES)
+def deployments(bfd):
+    for lab, slug, scenarios in CYCLES:
+        if not LABS[lab].convergence:
+            yield pytest.param(lab, slug, scenarios, id=lab)
+            continue
+        for repetition in range(1, 4):
+            yield pytest.param(lab, slug, CORE_CONVERGENCE, id=f"{lab}-round-{repetition}")
+        if bfd:
+            pairs = (OPTIONAL_CONVERGENCE + OPTIONAL_CONVERGENCE[::-1]) * 2 + OPTIONAL_CONVERGENCE
+            yield pytest.param(lab, slug, pairs, id=f"{lab}-bfd")
+
+
+@pytest.mark.parametrize("lab,slug,scenarios", list(deployments(os.environ.get("EFL_BFD") == "1")))
 def test_deploy_faults_and_clean_redeploy(lab, slug, scenarios):
     cycles = []
-    for index, faults in enumerate((scenarios, ())):
+    batches = (scenarios,) if LABS[lab].convergence else (scenarios, ())
+    for index, faults in enumerate(batches):
         run_id = "it" + secrets.token_hex(5)
         name = f"efl-{slug}-{run_id}"
         path = ROOT / "artifacts" / lab / run_id
