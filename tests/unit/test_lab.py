@@ -923,6 +923,109 @@ def test_cli_points_at_the_state_observed_during_each_lab04_fault(host, monkeypa
     ]
 
 
+RRS = ("10.255.0.1", "10.255.0.2")
+B_MACIP, APPROVED = "[2]:[0]:[48]:[02:00:00:00:10:12]:[32]:[192.168.20.12]", "[5]:[0]:[24]:[203.0.113.0]"
+
+
+def irb_route(check_id, node, prefix, rd, rts, rmac, vtep):
+    def routes():
+        return {prefix: {"rds": [rd], "paths": [
+            {"aspath": [], "clusters": [rr], "locPrf": 175, "nexthop": vtep, "originator": rd.split(":")[0], "peer": rr,
+             "rmacs": [rmac], "rts": rts, "valid": True} for rr in RRS
+        ]}}
+
+    return {"id": check_id, "passed": True, "node": node, "evidence": f"verify/{node}/{check_id}.json",
+            "expected": routes(), "observed": routes()}
+
+
+def b_macip(node="leaf1"):
+    return irb_route("irb.type2-macip", node, B_MACIP, "10.255.0.12:10020", ["65530:10020", "65530:50001"],
+                     "02:00:00:00:04:02", "10.254.0.12")
+
+
+def approved_type5(node="leaf1"):
+    return irb_route("irb.type5-paths", node, APPROVED, "10.255.0.13:50001", ["65530:50001"], "02:00:00:00:04:03", "10.254.0.13")
+
+
+B_MACIP_RDS = f"leaf1 received MAC/IP Type 2 route {B_MACIP} with RD 10.255.0.12:10020, RTs 65530:10020, 65530:50001"
+B_MACIP_LINE = f"{B_MACIP_RDS}, router MAC 02:00:00:00:04:02 and VTEP 10.254.0.12, reflected by 10.255.0.1, 10.255.0.2"
+
+
+@pytest.mark.parametrize("lab_name", ["04-symmetric-irb", "04-irb-external"])
+def test_cli_ties_the_remote_hosts_type2_route_on_leaf1_to_both_rts_and_its_router_mac(host, monkeypatch, capsys, lab_name):
+    assert verify_lines(monkeypatch, capsys, lab_name, [b_macip(), b_macip("leaf2"), b_macip("border1")]) == [B_MACIP_LINE]
+
+
+@pytest.mark.parametrize(("damage", "lines"), [
+    (lambda routes: [path.pop("rmacs") for path in routes[B_MACIP]["paths"]],
+     [f"{B_MACIP_RDS} and VTEP 10.254.0.12, reflected by 10.255.0.1, 10.255.0.2"]),
+    (lambda routes: routes[B_MACIP]["paths"][1].pop("peer"), []),
+    (lambda routes: routes[B_MACIP]["paths"][1].update(rmacs=[None]), []),
+    (lambda routes: routes[B_MACIP].update(rds=["10.255.0.12:10020", "10.255.0.11:10010"]), []),
+    (lambda routes: routes[B_MACIP].update(paths=[]), []),
+    (lambda routes: routes.update({APPROVED: routes[B_MACIP]}), []),
+], ids=["no-rmacs", "peer", "rmac", "rds", "paths", "two-prefixes"])
+def test_cli_prints_only_the_type2_fields_a_lab04_record_holds(host, monkeypatch, capsys, damage, lines):
+    check = b_macip()
+    damage(check["observed"])
+    assert verify_lines(monkeypatch, capsys, "04-symmetric-irb", [check]) == lines
+
+
+def ce_import(**observed):
+    received = {prefix: {"nextHop": "10.1.0.1", "path": "65201"} for prefix in ("198.51.100.0/24", "203.0.113.0/24")}
+    accepted = {"203.0.113.0/24": [{"bestpath": True, "nexthops": ["10.1.0.1"], "path": "65201", "peer": "10.1.0.1", "valid": True}]}
+    record = {"received": received, "counters": {"filteredPrefixCounter": 1, "totalPrefixCounter": 2}, "accepted": accepted,
+              "from_ce": ["203.0.113.0/24"], "rejected_in_vrf": False}
+    return {"id": "ce.import", "passed": True, "node": "border1", "evidence": "verify/border1/ce.import.json",
+            "expected": record, "observed": {**record, **observed}}
+
+
+def border_return(**observed):
+    record = {"imported": [{"nexthops": ["10.254.0.11"], "peer": rr, "valid": True} for rr in RRS], "best": 1,
+              "advertised": ["192.168.10.11/32"], "total": 1}
+    return {"id": "ce.return", "passed": True, "node": "border1", "evidence": "verify/border1/ce.return.json",
+            "expected": record, "observed": {**record, **observed}}
+
+
+def ce_return(**observed):
+    route = {"dev": "eth1", "dst": "192.168.10.11/32", "gateway": "10.1.0.0", "protocol": "bgp"}
+    record = {
+        "learned": {"192.168.10.11/32": [{"bestpath": True, "nexthops": ["10.1.0.0"], "path": "65103", "peer": "10.1.0.0", "valid": True}]},
+        "rib": {"192.168.10.11/32": [{"installed": True, "nexthops": [{"active": True, "fib": True, "interfaceName": "eth1", "ip": "10.1.0.0"}],
+                                     "protocol": "bgp", "selected": True}]},
+        "kernel": [{"dev": "eth1", "dst": "10.1.0.0/31", "prefsrc": "10.1.0.1", "protocol": "kernel", "scope": "link"}, route],
+    }
+    return {"id": "ce.return", "passed": True, "node": "ce1", "evidence": "verify/ce1/ce.return.json",
+            "expected": record, "observed": {**record, **observed}}
+
+
+def test_cli_follows_the_approved_prefix_from_the_ce_to_leaf1_and_the_return_route_back(host, monkeypatch, capsys):
+    checks = [approved_type5(), approved_type5("leaf2"), ce_import(), border_return(), ce_return()]
+    assert verify_lines(monkeypatch, capsys, "04-irb-external", checks) == [
+        f"leaf1 received IP prefix Type 5 route {APPROVED} with RD 10.255.0.13:50001, RT 65530:50001, "
+        "router MAC 02:00:00:00:04:03 and VTEP 10.254.0.13, reflected by 10.255.0.1, 10.255.0.2",
+        "border1 accepted 203.0.113.0/24 from the CE, filtered 1 of 2 received prefixes "
+        "and kept 198.51.100.0/24 out of the VRF table",
+        "border1 imported 192.168.10.11/32 via VTEP 10.254.0.11, reflected by 10.255.0.1, 10.255.0.2, "
+        "and advertised only that prefix to the CE",
+        "ce1 installed the return route 192.168.10.11/32 via 10.1.0.0 on eth1",
+    ]
+
+
+@pytest.mark.parametrize("check", [
+    ce_import(rejected_in_vrf=True),
+    ce_import(counters={"totalPrefixCounter": 2}),
+    ce_import(accepted={}),
+    border_return(advertised=["192.168.10.11/32", "192.168.20.12/32"], total=2),
+    border_return(imported=[{"nexthops": ["10.254.0.11"], "peer": "10.255.0.1", "valid": False}]),
+    border_return(best=2),
+    ce_return(kernel=[]),
+    ce_return(learned={}),
+], ids=["rejected-in-vrf", "counters", "nothing-accepted", "advertised", "invalid-import", "best", "no-kernel-route", "unlearned"])
+def test_cli_prints_no_ce_line_from_an_incomplete_record(host, monkeypatch, capsys, check):
+    assert verify_lines(monkeypatch, capsys, "04-irb-external", [check]) == []
+
+
 def test_verify_refuses_a_run_whose_containers_are_gone(host, monkeypatch, capsys):
     assert lab.main(["up", "--run-id", "demo"]) == 0
     calls = use_modules(monkeypatch)

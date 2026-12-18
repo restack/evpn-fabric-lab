@@ -75,7 +75,10 @@ ARP_EXCHANGES = {
     "arp.svi-exchange": ("ARP", " with the temporary SVIs up"),
     "arp.suppressed-exchange": ("ARP", " with ARP suppression on"),
 }
-ROUTE_KINDS = {"overlay.type2-paths": "MAC-only Type 2", "svi.macip-paths": "MAC/IP Type 2", "overlay.type3-paths": "IMET Type 3"}
+ROUTE_KINDS = {
+    "overlay.type2-paths": "MAC-only Type 2", "svi.macip-paths": "MAC/IP Type 2", "overlay.type3-paths": "IMET Type 3",
+    "irb.type2-macip": "MAC/IP Type 2", "irb.type5-paths": "IP prefix Type 5",
+}
 CONTROL_FLOWS = {"vtep-withdraw": "router ID control probes", "type5-withdraw": "internal host control probes"}
 
 
@@ -493,9 +496,27 @@ def echo_legs(echoes: dict) -> str | None:
     return ", ".join(f"{dev} {len(seen['request'])}/{len(seen['reply'])}" for dev, seen in echoes.items())
 
 
+def route_line(node: str, check_id: str, prefix: str, rd: str, paths: list) -> str | None:
+    if not paths or not all(
+        isinstance(path, dict) and isinstance(path.get("rts"), list) and path["rts"] and isinstance(path.get("rmacs", []), list)
+        and all(isinstance(value, str) for value in (path.get("nexthop"), path.get("peer"), *path["rts"], *path.get("rmacs", [])))
+        for path in paths
+    ):
+        return None
+    rts = sorted({rt for path in paths for rt in path["rts"]})
+    rmacs = sorted({rmac for path in paths for rmac in path.get("rmacs", [])})
+    vteps = ", ".join(sorted({path["nexthop"] for path in paths}))
+    peers = ", ".join(path["peer"] for path in paths)
+    rmac = f", router MAC {', '.join(rmacs)}" if rmacs else ""
+    return (
+        f"{node} received {ROUTE_KINDS[check_id]} route {prefix} with RD {rd}, RT{'s' if len(rts) > 1 else ''} {', '.join(rts)}"
+        f"{rmac} and VTEP {vteps}, reflected by {peers}"
+    )
+
+
 def observation(check: dict, lab: str, scenario: str | None) -> str | None:
     node = check["node"]
-    if check["id"] in ("overlay.type3-paths", "overlay.flood-list") and node != "leaf1":
+    if check["id"] in ("overlay.type3-paths", "overlay.flood-list", "irb.type2-macip", "irb.type5-paths") and node != "leaf1":
         return None
     match check["id"], check["expected"], check["observed"]:
         case "underlay.kernel-ecmp", _, {"nexthops": hops}:
@@ -582,15 +603,34 @@ def observation(check: dict, lab: str, scenario: str | None) -> str | None:
                 f"with {size}-byte payloads (requests/replies {legs})"
             )
         case "overlay.type2-paths" | "svi.macip-paths" | "overlay.type3-paths", {"rd": str(rd), "prefix": str(prefix)}, {
-            "paths": [_, *_] as paths
-        } if LABS[lab].svi and all(
-            isinstance(path, dict) and isinstance(path.get("rts"), list) and path["rts"]
-            and all(isinstance(value, str) for value in (path.get("nexthop"), path.get("peer"), *path["rts"])) for path in paths
+            "paths": [*paths]
+        } if LABS[lab].svi:
+            return route_line(node, check["id"], prefix, rd, paths)
+        case "irb.type2-macip" | "irb.type5-paths", _, {**routes} if len(routes) == 1:
+            match next(iter(routes.items())):
+                case str(prefix), {"rds": [str(rd)], "paths": [*paths]}:
+                    return route_line(node, check["id"], prefix, rd, paths)
+        case "ce.import", _, {
+            "received": {**received}, "accepted": {**accepted}, "rejected_in_vrf": False,
+            "counters": {"totalPrefixCounter": int(total), "filteredPrefixCounter": int(filtered)},
+        } if accepted and accepted.keys() < received.keys():
+            rejected = ", ".join(sorted(received.keys() - accepted.keys()))
+            return (
+                f"{node} accepted {', '.join(sorted(accepted))} from the CE, filtered {filtered} of {total} received prefixes "
+                f"and kept {rejected} out of the VRF table"
+            )
+        case "ce.return", _, {"imported": [_, *_] as imported, "best": 1, "advertised": [str(prefix)], "total": 1} if all(
+            isinstance(path, dict) and path.get("valid") is True and isinstance(path.get("peer"), str)
+            and isinstance(path.get("nexthops"), list) and all(isinstance(hop, str) for hop in path["nexthops"])
+            for path in imported
         ):
-            rts = ", ".join(sorted({rt for path in paths for rt in path["rts"]}))
-            vteps = ", ".join(sorted({path["nexthop"] for path in paths}))
-            peers = ", ".join(path["peer"] for path in paths)
-            return f"{node} received {ROUTE_KINDS[check['id']]} route {prefix} with RD {rd}, RT {rts} and VTEP {vteps}, reflected by {peers}"
+            hops = ", ".join(sorted({hop for path in imported for hop in path["nexthops"]}))
+            peers = ", ".join(path["peer"] for path in imported)
+            return f"{node} imported {prefix} via VTEP {hops}, reflected by {peers}, and advertised only that prefix to the CE"
+        case "ce.return", _, {"learned": {**learned}, "kernel": [*routes]}:
+            match [route for route in routes if isinstance(route, dict) and route.get("protocol") == "bgp"]:
+                case [{"dst": str(dst), "gateway": str(gateway), "dev": str(dev)}] if dst in learned:
+                    return f"{node} installed the return route {dst} via {gateway} on {dev}"
         case "overlay.flood-list", _, {
             "zebra": [{"ip": str(dst), "flood": "HER"}], "fdb": [{"dst": fdb_dst, "ifname": str(dev), "src_vni": int(vni)}]
         } if LABS[lab].svi and fdb_dst == dst:
