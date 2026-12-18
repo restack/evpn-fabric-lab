@@ -86,7 +86,13 @@ def check_states(path, t, checks):
     views, folders = replay(path, checks, lambda phase: fault_irb.expect(t, phase),
                             lambda view: fault_irb.commands_for(view, t),
                             lambda raw, commands: fault_irb.observe(raw, t, commands))
-    want, delta = change(t), diff(keyed(views["before"]), keyed(views["during"]))
+    want = change(t)
+    check_change(views, folders, want)
+    return want, folders["before"].parent
+
+
+def check_change(views, folders, want):
+    delta = diff(keyed(views["before"]), keyed(views["during"]))
     kinds = {kind: {key for key, seen in delta.items() if set(seen) == sides}
              for kind, sides in (("gone", {"expected"}), ("added", {"observed"}), ("changed", {"expected", "observed"}))}
     assert kinds == {"gone": want.gone, "added": want.added, "changed": want.changed}, kinds
@@ -95,15 +101,18 @@ def check_states(path, t, checks):
     added = sorted(line for line in want.lines if not line.startswith("no "))
     removed = sorted(undo(line) for line in want.lines if line.startswith("no "))
     assert configs == {node: ([], []) for node in views["before"]} | {want.node: (added, removed)}, configs
-    return want, folders["before"].parent
 
 
 def check_irb(path, manifest, event):
     t = fault_irb.Tenant.from_manifest(manifest, event["scenario"], LEAF, REMOTE)
     checks = {check["id"]: check for check in event["checks"]}
     want, folder = check_states(path, t, checks)
+    check_events(folder, checks, want, [t.local, t.remote])
+
+
+def check_events(folder, checks, want, access):
     inject, restore = checks["fault.inject"], checks["fault.restore"]
-    pings = [[a.host, *GATEWAY_PING, "-I", a.ip, a.gateway] for a in (t.local, t.remote)]
+    pings = [[a.host, *GATEWAY_PING, "-I", a.ip, a.gateway] for a in access]
     applied = [[want.node, *vtyconf(*want.context, line)] for line in want.lines]
     restored = [[want.node, *vtyconf(*want.context, undo(line))] for line in reversed(want.lines)]
     assert inject["expected"] == applied and restore["expected"]["restored"] == restore["observed"]["restored"] == restored
