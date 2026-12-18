@@ -153,3 +153,14 @@ def test_earlier_fault_name_cannot_select_the_legacy_plan(trial):
     with pytest.raises(ValueError):
         fault.fault(trial, "type5-withdraw")
     assert not trial.seen
+
+
+def test_ecmp_shift_during_the_baseline_skips_the_cut(trial, monkeypatch):
+    samples = iter(["spine2", "spine1"])
+    monkeypatch.setattr(runner.paths, "active", lambda *args: next(samples))
+    fault.fault(trial, "active-uplink-down")
+    _, checks = loaded(trial)
+    assert "fault.inject" not in checks
+    assert checks["fault.path-confirmation"]["passed"] is False
+    assert checks["fault.path-confirmation"]["observed"] == {"spine": "spine1"}
+    assert all(event[-1] != "down" for event in trial.seen)

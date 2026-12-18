@@ -105,7 +105,10 @@ def run(client: Run, scenario: str) -> list[dict]:
                             tc.prepare(spine)
                         experiment = plan.prepare(lab, tc, spine, flow, streams["probe"])
                         if experiment:
-                            fault._inject(lab, streams, experiment, recovery_bound_s=settings["probe"]["fault_bound_s"])
+                            current = paths.active(m, lab.dir / "wire", flow)
+                            if lab.add("fault.path-confirmation", current == spine, "leaf1",
+                                       {"spine": spine}, {"spine": current}):
+                                fault._inject(lab, streams, experiment, recovery_bound_s=settings["probe"]["fault_bound_s"])
                     finally:
                         with handle_termination(defer=True):
                             _stop(lab, streams)
