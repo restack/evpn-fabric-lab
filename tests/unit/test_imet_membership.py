@@ -1,6 +1,9 @@
+import contextlib
 import copy
 import json
 import struct
+import subprocess
+import types
 
 import pytest
 import yaml
@@ -9,6 +12,7 @@ from scripts import lab as lab_module, render
 from scripts.verify import Session
 from scripts.verify_underlay import PING
 from tests.integration import test_imet_join as join
+from tests.unit.test_lab import FakeHost
 from tests.unit.test_verify_overlay import FakeRun, ether, ip, mac, pcap, vxlan
 
 LEAVES = {"leaf1": ("10.255.0.11", "10.254.0.11"), "leaf2": ("10.255.0.12", "10.254.0.12"), "leaf3": ("10.255.0.14", "10.254.0.14")}
@@ -412,29 +416,82 @@ def test_lab_up_rejects_an_existing_run_with_the_phrase_the_guard_reads(tmp_path
     assert not (tmp_path / "03-evpn-l2" / "j3running").exists()
 
 
-@pytest.mark.parametrize(
-    ("reason", "torn_down"),
-    [(f"run of 03-evpn-l2 already exists; {join.REJECTED}", False), ("efl-e3-j3 is not ready", True)],
-    ids=["rejected-as-existing", "failed-after-creating"],
-)
-def test_teardown_only_touches_a_run_this_test_created(tmp_path, monkeypatch, reason, torn_down):
-    downs = []
+RUN_ID = "j3" + "ab" * 5
+PASSED = {"passed": True, "checks": []}
 
-    def up(lab, run_id, artifacts, timeout):
-        path = artifacts / lab / run_id
-        path.mkdir(parents=True)
-        (path / "run.json").write_text("{}")
-        raise RuntimeError(reason)
 
-    monkeypatch.setattr(join, "ARTIFACTS", tmp_path)
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    fake = FakeHost()
+    monkeypatch.setattr(subprocess, "run", fake)
+    monkeypatch.setattr(lab_module.preflight, "run", lambda lab, require_images: PASSED)
+    monkeypatch.setattr(join, "ARTIFACTS", tmp_path / "artifacts")
+    monkeypatch.setattr(join, "secrets", types.SimpleNamespace(token_hex=lambda nbytes: "ab" * nbytes))
     monkeypatch.setattr(join, "resources", lambda name: (set(), set(), set()))
     monkeypatch.setattr(join, "host_veths", lambda: {"links": []})
     monkeypatch.setattr(join, "record_host_veths", lambda path, before: [])
-    monkeypatch.setattr(lab_module, "up", up)
-    monkeypatch.setattr(lab_module, "down", lambda lab, run_id, artifacts: downs.append(run_id) or "down")
+    return fake
 
-    with pytest.raises(RuntimeError, match=reason):
+
+def run_json():
+    return join.ARTIFACTS / join.LAB / RUN_ID / "run.json"
+
+
+def rival_takes_the_run_id(monkeypatch, host, ours):
+    rival = {}
+
+    def preflight(lab, require_images):
+        monkeypatch.setattr(lab_module.preflight, "run", lambda lab, require_images: PASSED)
+        with contextlib.suppress(RuntimeError):
+            lab_module.up(join.LAB, RUN_ID, join.ARTIFACTS, 0)
+        rival.update({"run.json": run_json().read_text(), "containers": copy.deepcopy(host.containers)})
+        return ours()
+
+    monkeypatch.setattr(lab_module.preflight, "run", preflight)
+    return rival
+
+
+@pytest.mark.parametrize(
+    ("deploys", "ours", "error"),
+    [(False, lambda: PASSED, "already exists"), (True, lambda: PASSED, "Docker already has containers")],
+    ids=["run-directory-taken", "containers-taken"],
+)
+def test_teardown_leaves_a_rival_run_of_the_same_run_id_alone(tmp_path, monkeypatch, host, deploys, ours, error):
+    host.deploy_code, host.deploy_creates = (0, True) if deploys else (1, False)
+    rival = rival_takes_the_run_id(monkeypatch, host, ours)
+
+    with pytest.raises(RuntimeError, match=error):
         join.test_a_third_vtep_joins_and_leaves_the_vni(tmp_path, monkeypatch)
 
-    [run] = (tmp_path / "03-evpn-l2").iterdir()
-    assert downs == ([run.name] if torn_down else [])
+    assert json.loads(rival["run.json"])["state"] == ("up" if deploys else "failed")
+    assert (run_json().read_text(), host.containers) == (rival["run.json"], rival["containers"])
+    assert host.clab_calls("destroy") == []
+
+
+def exits_1(host):
+    host.deploy_code = 1
+
+
+def is_interrupted(host):
+    containerlab = host.containerlab
+
+    def deploy_then_interrupt(argv, verb, rest):
+        done = containerlab(argv, verb, rest)
+        if verb == "deploy":
+            raise KeyboardInterrupt
+        return done
+
+    host.containerlab = deploy_then_interrupt
+
+
+@pytest.mark.parametrize(
+    ("deploy", "error"), [(exits_1, RuntimeError), (is_interrupted, KeyboardInterrupt)], ids=["deploy-fails", "deploy-interrupted"],
+)
+def test_a_run_this_test_created_is_torn_down_when_its_deploy_fails_or_is_interrupted(tmp_path, monkeypatch, host, deploy, error):
+    deploy(host)
+
+    with pytest.raises(error):
+        join.test_a_third_vtep_joins_and_leaves_the_vni(tmp_path, monkeypatch)
+
+    assert len(host.clab_calls("deploy")) == len(host.clab_calls("destroy")) == 1
+    assert json.loads(run_json().read_text())["state"] == "down" and host.containers == {}
