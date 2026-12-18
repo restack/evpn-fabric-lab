@@ -17,7 +17,6 @@ from scripts.runtime import LABS, check_lab, read_versions
 
 ModuleAvailability = Literal["loaded", "builtin", "module", "missing"]
 KernelOption = Literal["enabled", "disabled", "unknown"]
-MODULE_OPTIONS = {"bridge": ("CONFIG_BRIDGE_VLAN_FILTERING",)}
 
 
 def output(*argv: str) -> str | None:
@@ -137,14 +136,15 @@ def run(lab: str, root: Path = Path("/"), *, require_images: bool) -> dict:
               f"fib_multipath_hash_policy={hash_policy}" if hash_policy is not None else "missing",
               "/proc/sys/net/ipv4/fib_multipath_hash_policy"),
     ]
-    for module in LABS[lab].kernel_modules:
+    spec = LABS[lab]
+    for module in spec.kernel_modules:
         status = kernel_module(module, host["kernel"], root)
         checks.append(check(f"kernel.{module}", status != "missing", "loaded, builtin or module", status,
                             f"/sys/module/{module}, /lib/modules/{host['kernel']}/modules.{{builtin,dep}}"))
-        for option in MODULE_OPTIONS.get(module, ()):
-            state, observed = kernel_option(option, host["kernel"], root)
-            checks.append(check(f"kernel.{option}", state == "enabled", "y or m", observed,
-                                f"/boot/config-{host['kernel']}, /proc/config.gz", required=state != "unknown"))
+    for option in spec.kernel_options:
+        state, observed = kernel_option(option, host["kernel"], root)
+        checks.append(check(f"kernel.{option}", state == "enabled", "y or m", observed,
+                            f"/boot/config-{host['kernel']}, /proc/config.gz", required=state != "unknown"))
     for key in ("FRR_IMAGE", "HOST_IMAGE"):
         image = pins.get(key, "")
         image_id = output("docker", "image", "inspect", "--format", "{{.Id}}", image) if image else None

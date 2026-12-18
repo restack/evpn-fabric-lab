@@ -18,12 +18,16 @@ class LabSpec:
     overlay: str
     kernel_modules: tuple[str, ...]
     scenarios: tuple[str, ...]
+    kernel_options: tuple[str, ...] = ()
 
 
 LINK_FAULTS = ("active-uplink-down", "both-uplinks-down", "spine-down")
 LABS = {
-    "00-compatibility": LabSpec("p0", "ibgp", ("veth", "bridge", "vxlan"), (*LINK_FAULTS, "overlay-peer-down")),
+    "00-compatibility": LabSpec(
+        "p0", "ibgp", ("veth", "bridge", "vxlan"), (*LINK_FAULTS, "overlay-peer-down"), ("CONFIG_BRIDGE_VLAN_FILTERING",)
+    ),
     "01-l3-clos": LabSpec("l1", "none", ("veth",), LINK_FAULTS),
+    "02-static-vxlan": LabSpec("l2", "static", ("veth", "bridge", "vxlan"), ("flood-entry-down", "vni-mismatch", "mtu-too-small")),
 }
 SCENARIOS = {lab: spec.scenarios for lab, spec in LABS.items()}
 _RUN_ID = re.compile(r"[a-z0-9]{1,12}")

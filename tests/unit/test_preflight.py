@@ -102,7 +102,7 @@ def failed(report):
     return [c["id"] for c in report["checks"] if not c["passed"]]
 
 
-@pytest.mark.parametrize("lab", ["00-compatibility", "01-l3-clos"])
+@pytest.mark.parametrize("lab", ["00-compatibility", "01-l3-clos", "02-static-vxlan"])
 def test_report_passes_on_a_capable_host_and_lists_running_labs(host, lab):
     _, root = host
     report = preflight.run(lab, root, require_images=False)
@@ -113,12 +113,13 @@ def test_report_passes_on_a_capable_host_and_lists_running_labs(host, lab):
     assert all({"id", "passed", "node", "expected", "observed", "evidence"} <= c.keys() for c in report["checks"])
 
 
-def test_report_fails_on_unpinned_containerlab_and_missing_kernel_feature(host):
+@pytest.mark.parametrize("lab", ["00-compatibility", "02-static-vxlan"])
+def test_report_fails_on_unpinned_containerlab_and_missing_kernel_feature(host, lab):
     answers, root = host
     answers[("containerlab", "version")] = "0.77.0"
     for module in ("bridge", "vxlan"):
         (root / "sys/module" / module).rmdir()
-    report = preflight.run("00-compatibility", root, require_images=False)
+    report = preflight.run(lab, root, require_images=False)
     assert not report["passed"]
     assert set(failed(report)) == {"preflight.containerlab", "preflight.kernel.bridge", "preflight.kernel.vxlan"}
 
@@ -140,7 +141,7 @@ def test_optional_host_iproute2_does_not_fail_the_report(host):
     assert failed(report) == ["preflight.iproute2"]
 
 
-@pytest.mark.parametrize("lab", ["00-compatibility", "01-l3-clos"])
+@pytest.mark.parametrize("lab", ["00-compatibility", "01-l3-clos", "02-static-vxlan"])
 @pytest.mark.parametrize(
     ("probe", "check_id"),
     [
@@ -163,6 +164,11 @@ def test_disabled_bridge_vlan_filtering_fails_phase0_only(host):
     assert not phase0["passed"]
     assert failed(phase0) == [f"preflight.kernel.{VLAN_FILTERING}"]
     assert preflight.run("01-l3-clos", root, require_images=False)["passed"]
+    static = preflight.run("02-static-vxlan", root, require_images=False)
+    assert static["passed"], failed(static)
+    checks = {c["id"]: c["observed"] for c in static["checks"]}
+    assert checks["preflight.kernel.bridge"] == checks["preflight.kernel.vxlan"] == "loaded"
+    assert f"preflight.kernel.{VLAN_FILTERING}" not in checks
 
 
 def test_unknown_kernel_config_warns_without_failing_phase0(host):

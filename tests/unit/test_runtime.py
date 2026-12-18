@@ -49,19 +49,21 @@ def test_rejects_unsafe_run_ids(run_id):
 
 
 def test_rejects_unknown_lab():
-    with pytest.raises(ValueError, match="00-compatibility, 01-l3-clos"):
-        check_lab("02-static-vxlan")
+    with pytest.raises(ValueError, match="00-compatibility, 01-l3-clos, 02-static-vxlan"):
+        check_lab("03-evpn-l2")
 
 
 def test_topology_names_follow_the_contract():
     assert topology_name("00-compatibility", "demo") == "efl-p0-demo"
     assert topology_name("01-l3-clos", "x1") == "efl-l1-x1"
+    assert topology_name("02-static-vxlan", "x2") == "efl-l2-x2"
 
 
 def test_scenarios_follow_the_contract():
     assert SCENARIOS == {
         "00-compatibility": ("active-uplink-down", "both-uplinks-down", "spine-down", "overlay-peer-down"),
         "01-l3-clos": ("active-uplink-down", "both-uplinks-down", "spine-down"),
+        "02-static-vxlan": ("flood-entry-down", "vni-mismatch", "mtu-too-small"),
     }
 
 
