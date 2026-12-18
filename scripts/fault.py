@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import json
 import re
 import secrets
@@ -34,6 +35,7 @@ PIN_COUNT = 3
 PIN_CAPTURE_S = 6.0
 PHASES = ("inject", "injected", "repair", "repaired")
 FLUSH_PMTU = ("ip", "route", "flush", "cache")
+L2_FAULTS = ("imet-withdraw", "rt-mismatch", "vtep-withdraw")
 
 
 @dataclass(frozen=True)
@@ -66,6 +68,10 @@ def vty(asn: int, *lines: str) -> tuple[str, ...]:
     return ("vtysh", "-c", "configure terminal", "-c", f"router bgp {asn}", *(arg for line in lines for arg in ("-c", line)))
 
 
+def undo(line: str) -> str:
+    return line[3:] if line.startswith("no ") else f"no {line}"
+
+
 @dataclass
 class Plan:
     expect: probe.Outcome
@@ -93,6 +99,9 @@ class FaultRun:
         else:
             self.probe = ("hosta", nodes["hosta"]["ip"], nodes["hostb"]["ip"])
         self.control = (LEAF, self.local, self.remote) if self.overlay == "static" else None
+        if scenario in L2_FAULTS:
+            ends = "router_id" if scenario == "vtep-withdraw" else "vtep"
+            self.control = (LEAF, nodes[LEAF][ends], nodes[REMOTE][ends])
         self.static = m.get("static")
         self.payload, self.pmtu = probe.PAYLOAD_BYTES, None
         if scenario == "mtu-too-small":
@@ -419,6 +428,43 @@ def plan_mtu_too_small(lab: FaultRun) -> Plan | None:
                        changed=lambda seen: seen.get("mtu") == lowered_mtus and seen.get("pmtu", {}).get("hosta") in learned)
 
 
+def l2_plan(lab: FaultRun, expect: probe.Outcome, node: str, path: tuple[str, ...], lines: list[str],
+            extra: Callable[[], object] = lambda: None) -> Plan | None:
+    state = importlib.import_module("scripts.fault_evpn").check_state
+    if not state(lab, "before"):
+        return None
+    asn = lab.run.manifest["nodes"][node]["asn"]
+
+    def during() -> None:
+        if state(lab, "during"):
+            extra()
+
+    return Plan(expect, [Action(node, vty(asn, *path, line), vty(asn, *path, undo(line))) for line in lines], during,
+                lambda: state(lab, "after"))
+
+
+def vni_block(lab: FaultRun) -> tuple[str, str]:
+    return "address-family l2vpn evpn", f"vni {lab.run.manifest['evpn']['vni']}"
+
+
+def plan_imet_withdraw(lab: FaultRun) -> Plan | None:
+    imet = importlib.import_module("scripts.fault_imet")
+    return l2_plan(lab, "uninterrupted", REMOTE, vni_block(lab), ["flooding disable"],
+                   lambda: run_observer(lab, lab.probe[0], "IMET", "fault.imet-broadcast", lambda: imet.observe(lab)))
+
+
+def plan_rt_mismatch(lab: FaultRun) -> Plan | None:
+    evpn = lab.run.manifest["evpn"]
+    alternate = importlib.import_module("scripts.fault_evpn").alt_rt(evpn)
+    return l2_plan(lab, "outage", LEAF, vni_block(lab), [f"route-target import {alternate}",
+                                                         f"no route-target import {evpn['rt']}"])
+
+
+def plan_vtep_withdraw(lab: FaultRun) -> Plan | None:
+    return l2_plan(lab, "outage", REMOTE, ("address-family ipv4 unicast",), [f"no network {lab.remote}/32"],
+                   lab.unreachable)
+
+
 SCENARIOS: dict[str, Callable[[FaultRun], Plan | None]] = {
     "active-uplink-down": plan_active_uplink,
     "both-uplinks-down": plan_both_uplinks,
@@ -427,6 +473,9 @@ SCENARIOS: dict[str, Callable[[FaultRun], Plan | None]] = {
     "flood-entry-down": plan_flood_entry,
     "vni-mismatch": plan_vni_mismatch,
     "mtu-too-small": plan_mtu_too_small,
+    "imet-withdraw": plan_imet_withdraw,
+    "rt-mismatch": plan_rt_mismatch,
+    "vtep-withdraw": plan_vtep_withdraw,
 }
 
 
@@ -525,7 +574,8 @@ def fault(run: Run, scenario: str) -> list[dict]:
         raise ValueError(f"unknown fault scenario {scenario!r}; expected one of: {', '.join(SCENARIOS)}")
     lab_name, overlay = run.manifest.get("lab"), run.manifest.get("overlay")
     spec = LABS.get(lab_name)
-    if spec is None or scenario not in spec.scenarios or overlay != spec.overlay:
+    if (spec is None or scenario not in spec.scenarios or overlay != spec.overlay
+            or scenario in L2_FAULTS and not (overlay == "ibgp" and spec.svi and run.manifest.get("svi"))):
         raise ValueError(f"{scenario} does not apply to lab {lab_name!r} with overlay {overlay!r}")
     lab = FaultRun(run, scenario)
     streams: dict[str, probe.Stream] = {}
