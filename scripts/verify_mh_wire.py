@@ -1,13 +1,22 @@
 from __future__ import annotations
 
+import json
 import re
+import time
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from scripts import convergence_capture as capture
+from scripts import fault_probe
 from scripts.multihoming import LEAVES, PES, REMOTE, Segment
 from scripts.verify_capture import decode_access, decode_wire
 from scripts.verify_underlay import fabric_links
+
+if TYPE_CHECKING:
+    from scripts.runtime import Run
+    from scripts.verify import Session
 
 BROADCAST_IP = "255.255.255.255"
 BROADCAST_MAC = "ff:ff:ff:ff:ff:ff"
@@ -164,3 +173,58 @@ def replay(s: Segment, directory: Path) -> dict:
                 or "DUP!" in text):
             raise ValueError(f"unexpected ping header or statistics for {node} {dev} id {i}")
     return judge(s, packets(s, directory))
+
+
+_UDP = """import socket, sys, time
+src, dst, port, start, stop = sys.argv[1:]
+for number in range(int(start), int(stop)):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind((src, number))
+        sock.sendto(f"mh-unicast-{number}".encode(), (dst, int(port)))
+        time.sleep(.01)
+"""
+
+
+def expected(s: Segment) -> dict:
+    return {
+        "vni": s.evpn["vni"], "df_member": s.ports[s.df]["member"],
+        "active_members": sorted(s.ports[pe]["member"] for pe in s.active),
+        "echo_replies": len(SEQUENCES), "udp": len(PORTS),
+        "broadcasts_to_bond": len(SEQUENCES), "broadcasts_from_bond": len(SEQUENCES) * len(FROM_A),
+        "reflections": 0,
+    }
+
+
+def stimulate(run: Run, s: Segment, directory: Path) -> None:
+    def ping(i: int):
+        node, dev, dst = _sender(s, i)
+        cmd = ["ping", "-n", "-I", dev, "-c", str(len(SEQUENCES)), "-i", "0.2", "-e", str(i), "-W", "1"]
+        if i != ECHO:
+            cmd.append("-b")
+        result = fault_probe.ping(run, node, [*cmd, dst], directory / f"ping-{i}.log")
+        return i, result["exit"]
+
+    with capture.Capture(run, directory, taps(s), udp_port=DEST_PORT):
+        replies = [ping(ECHO)]
+        run.exec("hostb", "python3", "-c", _UDP, s.nodes["hostb"]["ip"], s.nodes["hosta"]["ip"],
+                 str(DEST_PORT), str(PORTS.start), str(PORTS.stop))
+        with ThreadPoolExecutor(len(FROM_A) + 1) as pool:
+            replies.extend(pool.map(ping, (*FROM_A, FROM_B)))
+        time.sleep(0.25)
+    for i, code in replies:
+        if code != (0 if i == ECHO else 1):
+            raise RuntimeError(f"unexpected ping exit {code} for ID {i}")
+
+
+def check(session: Session, s: Segment) -> dict:
+    directory = session.dir / "hosta" / "mh.wire"
+
+    def probe():
+        try:
+            stimulate(session.run, s, directory)
+        finally:
+            index = capture.status(directory, taps(s))
+            session.save("hosta", "captures.json", json.dumps(index, indent=2) + "\n")
+        return True, replay(s, directory)
+
+    return session.check("mh.wire", "hosta,hostb", expected(s), probe, retry=False)

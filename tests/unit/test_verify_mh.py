@@ -3,10 +3,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from scripts import verify, verify_l2, verify_overlay, verify_static, verify_underlay
+from scripts import verify, verify_l2, verify_mh_wire, verify_overlay, verify_static, verify_underlay
 from scripts.runtime import Interrupted
 from tests.unit.mh_samples import RECORDS, manifest
 from tests.unit.test_mh_fdb import rule
+from tests.unit.test_mh_wire import load
 
 
 @pytest.fixture
@@ -34,6 +35,11 @@ def run(tmp_path, monkeypatch):
     def healthy(session, node):
         return {"id": "setup", "node": node, "passed": True}
 
+    def capture(run, s, directory):
+        directory.mkdir(parents=True, exist_ok=True)
+        load(directory, "steady")
+
+    monkeypatch.setattr(verify_mh_wire, "stimulate", capture, raising=False)
     fake.exec = execute
     monkeypatch.setattr(verify_underlay, "checks", lambda session: [healthy(session, "leaf1")])
     monkeypatch.setattr(verify_static, "link_mtu", lambda session, key, node: healthy(session, node))
@@ -50,6 +56,7 @@ def test_both_partners_and_remote_binding_precede_traffic_proof(run):
         "mh.lacp": ["hosta", "leaf1", "leaf2"],
         "l2.svd": ["leaf1", "leaf2", "leaf3"],
         "mh.prime": ["hosta", "hostb"],
+        "mh.wire": ["hosta,hostb"],
         "mh.control": ["leaf1,leaf2,leaf3"],
         "mh.forwarding": ["leaf1", "leaf2", "leaf3"],
     }.items():
@@ -93,3 +100,20 @@ def test_stop_during_learning_keeps_the_lacp_results(run):
     assert sum(c["id"] == "mh.lacp" for c in exc.value.checks) == 3
     assert exc.value.checks[-1]["id"] == "mh.prime"
     assert json.loads(next(run.path.glob("verify/*/checks.json")).read_text()) == exc.value.checks
+
+
+def test_capture_loss_cannot_be_retried_into_a_pass(run, monkeypatch):
+    attempts = []
+
+    def missing(run, s, directory):
+        attempts.append(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        load(directory, "steady")
+        (directory / "hosta-eth2.pcap").unlink()
+
+    monkeypatch.setattr(verify_mh_wire, "stimulate", missing, raising=False)
+    rows = verify.verify(run, timeout=45)
+    assert [r["id"] for r in rows if not r["passed"]] == ["mh.wire"]
+    assert len(attempts) == 1
+    assert "hosta-eth2" in rows[-1]["error"]
+    assert (run.path / rows[-1]["evidence"]).is_file()

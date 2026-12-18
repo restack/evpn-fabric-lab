@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from scripts import verify_l2, verify_overlay, verify_static, verify_underlay
+from scripts import verify_l2, verify_mh_wire, verify_overlay, verify_static, verify_underlay
 from scripts import verify_mh_fdb as fdb
 from scripts import verify_mh_lacp as lacp
 from scripts import verify_mh_routes as routes
@@ -74,6 +74,7 @@ def checks(session: Session) -> list[dict]:
             results.append(_check(session, "mh.control", s, routes))
             for leaf in LEAVES:
                 results.append(_check(session, "mh.forwarding", s, fdb, leaf))
+            results.append(verify_mh_wire.check(session, s))
     except KeyboardInterrupt as exc:
         raise Interrupted(results + getattr(exc, "checks", [])) from exc
     return results
