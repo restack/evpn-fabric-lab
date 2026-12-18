@@ -8,13 +8,12 @@ from scripts import fault_probe, verify_irb_wire as irb_wire
 from scripts.fault_wire import ACCESS_BPF, edge
 from scripts.runtime import Interrupted, handle_termination
 from scripts.verify_capture import decode_access, decode_wire
-from scripts.verify_irb_wire import BROADCAST, LEGS, SEQS, UPLINK_BPF, Flow, Hop, Pin, Side, Tap, _fields
+from scripts.verify_irb_wire import BROADCAST, LEGS, SEQS, UPLINK_BPF, WINDOW_S, Flow, Hop, Pin, Side, Tap, _fields
 
 if TYPE_CHECKING:
     from scripts.verify import Session
 
 CHECK_ID = "tenants.wire.isolation"
-WINDOW_S = 8
 PAYLOAD_BYTES = 56
 PATTERN_BYTES = 40
 PIN_PATTERN = "ee"
@@ -84,15 +83,12 @@ def judge(manifest: dict, seen: dict[Tap, list[dict | None]], evidence: dict) ->
         streams[stream.name]["ping"] = stimuli.get(stream.name)
     unpinned = [name for name, count in pinned.items() if count != 1]
     observed = {**evidence, "streams": streams, "stray": stray, "pinned": pinned, "unpinned": unpinned}
+    elapsed = evidence.get("stimuli_s")
     sound = (
         set(seen) == set(win.taps)
         and set(evidence["taps"]) == {tap.name for tap in win.taps}
-        and evidence["timely"]
-        and all(status["listening"] and status["complete"] and not status["malformed"]
-                and status["error"] is None and status["dropped"] == 0
-                and status["captured"] == status["received"] == status["frames"] == len(seen.get(tap, []))
-                and None not in seen.get(tap, [])
-                for tap in win.taps if (status := evidence["taps"].get(tap.name)) is not None)
+        and evidence["timely"] is True and type(elapsed) in (int, float) and 0 <= elapsed < WINDOW_S
+        and all(_complete(evidence["taps"][tap.name], seen[tap]) for tap in win.taps)
     )
     wanted_stimuli = {stream.name for stream in win.streams} | {f"{pin.tap.name} pin" for pin in win.pins}
     ran = set(stimuli) == wanted_stimuli and all(s["ran"] and s["exit"] in (0, 1) for s in stimuli.values())
@@ -101,11 +97,21 @@ def judge(manifest: dict, seen: dict[Tap, list[dict | None]], evidence: dict) ->
         and streams[stream.name]["echoes"] == _echoes(stream)
         and not streams[stream.name]["mismatched"]
         and (ping := stimuli.get(stream.name, {})).get("transmitted") == len(SEQS)
+        and ping.get("exit") == (0 if stream.flow.answered else 1)
         and ping.get("received") == (len(SEQS) if stream.flow.answered else 0)
         for stream in win.streams
     )
     pins_ran = all(stimuli.get(f"{pin.tap.name} pin", {}).get("transmitted") == 1 for pin in win.pins)
     return bool(sound and ran and delivered and pins_ran and not stray and not unpinned), observed
+
+
+def _complete(status: dict | None, packets: list) -> bool:
+    return (
+        isinstance(status, dict) and status["listening"] is True and status["complete"] is True
+        and status["error"] is None and status["dropped"] == status["malformed"] == 0
+        and status["captured"] == status["received"] == status["frames"] == len(packets)
+        and None not in packets
+    )
 
 
 def _echoes(stream: Stream) -> dict:

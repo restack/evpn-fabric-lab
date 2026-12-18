@@ -86,7 +86,7 @@ def evidence(m, frames):
                for stream in wire.window(m).streams}
     stimuli.update({f"{pin.tap.name} pin": {"ran": True, "exit": 0, "transmitted": 1, "received": 1}
                     for pin in wire.window(m).pins})
-    return seen, {"taps": counts, "stimuli": stimuli, "timely": True}
+    return seen, {"taps": counts, "stimuli": stimuli, "timely": True, "stimuli_s": 3.5}
 
 
 @pytest.mark.parametrize("case", ["routed", "stretched"])
@@ -171,8 +171,9 @@ def test_numbered_broadcasts_have_only_the_intended_ingress_tunnel_and_receiver(
     assert not wire.judge(m, *evidence(m, frames))[0]
 
 
-@pytest.mark.parametrize("fault", ["dropped", "deaf", "missing-tap", "missing-status", "late", "absent-stimulus",
-                                  "short-ping", "lost-reply", "failed-pin"])
+@pytest.mark.parametrize("fault", ["dropped", "deaf", "missing-tap", "missing-status", "null-status", "late",
+                                  "at-deadline", "absent-stimulus", "short-ping", "lost-reply", "failed-pin",
+                                  "inconsistent-exit"])
 def test_gate_requires_complete_capture_and_stimulus_evidence(fault):
     m = manifest()
     seen, status = evidence(m, traffic(m))
@@ -184,6 +185,10 @@ def test_gate_requires_complete_capture_and_stimulus_evidence(fault):
         del seen[Tap("leaf2", "eth4")]
     elif fault == "missing-status":
         del status["taps"]["leaf2 eth4"]
+    elif fault == "null-status":
+        status["taps"]["leaf2 eth4"] = None
+    elif fault == "at-deadline":
+        status["stimuli_s"] = wire.WINDOW_S
     elif fault == "late":
         status["timely"] = False
     elif fault == "absent-stimulus":
@@ -192,6 +197,8 @@ def test_gate_requires_complete_capture_and_stimulus_evidence(fault):
         status["stimuli"]["tenant-b unicast"].update(transmitted=2, ran=False)
     elif fault == "lost-reply":
         status["stimuli"]["tenant-b unicast"].update(received=2)
+    elif fault == "inconsistent-exit":
+        status["stimuli"]["tenant-b unicast"].update(exit=1)
     elif fault == "failed-pin":
         status["stimuli"]["leaf1 eth2 pin"].update(ran=False)
 
