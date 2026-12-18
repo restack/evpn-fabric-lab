@@ -210,3 +210,24 @@ def test_path_replay_rejects_an_edited_trial(tmp_path, trials, fabric, damage):
     save(folder / "checks.json", event["checks"])
     with pytest.raises((AssertionError, KeyError, ValueError)):
         lab06.check_fault(tmp_path, fabric, event)
+
+
+@pytest.mark.parametrize("damage", ["missing", "wrong node", "duplicate"])
+def test_collection_requires_both_protocol_and_linux_evidence(fabric, damage):
+    from scripts.lab import multihoming_state
+    from tests.integration.test_labs import check_collection
+
+    commands = [
+        {"node": n, "file": f"{n}/{file}", "argv": ["docker", "exec", f"clab-{fabric['name']}-{n}", *args], "returncode": 0}
+        for n in fabric["nodes"] for file, args in multihoming_state(fabric, n)
+    ]
+    check_collection(fabric, commands)
+    [row] = [c for c in commands if c["file"] == "leaf3/frr-evpn-es.json"]
+    if damage == "missing":
+        commands.remove(row)
+    elif damage == "wrong node":
+        row["argv"][2] = f"clab-{fabric['name']}-leaf1"
+    else:
+        commands.append(row)
+    with pytest.raises(AssertionError):
+        check_collection(fabric, commands)

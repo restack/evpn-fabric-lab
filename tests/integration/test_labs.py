@@ -10,13 +10,13 @@ import pytest
 from scripts.fault import PHASES
 from scripts.fault_probe import assess, parse_ping
 from scripts.lab import (
-    check_identity, convergence_state, digest, input_files, now, open_run, optional_diagnostics,
+    check_identity, convergence_state, digest, input_files, multihoming_state, now, open_run, optional_diagnostics,
     require_running, tenants_state, write_json,
 )
 from scripts.runtime import CORE_CONVERGENCE, LABS, MH_FAULTS, OPTIONAL_CONVERGENCE
 from scripts.verify_capture import frames
 from tests.integration import (
-    convergence_paths, convergence_states, fault_states, irb_export, lab03, lab04, lab05, lab07, tenant_import,
+    convergence_paths, convergence_states, fault_states, irb_export, lab03, lab04, lab05, lab06, lab07, tenant_import,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -284,11 +284,12 @@ def check_collection(manifest, commands):
     spec = LABS[manifest["lab"]]
     assert commands
     optional = set()
-    if spec.tenant_case:
+    if spec.tenant_case or spec.multihoming:
         index = {c["file"]: c for c in commands}
         assert len(index) == len(commands)
+        state = multihoming_state if spec.multihoming else convergence_state if spec.convergence else tenants_state
         for node in manifest["nodes"]:
-            queries = convergence_state(manifest, node) if spec.convergence else tenants_state(manifest, node)
+            queries = state(manifest, node)
             if spec.convergence:
                 extra = optional_diagnostics(manifest, node)
                 optional.update(f"{node}/{file}" for file in extra)
@@ -346,6 +347,8 @@ def check_evidence(path, scenarios, verify_count):
                 convergence_states.check_states(path, manifest, event)
             elif spec.tenant_case:
                 replay_streams(path, checks, fault_states.check_tenants(path, manifest, event))
+            elif spec.multihoming:
+                lab06.check_fault(path, manifest, event)
         elif manifest["overlay"] == "static":
             check_static_verify(path, manifest, event)
         elif evpn:
@@ -356,6 +359,8 @@ def check_evidence(path, scenarios, verify_count):
             lab07.check_verify(path, manifest, event)
         elif spec.tenant_case:
             lab05.check_verify(path, manifest, event)
+        elif spec.multihoming:
+            lab06.check_verify(path, manifest, event)
     if evpn:
         lab03.check_repeats(events)
     [snapshot] = (path / "collect").iterdir()
@@ -413,7 +418,7 @@ def test_deploy_faults_and_clean_redeploy(lab, slug, scenarios):
             assert resources(name)[0] == nodes
             origin_trial = lab == "00-compatibility" and index == 1
             spec = LABS[lab]
-            repeat = index == 1 and (spec.svi or spec.case is not None or spec.tenant_case is not None)
+            repeat = index == 1 and (spec.svi or spec.case is not None or spec.tenant_case is not None or spec.multihoming)
             if origin_trial:
                 check_origin_withdrawal(path, make)
             elif lab == "02-static-vxlan" and index == 1:
