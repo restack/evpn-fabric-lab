@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from scripts import convergence_detect, fault_probe
 from scripts import convergence_report as report
 from scripts.runtime import CORE_CONVERGENCE
 
@@ -13,20 +14,44 @@ def trial(attempt, scenario="spine-down", recovery=None):
         checks.append({"id": "fault." + name, "passed": True, "observed": observed, "expected": expected})
 
     add("path-selection", {"spine": "spine1"})
-    for key in ("detect.peer", "detect.carrier", "detect.route", "state.during"):
-        add(key, {"after_s": 0.2})
+    for key in convergence_detect._GOALS[scenario]:
+        add("detect." + key, {"after_s": 0.2}, deadline_s=15)
+    for phase in ("before", "during", "after"):
+        add("state." + phase, {"after_s": 0.2}, deadline_s=30)
+    add("path-confirmation", {"spine": "spine1"}, spine="spine1")
+    for key in ("config.before", "inject", "restore", "config.restored", "capture"):
+        add(key, {"ok": True})
+    if scenario in ("mtu-too-small", "silent-link", "bfd-link"):
+        add("tc.preflight", {"ok": True})
+        add("tc.cleanup", {"ok": True})
+    if scenario == "mtu-too-small":
+        add("outer-df", {"ok": True})
+    marks = dict(start=100, inject=102, injected=102.1, repair=105, repaired=105.1, stop=108, drift=0)
     for flow in ("control", "probe"):
-        add(flow + ".clock", {"marks_s": {"inject": 2}})
-        add(flow + ".baseline", {"probes": 10})
-        for phase in ("fault", "repair"):
-            obs = dict(probes=10, lost=0, duplicates=0, gap_seqs=None, recovery_s=None)
-            add(flow + "." + phase, obs, outcome="recover", recovery_bound_s=3, interval_s=0.1)
-            if flow == "probe" and recovery and phase == "fault":
-                obs.update(lost=2, gap_seqs=[11, 12], last_ok_before_gap={"seq": 10},
-                           recovered={"seq": 13}, recovery_s=recovery,
-                           first_error_by_source={"gw": {"seq": 11, "at_s": 2.125}})
+        outcome = "uninterrupted"
+        probes = [fault_probe.Probe(i + 1, 100 + i / 10, 0.01) for i in range(80)]
+        if flow == "probe":
+            if scenario in ("vtep-down", "vni-mismatch", "mtu-too-small", "l3rt-mismatch", "type5-withdraw"):
+                outcome = "outage"
+                for probe in probes[20:50]:
+                    probe.rtt_s = None
+            elif scenario != "overlay-peer-down":
+                outcome = "recover"
+                if recovery:
+                    probes[20].rtt_s = probes[21].rtt_s = None
+                    probes[22].rtt_s = recovery - 0.2
+                    probes[20].first_error_by_source["gw"] = (102.125, "unreachable")
+        add("paths." + flow, {"sequences": len(probes), "errors": []})
+        for key, (passed, rule, seen) in fault_probe.assess(probes, marks, outcome).items():
+            assert passed
+            add(flow + "." + key, seen, **rule)
+    baseline = [{"id": "verify", "passed": True}]
     return [dict(command="fault", scenario=scenario, phase=p, attempt=attempt, passed=True,
-                 checks=checks if p == "inject" else []) for p in ("pre", "inject", "post")]
+                 checks=checks if p == "inject" else baseline) for p in ("pre", "inject", "post")]
+
+
+def check(events, name):
+    return next(c for c in events[1]["checks"] if c["id"] == "fault." + name)
 
 
 def save(path, events, lab="07-failure-convergence"):
@@ -47,24 +72,46 @@ def test_paired_results_and_conditional_median(tmp_path, capsys):
     assert rows[1]["probe"]["fault"]["icmp_s"] == {"gw": 0.125}
     stats = result["summary"]["spine-down"]
     assert stats["n"] == 3
-    assert stats["metrics"]["probe.fault.recovery_s"] == dict(n=2, median=0.375, min=0.25, max=0.5)
+    assert stats["metrics"]["probe.fault.recovery_s"] == pytest.approx(dict(n=2, median=0.375, min=0.25, max=0.5))
     assert report.main([path, "--require-complete"]) == 1
     md = capsys.readouterr().out
-    for value in ("#10", "#13", "spine1", "gw", "upper bound", "zero observed loss"):
+    for value in ("#20", "#23", "spine1", "gw", "upper bound", "zero observed loss"):
         assert value in md
 
 
-def test_outage_repair(tmp_path, capsys):
-    events = trial("1", "type5-withdraw", 0.5)
-    fault, repair = events[1]["checks"][-2:]
-    fault["expected"] = {"outcome": "no reply while the fault holds", "interval_s": 0.1}
-    fault["observed"].update(recovery_s=None, recovered=None)
-    repair["observed"].update(gap_seqs=[11, 12], recovered={"seq": 13}, recovery_s=0.4)
-    report.main([save(tmp_path, events), "--json"])
-    row = json.loads(capsys.readouterr().out)["attempts"][0]["probe"]
+def test_outage_repair_without_additional_loss(tmp_path, capsys):
+    events = trial("1", "type5-withdraw")
+    repair = check(events, "probe.repair")["observed"]
+    repair.update(gap_seqs=None, last_ok_before_gap=None)
+    repair["first_error_by_source"] = {"gw": {"at_s": 5.125}}
+    path = save(tmp_path, events)
+    report.main([path, "--json"])
+    result = json.loads(capsys.readouterr().out)
+    row = result["attempts"][0]["probe"]
     assert row["fault"]["status"] == "outage"
-    assert row["repair"]["last_seq"] == 10
-    assert row["repair"]["recovery_s"] == 0.4
+    assert row["repair"]["lost"] == 0
+    assert row["repair"]["last_seq"] == 20
+    assert row["repair"]["streak_seq"] == 51
+    assert row["repair"]["recovery_s"] == pytest.approx(0.01)
+    assert row["repair"]["icmp_s"] == {"gw": 3.125}
+    metrics = result["summary"]["type5-withdraw"]["metrics"]
+    assert metrics["probe.repair.recovery_s"]["median"] == pytest.approx(0.01)
+    assert "control.repair.recovery_s" not in metrics
+    report.main([path])
+    md = capsys.readouterr().out
+    assert "#20 → #51" in md and "0.01 / 60 s" in md
+    assert "zero observed loss, — / 3 s" in md
+    assert "leaf2" in md and "full fabric" not in md
+
+
+def test_no_gap_suppresses_streak_and_elapsed(tmp_path, capsys):
+    events = trial("1")
+    check(events, "probe.fault")["observed"].update(recovered={"seq": 21}, recovery_s=0.01)
+    report.main([save(tmp_path, events), "--json"])
+    window = json.loads(capsys.readouterr().out)["attempts"][0]["probe"]["fault"]
+    assert window["status"] == "zero observed loss"
+    assert window["streak_seq"] is None and window["recovery_s"] is None
+    assert window["bound_s"] == 3
 
 
 def test_require_complete_keeps_exclusions(tmp_path, capsys):
@@ -96,7 +143,7 @@ def test_missing_control_and_failed_poll_do_not_count(tmp_path, capsys):
     events = trial("b") + trial("a")
     checks = events[1]["checks"]
     checks.remove(next(c for c in checks if c["id"] == "fault.control.repair"))
-    events[4]["checks"][1]["passed"] = False
+    check(events[3:], "detect.peer")["passed"] = False
     events[4]["passed"] = False
     report.main([save(tmp_path, events), "--json"])
     result = json.loads(capsys.readouterr().out)
@@ -104,3 +151,57 @@ def test_missing_control_and_failed_poll_do_not_count(tmp_path, capsys):
     assert "peer" not in first["polls_s"]
     assert second["control"]["repair"]["status"] == "no observations"
     assert result["summary"]["spine-down"] == dict(n=0, excluded=2, metrics={})
+
+
+@pytest.mark.parametrize(("scenario", "name"), [
+    ("spine-down", "detect.carrier"), ("vtep-down", "detect.peer"), ("l3rt-mismatch", "detect.route"),
+    ("bfd-link", "detect.bfd"), ("mtu-too-small", "outer-df"), ("mtu-too-small", "tc.cleanup"),
+    *[("mac-move", key) for key in ("path-confirmation", "capture", "inject", "restore", "state.before",
+                                  "state.during", "state.after", "config.before", "config.restored",
+                                  "paths.probe", "paths.control", "control.clock", "probe.baseline",
+                                  "control.fault", "probe.repair")],
+])
+def test_strict_rejects_missing_evidence(tmp_path, capsys, scenario, name):
+    events = trial("broken", scenario)
+    events[1]["checks"].remove(check(events, name))
+    events.extend(event for s in CORE_CONVERGENCE for i in range(3) for event in trial(f"{s}{i}", s))
+    assert report.main([save(tmp_path, events), "--require-complete", "--json"]) == 1
+    row = json.loads(capsys.readouterr().out)["attempts"][0]
+    assert not row["passed"] and name in " ".join(row["failures"])
+
+
+@pytest.mark.parametrize(("name", "section", "change"), [
+    ("path-confirmation", "observed", {"spine": "spine2"}),
+    ("path-confirmation", "expected", {"spine": "spine2"}),
+    ("detect.route", "observed", {"after_s": 16}),
+    ("detect.route", "observed", {"after_s": None}),
+    ("control.clock", "observed", {"marks_s": {}}),
+    ("probe.fault", "observed", {"marks_s": {"inject": 3}}),
+    ("probe.baseline", "observed", {"probes": 0}),
+    ("probe.repair", "observed", {"lost": None}),
+    ("probe.repair", "expected", {"recovery_bound_s": None}),
+    ("probe.repair", "observed", {"recovery_s": 61}),
+    ("probe.repair", "observed", {"recovered": None}),
+    ("probe.repair", "observed", {"recovered": {"seq": 53}}),
+    ("probe.fault", "observed", {"last_ok_before_gap": {"seq": 18}}),
+    ("probe.repair", "observed", {"gap_seqs": None, "recovered": None, "recovery_s": None}),
+])
+def test_invalid_measurements_excluded(tmp_path, capsys, name, section, change):
+    events = trial("1", "type5-withdraw")
+    check(events, name)[section].update(change)
+    report.main([save(tmp_path, events), "--json"])
+    result = json.loads(capsys.readouterr().out)
+    assert not result["attempts"][0]["passed"]
+    assert result["summary"]["type5-withdraw"] == dict(n=0, excluded=1, metrics={})
+
+
+def test_conflicting_checks_and_missing_verification(tmp_path, capsys):
+    duplicate, invalid, empty = trial("1"), trial("2"), trial("3")
+    confirmation = check(duplicate, "path-confirmation")
+    duplicate[1]["checks"].insert(0, dict(confirmation, observed={"spine": "spine2"}))
+    check(invalid, "path-selection")["observed"]["spine"] = "spine3"
+    confirmation = check(invalid, "path-confirmation")
+    confirmation["observed"]["spine"] = confirmation["expected"]["spine"] = "spine3"
+    empty[2]["checks"] = []
+    report.main([save(tmp_path, duplicate + invalid + empty), "--json"])
+    assert json.loads(capsys.readouterr().out)["summary"]["spine-down"]["excluded"] == 3
