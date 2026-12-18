@@ -1,0 +1,418 @@
+{
+  "ip -j -d link show": [
+    {
+      "ifname": "lo",
+      "address": "00:00:00:00:00:00",
+      "flags": [
+        "LOOPBACK",
+        "UP",
+        "LOWER_UP"
+      ],
+      "mtu": 65536,
+      "inet6_addr_gen_mode": "eui64"
+    },
+    {
+      "ifname": "br0",
+      "address": "02:00:00:00:04:01",
+      "flags": [
+        "BROADCAST",
+        "MULTICAST",
+        "UP",
+        "LOWER_UP"
+      ],
+      "mtu": 1500,
+      "inet6_addr_gen_mode": "eui64",
+      "linkinfo": {
+        "info_kind": "bridge",
+        "info_data": {
+          "vlan_filtering": 1,
+          "vlan_default_pvid": 0
+        }
+      }
+    },
+    {
+      "ifname": "vx0",
+      "master": "br0",
+      "flags": [
+        "BROADCAST",
+        "MULTICAST",
+        "UP",
+        "LOWER_UP"
+      ],
+      "mtu": 1500,
+      "inet6_addr_gen_mode": "eui64",
+      "linkinfo": {
+        "info_kind": "vxlan",
+        "info_slave_kind": "bridge",
+        "info_data": {
+          "id": 0,
+          "local": "10.254.0.11",
+          "port": 4789,
+          "external": true,
+          "vnifilter": true,
+          "learning": false,
+          "proxy": false
+        },
+        "info_slave_data": {
+          "state": "forwarding",
+          "learning": false,
+          "flood": true,
+          "bcast_flood": true,
+          "neigh_suppress": false,
+          "neigh_vlan_suppress": false,
+          "vlan_tunnel": true
+        }
+      }
+    },
+    {
+      "ifname": "tenant-a",
+      "address": "2e:6f:79:55:89:77",
+      "flags": [
+        "NOARP",
+        "MASTER",
+        "UP",
+        "LOWER_UP"
+      ],
+      "mtu": 65575,
+      "inet6_addr_gen_mode": "eui64",
+      "linkinfo": {
+        "info_kind": "vrf",
+        "info_data": {
+          "table": 1001
+        }
+      }
+    },
+    {
+      "ifname": "vlan4001",
+      "link": "br0",
+      "master": "tenant-a",
+      "address": "02:00:00:00:04:01",
+      "flags": [
+        "BROADCAST",
+        "MULTICAST",
+        "UP",
+        "LOWER_UP"
+      ],
+      "mtu": 1500,
+      "inet6_addr_gen_mode": "none",
+      "linkinfo": {
+        "info_kind": "vlan",
+        "info_slave_kind": "vrf",
+        "info_data": {
+          "id": 4001,
+          "protocol": "802.1Q"
+        },
+        "info_slave_data": {
+          "table": 1001
+        }
+      }
+    },
+    {
+      "ifname": "vlan10",
+      "link": "br0",
+      "master": "tenant-a",
+      "address": "02:00:00:00:04:01",
+      "flags": [
+        "BROADCAST",
+        "MULTICAST",
+        "UP",
+        "LOWER_UP"
+      ],
+      "mtu": 1500,
+      "inet6_addr_gen_mode": "none",
+      "linkinfo": {
+        "info_kind": "vlan",
+        "info_slave_kind": "vrf",
+        "info_data": {
+          "id": 10,
+          "protocol": "802.1Q"
+        },
+        "info_slave_data": {
+          "table": 1001
+        }
+      }
+    },
+    {
+      "ifname": "eth2",
+      "flags": [
+        "BROADCAST",
+        "MULTICAST",
+        "UP",
+        "LOWER_UP"
+      ],
+      "mtu": 1600,
+      "inet6_addr_gen_mode": "eui64",
+      "linkinfo": {
+        "info_kind": "veth"
+      }
+    },
+    {
+      "ifname": "eth3",
+      "master": "br0",
+      "flags": [
+        "BROADCAST",
+        "MULTICAST",
+        "UP",
+        "LOWER_UP"
+      ],
+      "mtu": 1500,
+      "inet6_addr_gen_mode": "eui64",
+      "linkinfo": {
+        "info_kind": "veth",
+        "info_slave_kind": "bridge",
+        "info_slave_data": {
+          "state": "forwarding",
+          "learning": true,
+          "flood": true,
+          "bcast_flood": true,
+          "neigh_suppress": false,
+          "neigh_vlan_suppress": false,
+          "vlan_tunnel": false
+        }
+      }
+    },
+    {
+      "ifname": "eth1",
+      "flags": [
+        "BROADCAST",
+        "MULTICAST",
+        "UP",
+        "LOWER_UP"
+      ],
+      "mtu": 1600,
+      "inet6_addr_gen_mode": "eui64",
+      "linkinfo": {
+        "info_kind": "veth"
+      }
+    }
+  ],
+  "ip -j addr show": [
+    {
+      "ifname": "vlan4001",
+      "addr_info": []
+    },
+    {
+      "ifname": "vlan10",
+      "addr_info": [
+        {
+          "family": "inet",
+          "local": "192.168.10.1",
+          "prefixlen": 24,
+          "scope": "global",
+          "label": "vlan10",
+          "valid_life_time": 4294967295,
+          "preferred_life_time": 4294967295
+        }
+      ]
+    }
+  ],
+  "ip -j rule show": [
+    {
+      "priority": 0,
+      "src": "all",
+      "table": "local"
+    },
+    {
+      "priority": 1000,
+      "src": "all",
+      "l3mdev": null
+    },
+    {
+      "priority": 32766,
+      "src": "all",
+      "table": "main"
+    },
+    {
+      "priority": 32767,
+      "src": "all",
+      "table": "default"
+    }
+  ],
+  "show vrf vni json": {
+    "vrfs": [
+      {
+        "vrf": "tenant-a",
+        "vni": 50001,
+        "vxlanIntf": "vx0",
+        "sviIntf": "vlan4001",
+        "state": "Up",
+        "routerMac": "02:00:00:00:04:01"
+      }
+    ]
+  },
+  "show evpn vni 50001 json": {
+    "vni": 50001,
+    "type": "L3",
+    "tenantVrf": "tenant-a",
+    "vlan": 4001,
+    "bridge": "br0",
+    "localVtepIp": "10.254.0.11",
+    "vxlanIntf": "vx0",
+    "sviIntf": "vlan4001",
+    "state": "Up",
+    "sysMac": "02:00:00:00:04:01",
+    "routerMac": "02:00:00:00:04:01",
+    "vniFilter": "none",
+    "numMacs": 1,
+    "numArpNd": 1,
+    "l2Vnis": [
+      10010
+    ]
+  },
+  "show bgp l2vpn evpn vni json": {
+    "advertiseGatewayMacip": "Disabled",
+    "advertiseSviMacIp": "Disabled",
+    "advertiseAllVnis": "Enabled",
+    "flooding": "Head-end replication",
+    "vxlanFlooding": "Enabled",
+    "numVnis": 2,
+    "numL2Vnis": 1,
+    "numL3Vnis": 1,
+    "10010": {
+      "vni": 10010,
+      "type": "L2",
+      "inKernel": "True",
+      "rd": "10.255.0.11:10010",
+      "originatorIp": "10.254.0.11",
+      "mcastGroup": "0.0.0.0",
+      "advertiseGatewayMacip": "Disabled",
+      "advertiseSviMacIp": "Disabled",
+      "importRTs": [
+        "65530:10010"
+      ],
+      "exportRTs": [
+        "65530:10010"
+      ],
+      "siteOfOrigin": ""
+    },
+    "50001": {
+      "vni": 50001,
+      "type": "L3",
+      "inKernel": "True",
+      "originatorIp": "10.254.0.11",
+      "rd": "10.255.0.11:50001",
+      "advertiseGatewayMacip": "n/a",
+      "advertiseSviMacIp": "n/a",
+      "advertisePip": "Enabled",
+      "sysIP": "10.255.0.11",
+      "sysMAC": "02:00:00:00:04:01",
+      "rmac": "02:00:00:00:04:01",
+      "importRTs": [
+        "65530:50001"
+      ],
+      "exportRTs": [
+        "65530:50001"
+      ],
+      "siteOfOrigin": ""
+    }
+  },
+  "ip -j route show vrf tenant-a": [
+    {
+      "type": "unreachable",
+      "dst": "default",
+      "metric": 4278198272,
+      "flags": []
+    },
+    {
+      "dst": "192.168.10.0/24",
+      "dev": "vlan10",
+      "protocol": "kernel",
+      "scope": "link",
+      "prefsrc": "192.168.10.1",
+      "flags": []
+    },
+    {
+      "dst": "192.168.20.12",
+      "nhid": 29,
+      "gateway": "10.254.0.12",
+      "dev": "vlan4001",
+      "protocol": "bgp",
+      "metric": 20,
+      "flags": [
+        "onlink"
+      ]
+    }
+  ],
+  "bridge -j vlan show": [
+    {
+      "ifname": "eth3",
+      "vlans": [
+        {
+          "vlan": 10,
+          "flags": [
+            "PVID",
+            "Egress Untagged"
+          ]
+        }
+      ]
+    },
+    {
+      "ifname": "br0",
+      "vlans": [
+        {
+          "vlan": 10
+        },
+        {
+          "vlan": 4001
+        }
+      ]
+    },
+    {
+      "ifname": "vx0",
+      "vlans": [
+        {
+          "vlan": 10
+        },
+        {
+          "vlan": 4001
+        }
+      ]
+    }
+  ],
+  "bridge -j vlan tunnelshow": [
+    {
+      "ifname": "vx0",
+      "tunnels": [
+        {
+          "vlan": 10,
+          "tunid": 10010
+        },
+        {
+          "vlan": 4001,
+          "tunid": 50001
+        }
+      ]
+    }
+  ],
+  "bridge -j vni show": [
+    {
+      "ifname": "vx0",
+      "vnis": [
+        {
+          "vni": 10010
+        },
+        {
+          "vni": 50001
+        }
+      ]
+    }
+  ],
+  "show evpn vni 10010 json": {
+    "vni": 10010,
+    "type": "L2",
+    "vlan": 10,
+    "bridge": "br0",
+    "tenantVrf": "tenant-a",
+    "vxlanInterface": "vx0",
+    "vxlanIfindex": 3,
+    "sviInterface": "vlan10",
+    "sviIfindex": 6,
+    "vtepIp": "10.254.0.11",
+    "mcastGroup": "0.0.0.0",
+    "advertiseGatewayMacip": "No",
+    "advertiseSviMacip": "No",
+    "numMacs": 1,
+    "numArpNd": 1,
+    "numRemoteVteps": 0
+  }
+}
