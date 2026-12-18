@@ -25,6 +25,21 @@ ip link set {{ port }} up
 ip link set {{ evpn.bridge }} up
 ip link set {{ evpn.vxlan }} up
 {% endif %}
+{% if static and node.vtep %}
+ip link add {{ static.bridge }} type bridge
+ip link add {{ static.vxlan }} type vxlan id {{ vni }} local {{ node.vtep }} dstport {{ static.port }} nolearning df {{ static.df }}
+ip link set {{ static.vxlan }} mtu {{ mtu }} master {{ static.bridge }}
+bridge link set dev {{ static.vxlan }} learning off
+{% for port in access_ports %}
+ip link set {{ port }} master {{ static.bridge }}
+ip link set {{ port }} up
+{% endfor %}
+ip link set {{ static.vxlan }} up
+ip link set {{ static.bridge }} mtu {{ mtu }} up
+{% for vtep in vteps if vtep != node.vtep %}
+bridge fdb append 00:00:00:00:00:00 dev {{ static.vxlan }} dst {{ vtep }}
+{% endfor %}
+{% endif %}
 cp /efl/frr.conf /etc/frr/frr.conf
 chown frr:frr /etc/frr/frr.conf
 vtysh -C -f /etc/frr/frr.conf
