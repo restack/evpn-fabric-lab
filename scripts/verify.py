@@ -4,6 +4,7 @@ import json
 import re
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable
 
 from scripts import verify_irb, verify_l2, verify_overlay, verify_static, verify_tenants, verify_underlay
@@ -16,12 +17,12 @@ Probe = Callable[[], "tuple[bool, Any]"]
 
 
 class Session:
-    def __init__(self, run: Run, timeout: float) -> None:
+    def __init__(self, run: Run, timeout: float, *, directory: Path | None = None) -> None:
         self.run = run
         self.manifest = run.manifest
         self.deadline = time.monotonic() + timeout
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        self.dir = run.path / "verify" / stamp
+        self.dir = directory if directory is not None else run.path / "verify" / stamp
         self.dir.mkdir(parents=True)
         self._check_id = "adhoc"
         self._evidence: list[str] = []
