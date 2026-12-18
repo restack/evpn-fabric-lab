@@ -175,6 +175,19 @@ LC_ALL=C tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --mode='
     faults/spine-down/20261218T154417Z-49mtga02
 ```
 
+## Lab 07 silent link pair
+
+[`convergence/silent.tar.xz`](convergence/silent.tar.xz) contains the first pair from run `it472830b368` at `1c822d5`. Each attempt includes both ping logs, 14 packet captures, raw state polls and the commands used to apply and reverse the cut. The [recording test](../unit/test_convergence_recordings.py) checks both drop counters and the first sustained reply. With BFD enabled, both routers reported a local detection timeout while carrier stayed up.
+
+To rebuild both attempts from the original run directory, use GNU tar at the repository root.
+
+```bash
+LC_ALL=C XZ_OPT='-6 -T1' tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --mode='u=rwX,go=rX' \
+    -cJf tests/fixtures/convergence/silent.tar.xz -C "${run:?set run to the original it472830b368 directory}" \
+    faults/bfd-link/20261218T180824Z-la14y0as \
+    faults/silent-link/20261218T180634Z-00reh8q3
+```
+
 ## Lab 07 convergence pilots
 
 [The replay tests](../unit/test_convergence_recordings.py) render Lab 07 offline and replay both ping streams for nine core faults plus `silent-link` and `bfd-link`. Run them with `.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/unit/test_convergence_recordings.py`.

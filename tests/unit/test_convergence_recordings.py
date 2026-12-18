@@ -38,6 +38,27 @@ def replay_attempt(tmp_path, manifest, filename, scenario):
     return folder
 
 
+@pytest.mark.parametrize(("scenario", "losses", "first_reply"), [
+    ("silent-link", 76, 105),
+    ("bfd-link", 9, 46),
+])
+def test_silent_cut_keeps_carrier_up_at_both_ends(tmp_path, manifest, scenario, losses, first_reply):
+    folder = replay_attempt(tmp_path, manifest, "silent.tar.xz", scenario)
+    last = json.loads((folder / "fault.state.during.json").read_bytes())[-1]
+    link = json.loads((tmp_path / last["view"]).read_bytes())["link"]
+    assert set(link) == {"leaf1/eth1", "spine1/eth1"}
+    for endpoint in link.values():
+        assert endpoint["carrier"] is True and endpoint["ingress"] == "matchall drop counted"
+        if scenario == "bfd-link":
+            peer, = endpoint["bfd"]
+            assert peer["diagnostic"] == "control detection time expired"
+        else:
+            assert endpoint["bfd"] == []
+    measured = json.loads((folder / "probe.json").read_bytes())["result"]["fault"][2]
+    assert measured["lost"] == losses
+    assert measured["recovered"]["seq"] == first_reply
+
+
 def test_move_changes_the_destination_before_the_first_reply_on_each_attachment(tmp_path, manifest):
     folder = replay_attempt(tmp_path, manifest, "move.tar.xz", "mac-move")
     for phase, sequence in (("before", 0), ("during", 1), ("after", 2)):
