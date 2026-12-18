@@ -214,14 +214,18 @@ def check_static_verify(path, manifest, event):
         assert status["complete"] and len(frames(saved[f"{port}.pcap"].read_bytes())) == status["frames"], (port, status)
 
 
-def replay_streams(path, manifest, checks, streams=STREAMS):
+def targets(manifest, streams=STREAMS):
+    return {flow: (manifest["nodes"][peer][field], outcome) for flow, (peer, field, outcome) in streams.items()}
+
+
+def replay_streams(path, checks, streams):
     phases, stopped = [], {"ping_exit_before_stop": None}
-    for flow, (peer, field, outcome) in streams.items():
+    for flow, (dst, outcome) in streams.items():
         evidence = checks[f"fault.{flow}.clock"]["evidence"]
         stream = json.loads((path / evidence).read_text())
         log, timing = (path / stream["log"]).read_text(errors="replace"), stream["timing"]
         assert log and stream["exited_early"] is None and timing["expect"] == outcome, flow
-        probes = parse_ping(log, manifest["nodes"][peer][field], timing["wall_minus_monotonic_s"])
+        probes = parse_ping(log, dst, timing["wall_minus_monotonic_s"])
         result = json.loads(json.dumps(assess(probes, timing["marks"], timing["expect"])))
         assert result == stream["result"] and result["baseline"][2]["tail_streak"] >= 20, flow
         recorded = {window: [checks[f"fault.{flow}.{window}"][key] for key in ("passed", "expected", "observed", "evidence")]
@@ -238,7 +242,7 @@ def check_static_fault(path, manifest, event):
     required.update({"fault.state.before", "fault.state.during", "fault.state.after"})
     required.update(f"fault.{flow}.{window}" for flow in STREAMS for window in WINDOWS)
     assert required <= checks.keys(), sorted(required - checks.keys())
-    replay_streams(path, manifest, checks)
+    replay_streams(path, checks, targets(manifest))
     before, during, after = (checks[f"fault.state.{phase}"]["observed"]["value"] for phase in ("before", "during", "after"))
     assert before == after and during != before
     outage = checks["fault.probe.fault"]["observed"]["dark"]
@@ -282,7 +286,7 @@ def check_evidence(path, scenarios, verify_count):
             if manifest["overlay"] == "static":
                 check_static_fault(path, manifest, event)
             elif evpn:
-                replay_streams(path, manifest, {c["id"]: c for c in event["checks"]}, lab03.streams(event["scenario"]))
+                replay_streams(path, {c["id"]: c for c in event["checks"]}, targets(manifest, lab03.streams(event["scenario"])))
                 lab03.check_fault(path, manifest, event)
         elif manifest["overlay"] == "static":
             check_static_verify(path, manifest, event)

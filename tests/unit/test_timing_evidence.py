@@ -14,7 +14,6 @@ STOPS = {"probe": 12.4716, "control": 12.5016}
 LOST = {"probe": range(27, 82), "control": ()}
 PHASES = {"inject": 3.0738, "injected": 3.0991, "repair": 8.2829, "repaired": 8.3104}
 LAST_SEQ, LAST_SENT_AFTER_STOP_S = 120, 0.0003
-EXPECT = {flow: outcome for flow, (_, _, outcome) in labs.STREAMS.items()}
 L2_SCENARIOS = ("imet-withdraw", "rt-mismatch", "vtep-withdraw")
 
 
@@ -28,10 +27,10 @@ def marks():
     return {flow: {"start": start, **shared, "stop": start + STOPS[flow], "drift": 1e-06} for flow, start in STARTS.items()}
 
 
-def record(path, manifest, measured, expect=EXPECT, streams=labs.STREAMS):
+def record(path, targets, measured, expect=None):
+    expect = expect or {flow: outcome for flow, (_, outcome) in targets.items()}
     checks = {}
-    for flow, (peer, field, outcome) in streams.items():
-        dst = manifest["nodes"][peer][field]
+    for flow, (dst, outcome) in targets.items():
         first_sent = STARTS[flow] + STOPS[flow] + LAST_SENT_AFTER_STOP_S - (LAST_SEQ - 1) * INTERVAL_S
         lost = LOST["probe"] if outcome == "outage" else ()
         log = ping_log(LAST_SEQ, lost=lost, t0=CLOCKS[flow] + first_sent).replace(DST, dst)
@@ -50,8 +49,8 @@ def record(path, manifest, measured, expect=EXPECT, streams=labs.STREAMS):
 
 
 def test_each_stream_replays_from_its_own_clock_and_exact_marks(tmp_path, manifest):
-    checks = record(tmp_path, manifest, marks())
-    labs.replay_streams(tmp_path, manifest, checks)
+    checks = record(tmp_path, labs.targets(manifest), marks())
+    labs.replay_streams(tmp_path, checks, labs.targets(manifest))
     assert all(check["passed"] for check in checks.values())
 
 
@@ -81,21 +80,21 @@ def early_exit_hidden(stream):
 @pytest.mark.parametrize("flow", list(labs.STREAMS))
 @pytest.mark.parametrize("tamper", [stop_to_ms, clock_to_ms, other_stream_clock, last_reply_counted, early_exit_hidden])
 def test_rounded_misclocked_or_rewritten_stream_evidence_fails(tmp_path, manifest, flow, tamper):
-    checks = record(tmp_path, manifest, marks())
+    checks = record(tmp_path, labs.targets(manifest), marks())
     saved = tmp_path / f"{flow}.json"
     stream = json.loads(saved.read_text())
     tamper(stream)
     saved.write_text(json.dumps(stream))
     with pytest.raises(AssertionError):
-        labs.replay_streams(tmp_path, manifest, checks)
+        labs.replay_streams(tmp_path, checks, labs.targets(manifest))
 
 
 @pytest.mark.parametrize("flow", list(labs.STREAMS))
 def test_a_cli_check_that_differs_from_the_replay_fails(tmp_path, manifest, flow):
-    checks = record(tmp_path, manifest, marks())
+    checks = record(tmp_path, labs.targets(manifest), marks())
     checks[f"fault.{flow}.repair"]["observed"]["replied"] += 1
     with pytest.raises(AssertionError):
-        labs.replay_streams(tmp_path, manifest, checks)
+        labs.replay_streams(tmp_path, checks, labs.targets(manifest))
 
 
 def own_repair(at):
@@ -110,16 +109,16 @@ def no_repaired(at):
 def test_streams_replayed_with_different_phases_fail(tmp_path, manifest, diverge):
     measured = marks()
     diverge(measured)
-    checks = record(tmp_path, manifest, measured)
+    checks = record(tmp_path, labs.targets(manifest), measured)
     with pytest.raises(AssertionError):
-        labs.replay_streams(tmp_path, manifest, checks)
+        labs.replay_streams(tmp_path, checks, labs.targets(manifest))
 
 
 @pytest.mark.parametrize("expect", [{"probe": "uninterrupted", "control": "uninterrupted"}, {"probe": "outage", "control": "recover"}])
 def test_a_stream_judged_by_another_outcome_fails(tmp_path, manifest, expect):
-    checks = record(tmp_path, manifest, marks(), expect=expect)
+    checks = record(tmp_path, labs.targets(manifest), marks(), expect)
     with pytest.raises(AssertionError):
-        labs.replay_streams(tmp_path, manifest, checks)
+        labs.replay_streams(tmp_path, checks, labs.targets(manifest))
 
 
 @pytest.fixture(scope="module")
@@ -129,9 +128,9 @@ def evpn_manifest(tmp_path_factory):
 
 @pytest.mark.parametrize("scenario", L2_SCENARIOS)
 def test_lab03_streams_replay_against_their_own_control_and_outcome(tmp_path, evpn_manifest, scenario):
-    streams = lab03.streams(scenario)
-    checks = record(tmp_path, evpn_manifest, marks(), {flow: outcome for flow, (_, _, outcome) in streams.items()}, streams)
-    labs.replay_streams(tmp_path, evpn_manifest, checks, streams)
+    targets = labs.targets(evpn_manifest, lab03.streams(scenario))
+    checks = record(tmp_path, targets, marks())
+    labs.replay_streams(tmp_path, checks, targets)
     for other in set(L2_SCENARIOS) - {scenario}:
         with pytest.raises(AssertionError):
-            labs.replay_streams(tmp_path, evpn_manifest, checks, lab03.streams(other))
+            labs.replay_streams(tmp_path, checks, labs.targets(evpn_manifest, lab03.streams(other)))
