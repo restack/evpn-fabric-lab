@@ -36,6 +36,19 @@ CORE_CONVERGENCE = (
     "vni-mismatch", "mtu-too-small", "mac-move", "type5-withdraw",
 )
 OPTIONAL_CONVERGENCE = ("silent-link", "bfd-link")
+CONVERGENCE_POLLS = {
+    "active-uplink-down": ("carrier", "peer", "route"),
+    "spine-down": ("carrier", "peer", "route"),
+    "overlay-peer-down": ("peer", "route"),
+    "silent-link": ("peer", "route"),
+    "bfd-link": ("bfd", "peer", "route"),
+    "vtep-down": ("peer", "route"),
+    "type5-withdraw": ("route",),
+    "l3rt-mismatch": ("route",),
+    "mac-move": (),
+    "mtu-too-small": (),
+    "vni-mismatch": (),
+}
 IRB_MODULES = ("veth", "bridge", "vxlan", "8021q", "vrf")
 IRB_OPTIONS = ("CONFIG_BRIDGE_VLAN_FILTERING", "CONFIG_NET_L3_MASTER_DEV")
 LABS = {

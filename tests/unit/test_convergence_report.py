@@ -2,9 +2,9 @@ import json
 
 import pytest
 
-from scripts import convergence_detect, fault_probe
+from scripts import fault_probe
 from scripts import convergence_report as report
-from scripts.runtime import CORE_CONVERGENCE
+from scripts.runtime import CONVERGENCE_POLLS, CORE_CONVERGENCE
 
 
 def trial(attempt, scenario="spine-down", recovery=None):
@@ -14,7 +14,7 @@ def trial(attempt, scenario="spine-down", recovery=None):
         checks.append({"id": "fault." + name, "passed": True, "observed": observed, "expected": expected})
 
     add("path-selection", {"spine": "spine1"})
-    for key in convergence_detect._GOALS[scenario]:
+    for key in CONVERGENCE_POLLS[scenario]:
         add("detect." + key, {"after_s": 0.2}, deadline_s=15)
     for phase in ("before", "during", "after"):
         add("state." + phase, {"after_s": 0.2}, deadline_s=30)

@@ -7,7 +7,7 @@ from math import isfinite
 from pathlib import Path
 from statistics import median
 
-from scripts.runtime import CORE_CONVERGENCE, OPTIONAL_CONVERGENCE
+from scripts.runtime import CONVERGENCE_POLLS, CORE_CONVERGENCE, OPTIONAL_CONVERGENCE
 
 LAB = "07-failure-convergence"
 PHASES = ("pre", "inject", "post")
@@ -15,17 +15,6 @@ FLOWS = ("probe", "control")
 WINDOWS = ("fault", "repair")
 POLLS = {"carrier": "detect.carrier", "bfd": "detect.bfd", "peer": "detect.peer",
          "route": "detect.route", "state": "state.during"}
-# Importing convergence_detect would pull in the rendering dependencies.
-DETECTION = {
-    "active-uplink-down": ("carrier", "peer", "route"),
-    "spine-down": ("carrier", "peer", "route"),
-    "overlay-peer-down": ("peer", "route"),
-    "vtep-down": ("peer", "route"),
-    "silent-link": ("peer", "route"),
-    "bfd-link": ("bfd", "peer", "route"),
-    "l3rt-mismatch": ("route",),
-    "type5-withdraw": ("route",),
-}
 OUTAGE = "no reply while the fault holds"
 
 
@@ -122,7 +111,7 @@ def stream_result(flow, checks, issues):
 def required_checks(scenario):
     required = {"config.before", "path-selection", "path-confirmation", "state.before", "inject",
                 "state.during", "restore", "state.after", "config.restored", "capture"}
-    required.update(POLLS[k] for k in DETECTION.get(scenario, ()))
+    required.update(POLLS[k] for k in CONVERGENCE_POLLS[scenario])
     if scenario in (*OPTIONAL_CONVERGENCE, "mtu-too-small"):
         required.update(("tc.preflight", "tc.cleanup"))
     if scenario == "mtu-too-small":

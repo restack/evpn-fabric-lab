@@ -3,32 +3,19 @@ from ipaddress import IPv4Address
 
 from scripts import convergence_fabric as fabric
 from scripts.convergence import link, validate
+from scripts.runtime import CONVERGENCE_POLLS
 from scripts.verify_irb_routes import _evpn_table, _flag, _row, _sorted
 from scripts.verify_overlay import reflected_paths
 from scripts.verify_tenants_routes import _imports
 from scripts.verify_underlay import fabric_links, nodes
 from scripts.verify_vrf import UNREACHABLE_DEFAULT
 
-_GOALS = {
-    "active-uplink-down": ("carrier", "peer", "route"),
-    "spine-down": ("carrier", "peer", "route"),
-    "overlay-peer-down": ("peer", "route"),
-    "silent-link": ("peer", "route"),
-    "bfd-link": ("bfd", "peer", "route"),
-    "vtep-down": ("peer", "route"),
-    "type5-withdraw": ("route",),
-    "l3rt-mismatch": ("route",),
-    "mac-move": (),
-    "mtu-too-small": (),
-    "vni-mismatch": (),
-}
-
 
 def goals(m: dict, scenario: str, spine: str) -> tuple[str, ...]:
     validate(m)
-    if scenario not in _GOALS or spine not in nodes(m, "spine"):
+    if scenario not in CONVERGENCE_POLLS or spine not in nodes(m, "spine"):
         raise ValueError(f"Invalid Lab 07 scenario or spine: {scenario}, {spine}")
-    return _GOALS[scenario]
+    return CONVERGENCE_POLLS[scenario]
 
 
 def _carrier(session, spine):
