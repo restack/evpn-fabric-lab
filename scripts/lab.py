@@ -354,6 +354,35 @@ def irb_state(manifest: dict, node: str) -> list[tuple[str, tuple[str, ...]]]:
     return kernel + [(file, ("vtysh", "-c", command)) for file, command in shows]
 
 
+def tenants_state(manifest: dict, node: str) -> list[tuple[str, tuple[str, ...]]]:
+    if manifest["nodes"][node].get("role") != "leaf":
+        return []
+    tenancy = manifest["tenancy"]
+    kernel, shows = list(TENANT_KERNEL), list(TENANT_FRR)
+    vnis = set()
+    for tenant in tenancy["tenants"]:
+        vrf, access = tenant["vrf"], tenant["access"]
+        kernel += [
+            (f"ip-route-vrf-{vrf}.json", ("ip", "-j", "route", "show", "vrf", vrf)),
+            (f"ip-neigh-vrf-{vrf}.json", ("ip", "-j", "neigh", "show", "vrf", vrf)),
+        ]
+        shows += [
+            (f"frr-bgp-vrf-{vrf}-ipv4.json", f"show bgp vrf {vrf} ipv4 unicast json"),
+            (f"frr-route-vrf-{vrf}.json", f"show ip route vrf {vrf} json"),
+        ]
+        vnis.add(tenant["l3vni"])
+        if node in access:
+            vnis.add(access[node]["vni"])
+        if tenancy["case"] == "routed":
+            for peer, segment in access.items():
+                if peer != node:
+                    ip = manifest["nodes"][segment["host"]]["ip"]
+                    shows.append((f"frr-bgp-vrf-{vrf}-ipv4-{ip}-32.json",
+                                  f"show bgp vrf {vrf} ipv4 unicast {ip}/32 json"))
+    shows += [command for vni in sorted(vnis) for command in vni_state(vni)]
+    return kernel + [(file, ("vtysh", "-c", command)) for file, command in shows]
+
+
 def snapshot(run: Run, dest: Path, owned: dict[str, dict]) -> list[dict]:
     frr = FRR_STATE + OVERLAY_STATE[run.manifest.get("overlay", "none")]
     leaf = frr + vni_state(run.manifest["vni"]) if LABS[run.lab].svi else frr
@@ -370,6 +399,7 @@ def snapshot(run: Run, dest: Path, owned: dict[str, dict]) -> list[dict]:
             commands += list(KERNEL_STATE)
             commands += [(file, ("vtysh", "-c", command)) for file, command in shows.get(spec.get("role"), frr)]
             commands += irb_state(run.manifest, node) if LABS[run.lab].case else []
+            commands += tenants_state(run.manifest, node) if LABS[run.lab].tenant_case else []
         for file, argv in commands:
             args = ("logs", "--tail", "200", run.container(node)) if argv is None else ("exec", run.container(node), *argv)
             try:

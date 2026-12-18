@@ -1487,6 +1487,104 @@ def test_lab04_diagnostics_snapshot_the_tenant_and_handoff_before_frr_is_ready(h
     assert (diag / "ce1" / "frr-bgp-ipv4-border1-advertised.json").is_file()
 
 
+def tenants_render(case):
+    def render(lab_name, run_id, out):
+        manifest = fake_render(lab_name, run_id, out)
+        manifest.pop("vni")
+        manifest["nodes"].update(hostc={"role": "host"}, hostd={"role": "host"})
+        tenants = []
+        for vrf, l3vni, left, right, l2vni in (
+            ("green", 50077, "hosta", "hostb", 20010), ("gold", 50088, "hostc", "hostd", 20110),
+        ):
+            manifest["nodes"][left]["ip"] = "198.51.100.11"
+            manifest["nodes"][right]["ip"] = "198.51.100.12" if case == "stretched" else "203.0.113.12"
+            tenants.append({"vrf": vrf, "l3vni": l3vni, "access": {
+                "leaf1": {"host": left, "vni": l2vni},
+                "leaf2": {"host": right, "vni": l2vni if case == "stretched" else l2vni + 10},
+            }})
+        manifest["tenancy"] = {"case": case, "tenants": tenants}
+        topo = topology(manifest["name"])
+        topo["topology"]["nodes"].update(hostc={"image": "img"}, hostd={"image": "img"})
+        (out / "manifest.json").write_text(json.dumps(manifest))
+        (out / "topology.clab.yml").write_text(yaml.safe_dump(topo))
+        return manifest
+
+    return render
+
+
+@pytest.mark.parametrize(("lab_name", "case"), [
+    ("05-multi-tenancy", "routed"), ("05-multi-tenancy-stretched", "stretched"),
+])
+def test_collect_records_both_tenants_without_overwriting_files(host, monkeypatch, lab_name, case):
+    monkeypatch.setitem(sys.modules, "scripts.render", types.SimpleNamespace(render=tenants_render(case)))
+    monkeypatch.setenv("LAB", lab_name)
+    assert lab.main(["up", "--run-id", "t"]) == 0
+    assert lab.main(["collect"]) == 0
+    [dest] = (run_dir("t", lab_name) / "collect").iterdir()
+    index = json.loads((dest / "index.json").read_text())
+    files = [entry["file"] for entry in index]
+    assert len(files) == len(set(files))
+    for leaf, l2vnis, peer in (
+        ("leaf1", (20010, 20110), "203.0.113.12"),
+        ("leaf2", (20010, 20110) if case == "stretched" else (20020, 20120), "198.51.100.11"),
+    ):
+        commands = {e["file"].removeprefix(f"{leaf}/"): " ".join(e["argv"][3:])
+                    for e in index if e["node"] == leaf and e["argv"][1] == "exec"}
+        expected = {
+            "ip-rule.json": "ip -j rule show", "bridge-vni.json": "bridge -j vni show",
+            "bridge-vlan-tunnel.json": "bridge -j vlan tunnelshow",
+            "frr-vrf-vni.json": "vtysh -c show vrf vni json",
+            "frr-bgp-evpn-vni.json": "vtysh -c show bgp l2vpn evpn vni json",
+            "frr-evpn-rmac.json": "vtysh -c show evpn rmac vni all json",
+        }
+        for vrf in ("green", "gold"):
+            expected.update({
+                f"ip-route-vrf-{vrf}.json": f"ip -j route show vrf {vrf}",
+                f"ip-neigh-vrf-{vrf}.json": f"ip -j neigh show vrf {vrf}",
+                f"frr-bgp-vrf-{vrf}-ipv4.json": f"vtysh -c show bgp vrf {vrf} ipv4 unicast json",
+                f"frr-route-vrf-{vrf}.json": f"vtysh -c show ip route vrf {vrf} json",
+            })
+            if case == "routed":
+                expected[f"frr-bgp-vrf-{vrf}-ipv4-{peer}-32.json"] = f"vtysh -c show bgp vrf {vrf} ipv4 unicast {peer}/32 json"
+        for vni in (50077, 50088, *l2vnis):
+            expected.update(dict(zip(
+                (f"frr-bgp-vni-{vni}.json", f"frr-bgp-evpn-vni-{vni}.json", f"frr-evpn-vni-{vni}.json"),
+                (f"vtysh -c {command}" for command in vni_commands(vni)),
+            )))
+        base = {file for file, _ in (*lab.KERNEL_STATE, *lab.FRR_STATE, *lab.OVERLAY_STATE["ibgp"])}
+        assert {file: command for file, command in commands.items() if file not in base} == expected
+        assert all((dest / leaf / file).is_file() for file in commands)
+    for node in ("spine1", "spine2", "hosta", "hostb", "hostc", "hostd"):
+        assert not any("vrf-green" in e["file"] or "vrf-gold" in e["file"] for e in index if e["node"] == node)
+
+
+def test_lab05_diagnostics_collect_both_tenants_before_bgp_is_ready(host, monkeypatch):
+    monkeypatch.setitem(sys.modules, "scripts.render", types.SimpleNamespace(render=tenants_render("routed")))
+    monkeypatch.setenv("LAB", "05-multi-tenancy")
+    host.daemons = "mgmtd zebra staticd"
+    assert lab.main(["up", "--run-id", "d", "--timeout", "0"]) == 1
+    [dest] = (run_dir("d", "05-multi-tenancy") / "diagnostics").iterdir()
+    assert (dest / "leaf1/frr-bgp-vrf-green-ipv4-203.0.113.12-32.json").is_file()
+    assert (dest / "leaf1/frr-bgp-vrf-gold-ipv4-203.0.113.12-32.json").is_file()
+
+
+def test_collect_keeps_lab05_diagnostics_when_a_leaf_is_stopped_and_bgp_fails(host, monkeypatch):
+    monkeypatch.setitem(sys.modules, "scripts.render", types.SimpleNamespace(render=tenants_render("routed")))
+    monkeypatch.setenv("LAB", "05-multi-tenancy")
+    assert lab.main(["up", "--run-id", "partial"]) == 0
+    host.containers["clab-efl-t5r-partial-leaf2"]["State"] = {"Status": "exited", "Running": False}
+    host.failing_command = "vtysh"
+    assert lab.main(["collect"]) == 1
+    [dest] = (run_dir("partial", "05-multi-tenancy") / "collect").iterdir()
+    index = json.loads((dest / "index.json").read_text())
+    for vrf in ("green", "gold"):
+        file = f"leaf1/frr-bgp-vrf-{vrf}-ipv4-203.0.113.12-32.json"
+        assert next(e for e in index if e["file"] == file)["returncode"] == 1
+        assert (dest / file).is_file()
+        assert (dest / f"leaf1/ip-route-vrf-{vrf}.json").is_file()
+    assert [e["file"] for e in index if e["node"] == "leaf2"] == ["leaf2/docker-logs.txt"]
+
+
 def test_collect_surfaces_failed_commands(host, capsys):
     assert lab.main(["up", "--run-id", "demo"]) == 0
     host.failing_command = "sysctl"
