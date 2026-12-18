@@ -2,35 +2,98 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from ipaddress import ip_network
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
+from scripts import verify_irb_routes as irb
 from scripts.verify_irb_routes import _counted, _evpn_table, _row, _sorted, vrf_fib, vrf_rib
 from scripts.verify_overlay import INGRESS_REPLICATION, ZERO_MAC, _fdb, _path, reflected_paths
-from scripts.verify_underlay import nodes
+from scripts.verify_underlay import node_links, nodes
+from scripts.verify_vrf import UNREACHABLE_DEFAULT
 
 if TYPE_CHECKING:
     from scripts.verify import Session
 
 
 def checks(session: Session) -> Iterator[dict]:
-    """Verify tenant routes after all hosts have pinged their local gateways."""
-    for leaf in nodes(session.manifest, "leaf"):
-        for check in (_imet, _type2, _type5, _macs, _flood, vrf_bgp, _vrf_fib, _vrf_kernel, _neighbors, _rmac_fdb):
-            yield check(session, leaf)
+    """Verify route and forwarding state after host warmup."""
+    manifest = session.manifest
+    external = manifest["irb"]["external"] if manifest.get("convergence") else None
+    if external:
+        for node in nodes(manifest, "spine", "leaf"):
+            yield irb._type5_routes(session, node)
+            yield _external_paths(session, node)
+    domains = list(_domains(manifest))
+    for leaf in nodes(manifest, "leaf"):
+        yield _imet(session, leaf, domains)
+        yield _type2(session, leaf, domains)
+        if not external:
+            yield _type5(session, leaf)
+        local = [domain for domain in domains if leaf in domain.access]
+        yield _macs(session, leaf, local)
+        yield _flood(session, leaf, local)
+        if external and leaf == external["border"]:
+            imports = irb._imports(manifest, leaf)
+            yield irb._vrf_bgp(session, leaf, imports)
+            yield _border_paths(session, leaf)
+            for check in (irb._vrf_fib, irb._vrf_kernel, irb._neighbors, irb._l3_fdb):
+                yield check(session, leaf, imports)
+        else:
+            for check in (vrf_bgp, _vrf_fib, _vrf_kernel, _neighbors, _rmac_fdb):
+                yield check(session, leaf)
+
+
+class BridgeDomain(NamedTuple):
+    vrf: str
+    access: dict[str, dict]
+    routing: dict | None
+
+
+def _domains(manifest: dict) -> Iterator[BridgeDomain]:
+    tenancy = manifest["tenancy"]
+    for tenant in tenancy["tenants"]:
+        yield BridgeDomain(tenant["vrf"], tenant["access"], tenant if tenancy["case"] == "routed" else None)
+    move = manifest.get("convergence")
+    if move:
+        access = {}
+        for leaf, rd in move["rds"].items():
+            segment = {"rd": rd, "vni": move["vni"], "vlan": move["vlan"], "rt": move["rt"]}
+            if leaf != manifest["irb"]["external"]["border"]:
+                link, = (link for link in node_links(manifest, leaf) if link.peer in ("hoste", "hostf"))
+                segment.update(host=link.peer, port=link.interface)
+            access[leaf] = segment
+        yield BridgeDomain("default", access, None)
+
+
+def _external_paths(session: Session, viewer: str) -> dict:
+    manifest = session.manifest
+    tenant = manifest["irb"]
+    external = tenant["external"]
+    border = external["border"]
+    origin = manifest["nodes"][border]
+    aspath = [{"type": "as-sequence", "list": [manifest["nodes"][external["ce"]]["asn"]]}]
+    paths = [{**path, "rmacs": [origin["rmac"]], "aspath": aspath}
+             for path in _paths(manifest, viewer, border, [tenant["l3rt"]])]
+    wanted = [(irb._type5_prefix(external["approved"]), origin["l3rd"], str(tenant["l3vni"]), paths)]
+    return irb._evpn_paths(session, "irb.type5-paths", viewer, 5, wanted)
 
 
 def _paths(manifest: dict, viewer: str, origin: str, rts: list[str]) -> list[dict]:
+    if manifest["nodes"][viewer]["role"] == "spine":
+        node = manifest["nodes"][origin]
+        return [{"peer": node["router_id"], "originator": None, "clusters": None,
+                 "locPrf": manifest["evpn"]["local_preference"], "nexthop": node["vtep"],
+                 "rts": sorted(rts), "valid": True}]
     if viewer != origin:
         return reflected_paths(manifest, origin, rts=rts)
     return [{"peer": "0.0.0.0", "originator": None, "clusters": None, "locPrf": None,
              "nexthop": manifest["nodes"][origin]["vtep"], "rts": sorted(rts), "valid": True}]
 
 
-def _imet(session: Session, viewer: str) -> dict:
+def _imet(session: Session, viewer: str, domains: list[BridgeDomain]) -> dict:
     manifest = session.manifest
     expected, labels = {}, {}
-    for tenant in manifest["tenancy"]["tenants"]:
-        for leaf, segment in tenant["access"].items():
+    for domain in domains:
+        for leaf, segment in domain.access.items():
             vtep, rd = manifest["nodes"][leaf]["vtep"], segment["rd"]
             label = {"tunnelType": INGRESS_REPLICATION, "label": segment["vni"], "id": vtep}
             labels[rd] = {"pmsi": label}
@@ -50,15 +113,18 @@ def _imet(session: Session, viewer: str) -> dict:
     return session.check("tenants.type3", viewer, expected, probe)
 
 
-def _type2(session: Session, viewer: str) -> dict:
+def _type2(session: Session, viewer: str, domains: list[BridgeDomain]) -> dict:
     manifest = session.manifest
     expected = {}
-    for tenant in manifest["tenancy"]["tenants"]:
-        for leaf, segment in tenant["access"].items():
+    for domain in domains:
+        for leaf, segment in domain.access.items():
+            if "host" not in segment:
+                continue
             host, origin = manifest["nodes"][segment["host"]], manifest["nodes"][leaf]
             prefix = f"[2]:[0]:[48]:[{host['mac']}]"
             variants = [(prefix, str(segment["vni"]), [segment["rt"]], [])]
-            if manifest["tenancy"]["case"] == "routed":
+            if domain.routing:
+                tenant = domain.routing
                 variants.append((f"{prefix}:[32]:[{host['ip']}]", f"{segment['vni']}/{tenant['l3vni']}",
                                  [segment["rt"], tenant["l3rt"]], [origin["rmac"]]))
             expected[segment["rd"]] = {
@@ -94,31 +160,33 @@ def _remote_fdb(manifest: dict, mac: str, vtep: str, vlan: int, vni: int) -> lis
     ]
 
 
-def _macs(session: Session, viewer: str) -> dict:
+def _macs(session: Session, viewer: str, domains: list[BridgeDomain]) -> dict:
     manifest = session.manifest
     expected = {}
-    for tenant in manifest["tenancy"]["tenants"]:
-        segment = tenant["access"][viewer]
+    for domain in domains:
+        segment = domain.access[viewer]
         zebra, fdb = {}, {}
-        for leaf, access in tenant["access"].items():
+        for leaf, access in domain.access.items():
+            if "host" not in access:
+                continue
             mac = manifest["nodes"][access["host"]]["mac"]
             entries = []
             if leaf == viewer:
                 zebra[mac] = {"type": "local", "intf": segment["port"], "vlan": segment["vlan"], "isDuplicate": False}
                 entries = [{"mac": mac, "ifname": segment["port"], "master": manifest["evpn"]["bridge"],
                             "vlan": segment["vlan"], "flags": []}]
-            elif manifest["tenancy"]["case"] == "stretched":
+            elif domain.routing is None:
                 vtep = manifest["nodes"][leaf]["vtep"]
                 zebra[mac] = {"type": "remote", "remoteVtep": vtep, "isDuplicate": False}
                 entries = _remote_fdb(manifest, mac, vtep, segment["vlan"], segment["vni"])
             fdb[mac] = _fdb(entries, mac)
-        expected[tenant["vrf"]] = {"zebra": zebra, "fdb": fdb}
+        expected[domain.vrf] = {"zebra": zebra, "fdb": fdb}
 
     def probe() -> tuple[bool, Any]:
         entries = session.iproute_json(viewer, "bridge", "fdb", "show")
         observed = {}
-        for tenant in manifest["tenancy"]["tenants"]:
-            table = session.vtysh(viewer, f"show evpn mac vni {tenant['access'][viewer]['vni']} json")
+        for domain in domains:
+            table = session.vtysh(viewer, f"show evpn mac vni {domain.access[viewer]['vni']} json")
             _counted(table, {"numMacs": len(table["macs"])}, "EVPN MAC table")
             zebra = {}
             for mac, row in table["macs"].items():
@@ -126,24 +194,22 @@ def _macs(session: Session, viewer: str) -> dict:
                     raise ValueError(f"MAC {mac} requires isDuplicate false, got {row['isDuplicate']!r}")
                 fields = ("intf", "vlan") if row["type"] == "local" else ("remoteVtep",)
                 zebra[mac] = {key: row[key] for key in ("type", "isDuplicate", *fields)}
-            observed[tenant["vrf"]] = {"zebra": zebra, "fdb": {
-                mac: _fdb(entries, mac) for mac in expected[tenant["vrf"]]["fdb"]
+            observed[domain.vrf] = {"zebra": zebra, "fdb": {
+                mac: _fdb(entries, mac) for mac in expected[domain.vrf]["fdb"]
             }}
         return observed == expected, observed
 
     return session.check("tenants.macs", viewer, expected, probe)
 
 
-def _flood(session: Session, viewer: str) -> dict:
+def _flood(session: Session, viewer: str, domains: list[BridgeDomain]) -> dict:
     manifest = session.manifest
-    entries = []
-    if manifest["tenancy"]["case"] == "stretched":
-        for tenant in manifest["tenancy"]["tenants"]:
-            for leaf in tenant["access"]:
-                if leaf != viewer:
-                    entries.append({"mac": ZERO_MAC, "ifname": manifest["evpn"]["vxlan"],
-                                    "dst": manifest["nodes"][leaf]["vtep"],
-                                    "src_vni": tenant["access"][viewer]["vni"], "flags": ["self"]})
+    entries = [
+        {"mac": ZERO_MAC, "ifname": manifest["evpn"]["vxlan"], "dst": manifest["nodes"][leaf]["vtep"],
+         "src_vni": domain.access[viewer]["vni"], "flags": ["self"]}
+        for domain in domains if domain.routing is None
+        for leaf in domain.access if leaf != viewer
+    ]
     expected = _fdb(entries, ZERO_MAC)
 
     def probe() -> tuple[bool, Any]:
@@ -156,21 +222,33 @@ def _flood(session: Session, viewer: str) -> dict:
 def _imports(manifest: dict, viewer: str, tenant: dict) -> dict[str, str]:
     if manifest["tenancy"]["case"] == "stretched":
         return {}
-    return {f"{manifest['nodes'][access['host']]['ip']}/32": leaf
-            for leaf, access in tenant["access"].items() if leaf != viewer}
+    imports = {f"{manifest['nodes'][access['host']]['ip']}/32": leaf
+               for leaf, access in tenant["access"].items() if leaf != viewer}
+    if manifest.get("convergence") and tenant["vrf"] == manifest["irb"]["vrf"]:
+        external = manifest["irb"]["external"]
+        if viewer != external["border"]:
+            imports[external["approved"]] = external["border"]
+    return imports
 
 
 def _expected_imports(manifest: dict, viewer: str, tenant: dict) -> dict:
     rib, details = {}, {}
     for prefix, origin in _imports(manifest, viewer, tenant).items():
-        segment = tenant["access"][origin]
+        if origin in tenant["access"]:
+            segment = tenant["access"][origin]
+            rd, vni = segment["rd"], f"{segment['vni']}/{tenant['l3vni']}"
+            path_string, aspath = "", []
+        else:
+            rd, vni = manifest["nodes"][origin]["l3rd"], str(tenant["l3vni"])
+            asn = manifest["nodes"][manifest["irb"]["external"]["ce"]]["asn"]
+            path_string, aspath = str(asn), [{"type": "as-sequence", "list": [asn]}]
         paths = reflected_paths(manifest, origin, rts=[])
-        rib[prefix] = _sorted({"peer": path["peer"], "nexthops": [path["nexthop"]], "path": "", "valid": True}
+        rib[prefix] = _sorted({"peer": path["peer"], "nexthops": [path["nexthop"]], "path": path_string, "valid": True}
                               for path in paths)
         details[prefix] = _sorted({
             **{key: path[key] for key in ("peer", "originator", "clusters", "locPrf", "valid")},
-            "importedFrom": segment["rd"], "vni": f"{segment['vni']}/{tenant['l3vni']}",
-            "nexthops": [{"ip": path["nexthop"], "accessible": True}], "aspath": [],
+            "importedFrom": rd, "vni": vni,
+            "nexthops": [{"ip": path["nexthop"], "accessible": True}], "aspath": aspath,
         } for path in paths)
     return {"rib": rib, "paths": details}
 
@@ -196,15 +274,33 @@ def imported_paths(reply: dict) -> list[dict]:
     return _sorted(observed)
 
 
-def vrf_imports(session: Session, leaf: str, tenant: dict) -> tuple[bool, dict]:
-    vrf = tenant["vrf"]
-    rib, details = vrf_rib(session, leaf, vrf), {}
-    for prefix in rib:
+def _prefix_paths(session: Session, leaf: str, vrf: str, prefixes: dict) -> dict:
+    details = {}
+    for prefix in prefixes:
         reply = session.vtysh(leaf, f"show bgp vrf {vrf} ipv4 unicast {ip_network(prefix)} json")
         if reply["prefix"] != prefix:
             raise ValueError(f"VRF prefix response is for {reply['prefix']!r}, not {prefix!r}")
         details[prefix] = imported_paths(reply)
-    observed = {"rib": rib, "paths": details}
+    return details
+
+
+def _border_paths(session: Session, border: str) -> dict:
+    manifest = session.manifest
+    vrf = manifest["irb"]["vrf"]
+    tenant, = (t for t in manifest["tenancy"]["tenants"] if t["vrf"] == vrf)
+    expected = _expected_imports(manifest, border, tenant)["paths"]
+
+    def probe() -> tuple[bool, Any]:
+        observed = _prefix_paths(session, border, vrf, expected)
+        return observed == expected, observed
+
+    return session.check("irb.vrf-paths", border, expected, probe)
+
+
+def vrf_imports(session: Session, leaf: str, tenant: dict) -> tuple[bool, dict]:
+    vrf = tenant["vrf"]
+    rib = vrf_rib(session, leaf, vrf)
+    observed = {"rib": rib, "paths": _prefix_paths(session, leaf, vrf, rib)}
     return observed == _expected_imports(session.manifest, leaf, tenant), observed
 
 
@@ -248,7 +344,12 @@ def _vrf_kernel(session: Session, leaf: str) -> dict:
         observed = {}
         for tenant in tenants:
             found: dict[str, list[dict]] = {}
-            for row in session.iproute_json(leaf, "ip", "route", "show", "vrf", tenant["vrf"]):
+            routes = session.iproute_json(leaf, "ip", "route", "show", "vrf", tenant["vrf"])
+            if manifest.get("convergence"):
+                defaults = [row for row in routes if row["dst"] == "default"]
+                if defaults != [UNREACHABLE_DEFAULT]:
+                    raise ValueError(f"Expected only the unreachable default in {tenant['vrf']}, got {defaults}")
+            for row in routes:
                 if row["dst"] != "default" and row.get("protocol") != "kernel":
                     found.setdefault(str(ip_network(row["dst"])), []).append({
                         **{key: row.get(key) for key in ("gateway", "dev", "protocol")}, "flags": sorted(row["flags"]),
