@@ -132,13 +132,14 @@ def _trailing(probes: list[Probe], ok: bool) -> list[Probe]:
     return run
 
 
-def window(done: list[Probe], lo: float, hi: float, origin: float) -> dict:
+def window(done: list[Probe], lo: float, hi: float, origin: float, *, measure_recovery: bool = False) -> dict:
     earlier = [p for p in done if p.sent_monotonic < lo]
     ps = [p for p in done if lo <= p.sent_monotonic < hi]
     lost = [p for p in ps if not p.ok]
     gap = _trailing(earlier, ok=False) + lost
     before = [p for p in earlier + ps if p.ok and gap and p.seq < gap[0].seq]
     after = [p for p in ps if gap and p.seq > gap[-1].seq]
+    recovered = after[0] if len(after) >= RECOVERY_STREAK else None
 
     def at(p: Probe) -> dict:
         return {"seq": p.seq, "sent_s": round(p.sent_monotonic - origin, 3), "reply_s": round(p.sent_monotonic + p.rtt_s - origin, 3)}
@@ -148,7 +149,7 @@ def window(done: list[Probe], lo: float, hi: float, origin: float) -> dict:
     for t, src, msg, p in arrivals:
         first.setdefault(src, {"seq": p.seq, "sent_s": round(p.sent_monotonic - origin, 3), "at_s": round(t - origin, 3), "msg": msg})
 
-    return {
+    result = {
         "from_s": round(lo - origin, 3), "to_s": round(hi - origin, 3),
         "probes": len(ps), "replied": len(ps) - len(lost), "lost": len(lost),
         "lost_seqs": _ranges([p.seq for p in lost]),
@@ -159,9 +160,12 @@ def window(done: list[Probe], lo: float, hi: float, origin: float) -> dict:
         "estimated_sends": sum(p.sent_interpolated for p in ps),
         "gap_seqs": [gap[0].seq, gap[-1].seq] if gap else None,
         "last_ok_before_gap": at(before[-1]) if before else None,
-        "recovered": at(after[0]) if len(after) >= RECOVERY_STREAK else None,
+        "recovered": at(recovered) if recovered else None,
         "tail_streak": len(_trailing(ps, ok=True)),
     }
+    if measure_recovery:
+        result["recovery_s"] = recovered.sent_monotonic + recovered.rtt_s - lo if recovered else None
+    return result
 
 
 def _ranges(seqs: list[int]) -> list[list[int]]:
@@ -174,10 +178,10 @@ def _ranges(seqs: list[int]) -> list[list[int]]:
     return out
 
 
-def _judge(win: dict, ref: float, bound: float, lossless: bool) -> tuple[bool, float | None]:
-    rec = round(win["recovered"]["reply_s"] - ref, 3) if win["recovered"] else None
+def _judge(win: dict, bound: float, lossless: bool) -> bool:
+    rec = win["recovery_s"]
     within = win["gap_seqs"] is None or rec is not None and rec <= bound
-    return win["tail_streak"] >= SUSTAINED_REPLIES and within and not (lossless and win["lost"]), rec
+    return win["tail_streak"] >= SUSTAINED_REPLIES and within and not (lossless and win["lost"])
 
 
 def assess(probes: list[Probe], marks: Marks, expect: Outcome) -> dict[str, tuple[bool, dict, dict]]:
@@ -199,10 +203,9 @@ def assess(probes: list[Probe], marks: Marks, expect: Outcome) -> dict[str, tupl
     if "repair" not in marks:
         return out
 
-    inject, repair = marks["inject"] - start, marks["repair"] - start
     lossless = expect == "uninterrupted"
     rule = {**params, "outcome": expect, "tail_streak_min": SUSTAINED_REPLIES, "lossless": lossless}
-    fault = window(done, marks["inject"], marks["repair"], start)
+    fault = window(done, marks["inject"], marks["repair"], start, measure_recovery=expect != "outage")
     if expect == "outage":
         lo = marks.get("injected", marks["repair"]) + SETTLE_S
         dark = window(done, lo, marks["repair"], start)
@@ -214,13 +217,12 @@ def assess(probes: list[Probe], marks: Marks, expect: Outcome) -> dict[str, tupl
         out["fault"] = (ok, {**params, "outcome": "no reply while the fault holds", "settle_s": SETTLE_S},
                         {**fault, "dark": dark, "marks_s": rel})
     else:
-        ok, rec = _judge(fault, inject, RECOVERY_BOUND_S, lossless)
-        out["fault"] = (ok, {**rule, "recovery_bound_s": RECOVERY_BOUND_S}, {**fault, "recovery_s": rec, "marks_s": rel})
+        ok = _judge(fault, RECOVERY_BOUND_S, lossless)
+        out["fault"] = (ok, {**rule, "recovery_bound_s": RECOVERY_BOUND_S}, {**fault, "marks_s": rel})
 
     bound = RESTORE_BOUND_S if expect == "outage" else RECOVERY_BOUND_S
-    after = window(done, marks["repair"], stop, start)
-    ok, rec = _judge(after, repair, bound, lossless)
-    out["repair"] = (ok, {**rule, "recovery_bound_s": bound}, {**after, "recovery_s": rec})
+    after = window(done, marks["repair"], stop, start, measure_recovery=True)
+    out["repair"] = (_judge(after, bound, lossless), {**rule, "recovery_bound_s": bound}, after)
     return out
 
 

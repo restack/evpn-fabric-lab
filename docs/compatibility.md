@@ -56,6 +56,8 @@ A reply that misses the one-second deadline counts as lost and is also marked la
 
 To replay a run, read `timing` in `probe.json` and `control.json`. Subtract each stream's `wall_minus_monotonic_s` from its ping timestamps and use `marks` for the exact window boundaries. A probe sent at or after `stop` falls outside the measurement, even if the last ping summary includes it. The displayed `marks_s` values round to milliseconds. Older runs with only these rounded values can differ by one probe at a boundary.
 
+The runner compares the elapsed time from injection or repair to the first sustained reply against the limit before rounding. The JSON field `recovery_s` preserves that interval. The CLI rounds it to milliseconds. A displayed 3.000 s can therefore exceed a three-second limit. Runs through `76fcac2` rounded the reply timestamp before subtracting the start of the interval. Replaying those logs can change the displayed recovery time by one millisecond.
+
 The three- and 60-second limits are lab acceptance targets. The router configuration uses 3-second BGP keepalives and a 9-second hold time. A carrier failure allows an immediate link event. These tests do not simulate a silent drop with carrier up. The runner requires 20 consecutive replies to confirm sustained forwarding. Zero missed replies means there was no outage visible at the sampling interval. The corresponding `recovery_s` is `null`.
 
 ## What the probes saw

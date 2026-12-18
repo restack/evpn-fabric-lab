@@ -1,4 +1,4 @@
-from pytest import approx, raises
+from pytest import approx, mark, raises
 
 from scripts import fault_probe
 from scripts.fault_probe import REPLY_DEADLINE_S, Stream, assess, parse_ping, ping, tail_streak
@@ -126,6 +126,30 @@ def test_recover_repair_bound_admits_2_95_s_and_rejects_3_05_s():
     assert ok and observed["recovery_s"] == approx(2.951, abs=0.002)
     ok, _, observed = assess(parse_ping(ping_log(150, lost=range(81, 111)), DST, 0.0), at, "recover")["repair"]
     assert not ok and observed["recovery_s"] == approx(3.051, abs=0.002)
+
+
+@mark.parametrize("phase", ["fault", "repair"])
+@mark.parametrize("delay", [2.9999, 3.0, 3.0001])
+def test_recovery_limit_uses_the_reply_before_rounding(phase, delay):
+    first = 6.0006
+    at = marks(start=0.0004, inject=first - delay, injected=3.02, repair=9.95, stop=15.05)
+    if phase == "repair":
+        at = marks(start=0.0004, inject=2.5, injected=2.6, repair=first - delay, stop=15.05)
+    probes = parse_ping(ping_log(150, lost=range(32, 61)), DST, 0.0)
+    ok, _, observed = assess(probes, at, "recover")[phase]
+    assert observed["recovered"]["seq"] == 61
+    assert ok == (delay <= 3.0)
+    assert observed["recovery_s"] == approx(delay, abs=1e-9)
+
+
+@mark.parametrize("delay", [0.386195898, 59.9999, 60.0001])
+def test_outage_recovery_keeps_the_elapsed_time_from_repair(delay):
+    at = marks(start=0.00016, inject=2.95, injected=3.02, repair=68.0006 - delay, stop=71.05)
+    probes = parse_ping(ping_log(710, lost=range(31, 681)), DST, 0.0)
+    ok, _, observed = assess(probes, at, "outage")["repair"]
+    assert observed["recovered"]["seq"] == 681
+    assert ok == (delay <= 60.0)
+    assert observed["recovery_s"] == approx(delay, abs=1e-9)
 
 
 def test_uninterrupted_fails_on_any_loss_after_repair():
