@@ -51,3 +51,17 @@ jq -n --arg t3 "vtysh -c 'show bgp l2vpn evpn route detail type 3 json'" \
 ```
 
 On a new run, the echo identifier and the uplink can change. Read `leaf1/arp.first-exchange/decoded.json` and pick the uplink that carried the exchange.
+
+## Lab 04 wire captures
+
+`irb-wire.json` maps a pilot capture to its taps, named `<node> <iface>`, and each tap to its frames in capture order as hex. Each frame is the shortest prefix of the captured frame that `decode_access` or `decode_wire` with `with_ttl=True` decodes to the same fields as the whole frame. That keeps 42 bytes for ARP and access echoes, 34 for ICMP unreachable messages and 92 for VXLAN frames. The leaf `eth1` and `eth2` taps are uplinks and decode with `decode_wire`. The other taps decode with `decode_access`.
+
+The pilot ran on 2026-12-18 at `8e1badd` on temporary topologies named `efl-e3-irbtrial<N>` that reused the Lab 03 lifecycle. Use only their device evidence. Their manifests differ from the Lab 04 manifests. Each tap ran `scripts.verify_capture.Capture` for 9 seconds with a 256-byte snapshot. The taps started one at a time before any probe. Access and handoff taps used the filter `arp or icmp`. Uplink taps used `ip and (udp port 4789 or (ip[6:2] & 0x3fff != 0))`. Every tap captured and received every frame it wrote and dropped none. Unless a capture says otherwise, each ping was `ping -I <source> -n -M do -s 1472 -i 0.15 -c 3 -w 2 <destination>`.
+
+- `a` comes from `irbtrial3`, routed case A. hosta pinged 192.168.20.12 with echo 4237, and 3 of 3 replies arrived. leaf1 `eth3` holds 8 frames, leaf1 `eth1` 6, leaf1 `eth2` none and leaf2 `eth3` 8. The last two frames on each `eth3` are the leaf refreshing its ARP entry for its local host.
+- `c5` comes from `irbtrial4`, the second capture of stretched case C on that deployment. hosta and then hostb ran `ip neigh flush to 192.168.10.1 dev eth1` and pinged 192.168.10.1 with echoes 44372 and 18482. Then hosta pinged 192.168.10.12 with echo 44373. Every ping got 3 of 3. Each leaf `eth3` holds 14 frames, each leaf `eth1` 6 and each leaf `eth2` none.
+- `c-no-suppress` comes from `irbtrial5`, case C with `neigh_suppress` off on `vx0` and `eth3` of both leaves. It ran the `c5` probes with echoes 35221, 15220 and 35222, and every ping got 3 of 3. Each leaf `eth3` holds 23 frames, each leaf `eth1` none and each leaf `eth2` 14. Each host's ARP request for 192.168.10.1 crosses VXLAN, and both leaves answer it.
+
+[The replay tests](../unit/test_verify_irb_wire.py) split a capture into the windows the verifier opens. `c5` and `c-no-suppress` give the host window without the frames that involve 192.168.10.1.
+
+To rebuild the file from the pilot's `<capture>/wire/<node>-<iface>.pcap` files, read each with `scripts.verify_capture.frames`, check that `capture_frames_and_status` reports the capture complete and keep, for each frame, the first `n` bytes where `n` is the smallest length whose decode equals the decode of the whole frame.

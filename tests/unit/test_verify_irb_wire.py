@@ -1,0 +1,315 @@
+import copy
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from test_verify_capture import echo, pcap, tunnel
+from test_verify_static import FakeRun, tcpdump_log
+
+from scripts import verify_irb_wire
+from scripts.runtime import Interrupted
+from scripts.verify import Session
+from scripts.verify_capture import decode_access, decode_wire
+
+PILOT = json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "irb-wire.json").read_text())
+LEAF1, LEAF2 = "10.254.0.11", "10.254.0.12"
+A = {"mac": "02:00:00:00:10:11", "ip": "192.168.10.11"}
+B = {"mac": "02:00:00:00:10:12", "ip": "192.168.10.12"}
+ROUTED_B = {**B, "ip": "192.168.20.12"}
+GATEWAY = "192.168.10.1"
+INNER = 50
+
+
+def link(a, a_if, b, b_if, a_ip=None, b_ip=None, mtu=1500):
+    return {"a": a, "a_if": a_if, "a_ip": a_ip, "b": b, "b_if": b_if, "b_ip": b_ip, "mtu": mtu}
+
+
+def row(host, vlan, gateway, mac, gw_if):
+    return {"host": host, "vlan": vlan, "vni": 10000 + vlan, "rt": f"65530:{10000 + vlan}", "svi": f"vlan{vlan}",
+            "subnet": gateway.rsplit(".", 1)[0] + ".0/24", "gateway": gateway, "gateway_mac": mac, "gw_if": gw_if}
+
+
+def lab04(case):
+    stretched = case == "stretched"
+    manifest = {
+        "lab": "04", "name": "efl-i4-t4", "overlay": "ibgp",
+        "nodes": {
+            "spine1": {"role": "spine", "vtep": None},
+            "spine2": {"role": "spine", "vtep": None},
+            "leaf1": {"role": "leaf", "vtep": LEAF1, "rmac": "02:00:00:00:04:01"},
+            "leaf2": {"role": "leaf", "vtep": LEAF2, "rmac": "02:00:00:00:04:02"},
+            "hosta": {"role": "host", **A},
+            "hostb": {"role": "host", **(B if stretched else ROUTED_B)},
+        },
+        "links": [
+            link("spine1", "eth1", "leaf1", "eth1", "10.0.0.0", "10.0.0.1", 1600),
+            link("spine2", "eth1", "leaf1", "eth2", "10.0.0.2", "10.0.0.3", 1600),
+            link("spine1", "eth2", "leaf2", "eth1", "10.0.0.4", "10.0.0.5", 1600),
+            link("spine2", "eth2", "leaf2", "eth2", "10.0.0.6", "10.0.0.7", 1600),
+            link("leaf1", "eth3", "hosta", "eth1"),
+            link("leaf2", "eth3", "hostb", "eth1"),
+        ],
+        "irb": {
+            "case": case, "vrf": "tenant-a", "table": 1001, "l3vni": 50001, "l3vlan": 4001, "l3svi": "vlan4001",
+            "l3rt": "65530:50001", "external": None,
+            "access": {
+                "leaf1": row("hosta", 10, GATEWAY, "02:00:00:00:00:0a" if stretched else "02:00:00:00:04:01",
+                             "gw10" if stretched else "vlan10"),
+                "leaf2": row("hostb", 10, GATEWAY, "02:00:00:00:00:0a", "gw10") if stretched
+                else row("hostb", 20, "192.168.20.1", "02:00:00:00:04:02", "vlan20"),
+            },
+        },
+    }
+    return manifest
+
+
+def uplink(tap):
+    node, iface = tap.split()
+    return node in ("leaf1", "leaf2") and iface in ("eth1", "eth2")
+
+
+def replay(scenario, drop=lambda packet: False, taps=None):
+    found = {}
+    for tap in taps or PILOT[scenario]:
+        decoder = decode_wire if uplink(tap) else decode_access
+        found[tap] = [frame for frame in map(bytes.fromhex, PILOT[scenario][tap]) if not drop(decoder(frame))]
+    return found
+
+
+def touches(*ips):
+    return lambda packet: bool({packet.get("inner_src"), packet.get("inner_dst")} & set(ips))
+
+
+def patch(frame, offset, value):
+    return frame[:offset] + value + frame[offset + len(value):]
+
+
+def mac(text):
+    return bytes.fromhex(text.replace(":", ""))
+
+
+@pytest.fixture
+def lab(monkeypatch):
+    state = SimpleNamespace(traffic={}, deaf=set(), logs={}, started=[], finished=[], pings=[], answers={},
+                            interrupt=None)
+
+    class FakeCapture:
+        def __init__(self, container, iface, seconds, *, bpf):
+            self.tap = f"{container.rsplit('-', 1)[1]} {iface}"
+            self.listening = self.tap not in state.deaf
+            self.frames = state.traffic[self.tap].pop(0) if state.traffic.get(self.tap) else []
+            state.started.append((self.tap, seconds, bpf))
+
+        def finish(self):
+            state.finished.append(self.tap)
+            if not self.listening:
+                return b"", f"tcpdump: {self.tap}: No such device exists\n"
+            return pcap(self.frames), state.logs.get(self.tap, tcpdump_log(self.tap.split()[1], len(self.frames)))
+
+    def ping(run, node, argv, log):
+        state.pings.append((node, argv))
+        if argv[-1] == state.interrupt:
+            raise KeyboardInterrupt
+        count = int(argv[argv.index("-c") + 1])
+        result = state.answers.get(argv[-1], {"exit": 0, "transmitted": count, "received": count})
+        log.write_text(f"{count} packets transmitted\n")
+        return result
+
+    monkeypatch.setattr(verify_irb_wire, "Capture", FakeCapture)
+    monkeypatch.setattr(verify_irb_wire.fault_probe, "ping", ping)
+    return state
+
+
+def feed(lab, *windows):
+    lab.traffic = {}
+    for window in windows:
+        for tap, frames in window.items():
+            lab.traffic.setdefault(tap, []).append(frames)
+
+
+def run(tmp_path, manifest):
+    return verify_irb_wire.checks(Session(FakeRun(tmp_path, {}, manifest), 0))
+
+
+def test_routed_replay_pairs_three_full_size_echoes_with_ttl_64_63_62_in_the_l3_vni(lab, tmp_path):
+    feed(lab, replay("a"))
+
+    (check,) = run(tmp_path, lab04("routed"))
+
+    assert check["passed"] and check["attempts"] == 1 and check["node"] == "leaf1"
+    flow = check["observed"]["flows"]["192.168.10.11 to 192.168.20.12"]
+    assert flow["echoes"] == {hop: {"request": [1, 2, 3], "reply": [1, 2, 3]}
+                              for hop in ("leaf1 eth3", "leaf1 eth1+eth2", "leaf2 eth3")}
+    hops = check["expected"]["flows"]["192.168.10.11 to 192.168.20.12"]["hops"]
+    assert [hops[hop]["request"]["inner_ttl"] for hop in hops] == [64, 63, 62]
+    assert [hops[hop]["reply"]["inner_ttl"] for hop in hops] == [62, 63, 64]
+    assert hops["leaf1 eth1+eth2"]["request"]["inner_dst_mac"] == "02:00:00:00:04:02"
+    assert check["observed"]["vnis"] == [50001] and check["observed"]["stray"] == []
+    assert lab.pings == [("hosta", ["ping", "-n", "-c", "3", "-i", "0.2", "-W", "1", "-M", "do", "-s", "1472",
+                                    "-I", A["ip"], ROUTED_B["ip"]])]
+    assert [tap for tap, _, _ in lab.started] == ["leaf1 eth3", "leaf1 eth1", "leaf1 eth2", "leaf2 eth3"]
+    saved = check["evidence"].split()
+    assert {Path(path).name for path in saved} >= {"eth3.pcap", "eth3.log", "eth3.json", "ping-192.168.20.12.txt"}
+
+
+def test_stretched_replay_bridges_in_the_l2_vni_even_when_host_arp_crosses_it(lab, tmp_path):
+    feed(lab, replay("c5", touches(GATEWAY)), replay("c-no-suppress", touches(GATEWAY)))
+
+    hosts, flooded = (run(tmp_path, lab04("stretched"))[0] for _ in range(2))
+
+    assert hosts["passed"] and hosts["observed"]["vnis"] == [10010]
+    hops = hosts["expected"]["flows"]["192.168.10.11 to 192.168.10.12"]["hops"]
+    assert {hops[hop]["request"]["inner_ttl"] for hop in hops} == {64}
+    assert {hops[hop]["request"]["inner_dst_mac"] for hop in hops} == {B["mac"]}
+    assert flooded["passed"] and flooded["observed"]["taps"]["leaf1 eth2"]["frames"] == 10
+
+
+def mutate(traffic, tap, index, change):
+    copied = copy.deepcopy(traffic)
+    copied[tap][index] = change(copied[tap][index])
+    return copied
+
+
+def routed_frame(traffic, tap, kind, seq=1):
+    decoder = decode_wire if uplink(tap) else decode_access
+    return next(i for i, frame in enumerate(traffic[tap])
+                if decoder(frame)["kind"] == kind and decoder(frame).get("icmp_seq") == seq)
+
+
+ROUTED = replay("a")
+REQUEST, REPLY = "icmp-echo-request", "icmp-echo-reply"
+
+
+@pytest.mark.parametrize(("tap", "kind", "change", "wrong"), [
+    ("leaf2 eth3", REQUEST, lambda f: patch(f, 22, b"\x3f"), {"inner_ttl": 63}),
+    ("leaf1 eth1", REQUEST, lambda f: patch(f, 46, (10020).to_bytes(3, "big")), {"vni": 10020}),
+    ("leaf1 eth1", REQUEST, lambda f: patch(f, INNER, mac(ROUTED_B["mac"])), {"inner_dst_mac": ROUTED_B["mac"]}),
+    ("leaf1 eth1", REPLY, lambda f: patch(f, INNER + 22, b"\x40"), {"inner_ttl": 64}),
+    ("leaf1 eth3", REPLY, lambda f: patch(f, 6, mac("02:00:00:00:04:02")), {"inner_src_mac": "02:00:00:00:04:02"}),
+    ("leaf1 eth1", REQUEST, lambda f: patch(f, 16, (1500).to_bytes(2, "big")), {"outer_len": 1500}),
+    ("leaf1 eth3", REQUEST, lambda f: patch(f, 20, b"\x00\x00"), {"inner_df": False}),
+])
+def test_a_hop_with_a_wrong_header_fails_and_names_the_field(lab, tmp_path, tap, kind, change, wrong):
+    feed(lab, mutate(ROUTED, tap, routed_frame(ROUTED, tap, kind), change))
+
+    (check,) = run(tmp_path, lab04("routed"))
+
+    (mismatch,) = check["observed"]["flows"]["192.168.10.11 to 192.168.20.12"]["mismatched"]
+    assert not check["passed"] and mismatch["tap"] == tap and mismatch["seq"] == 1
+    assert {key: mismatch["observed"][key] for key in wrong} == wrong
+
+
+def test_replies_on_the_other_uplink_still_pair_but_a_copy_on_both_or_a_missing_one_fails(lab, tmp_path):
+    replies = [frame for frame in ROUTED["leaf1 eth1"] if decode_wire(frame)["kind"] == REPLY]
+    moved = {**ROUTED, "leaf1 eth1": [f for f in ROUTED["leaf1 eth1"] if f not in replies], "leaf1 eth2": replies}
+    doubled = {**ROUTED, "leaf1 eth2": replies[:1]}
+    missing = {**ROUTED, "leaf2 eth3": [f for f in ROUTED["leaf2 eth3"] if decode_access(f).get("icmp_seq") != 2]}
+    results = []
+    for traffic in (moved, doubled, missing):
+        feed(lab, traffic)
+        results.append(run(tmp_path, lab04("routed"))[0])
+
+    assert [check["passed"] for check in results] == [True, False, False]
+    echoes = [check["observed"]["flows"]["192.168.10.11 to 192.168.20.12"]["echoes"] for check in results]
+    assert echoes[1]["leaf1 eth1+eth2"]["reply"] == [1, 1, 2, 3]
+    assert echoes[2]["leaf2 eth3"] == {"request": [1, 3], "reply": [1, 3]}
+
+
+def test_a_second_echo_identifier_or_an_unclaimed_frame_fails_the_trace(lab, tmp_path):
+    request = ROUTED["leaf2 eth3"][routed_frame(ROUTED, "leaf2 eth3", REQUEST)]
+    renumbered = patch(request, 38, (4238).to_bytes(2, "big"))
+    unencapsulated = ROUTED["leaf1 eth3"][routed_frame(ROUTED, "leaf1 eth3", REQUEST)]
+    fragment = patch(ROUTED["leaf1 eth1"][0], 20, b"\x20\x00")
+    results = []
+    for traffic in ({**ROUTED, "leaf2 eth3": [*ROUTED["leaf2 eth3"], renumbered]},
+                    {**ROUTED, "leaf1 eth3": [*ROUTED["leaf1 eth3"], echo(A, ROUTED_B, size=1472)]},
+                    {**ROUTED, "leaf1 eth2": [unencapsulated]},
+                    {**ROUTED, "leaf1 eth2": [fragment]},
+                    {**ROUTED, "leaf1 eth2": [tunnel(echo(A, ROUTED_B), vni=10020)]}):
+        feed(lab, traffic)
+        results.append(run(tmp_path, lab04("routed"))[0])
+
+    assert not any(check["passed"] for check in results)
+    flows = [check["observed"]["flows"]["192.168.10.11 to 192.168.20.12"] for check in results]
+    assert flows[0]["foreign"] == [{"tap": "leaf2 eth3", "leg": "request", "icmp_id": 4238, "seq": 1}]
+    assert flows[0]["echoes"]["leaf2 eth3"] == {"request": [1, 2, 3], "reply": [1, 2, 3]}
+    assert flows[1]["echo_id"] is None
+    assert results[2]["observed"]["stray"] == [{"tap": "leaf1 eth2", "outer_src": A["ip"], "outer_dst": ROUTED_B["ip"],
+                                                "proto": 1, "fragmented": False}]
+    assert results[3]["observed"]["stray"][0]["fragmented"] is True
+    assert results[4]["observed"]["vnis"] == [10020, 50001]
+
+
+def test_ping_counts_must_agree_with_the_wire(lab, tmp_path):
+    lab.answers[ROUTED_B["ip"]] = {"exit": 1, "transmitted": 3, "received": 2}
+    feed(lab, ROUTED)
+
+    (check,) = run(tmp_path, lab04("routed"))
+
+    assert not check["passed"] and check["observed"]["stimuli"][f"{A['ip']} to {ROUTED_B['ip']}"]["ran"] is True
+    assert check["observed"]["flows"]["192.168.10.11 to 192.168.20.12"]["mismatched"] == []
+
+
+def test_a_gap_in_any_capture_fails_and_a_deaf_tap_stops_before_any_probe(lab, tmp_path):
+    feed(lab, ROUTED)
+    lab.logs["leaf2 eth3"] = tcpdump_log("eth3", 8, dropped=1)
+    (dropped,) = run(tmp_path, lab04("routed"))
+    lab.logs.clear()
+    lab.deaf.add("leaf1 eth1")
+    lab.started.clear()
+    (deaf,) = run(tmp_path, lab04("routed"))
+
+    assert not dropped["passed"] and dropped["observed"]["taps"]["leaf2 eth3"]["complete"] is False
+    assert not deaf["passed"] and deaf["observed"]["stimuli"] == {}
+    assert [tap for tap, _, _ in lab.started] == ["leaf1 eth3", "leaf1 eth1"]
+    assert len(lab.pings) == 1
+
+
+def test_probes_that_end_after_the_window_closes_fail(lab, tmp_path, monkeypatch):
+    clock = iter([100.0, 100.0 + verify_irb_wire.WINDOW_S + 0.5])
+    monkeypatch.setattr(verify_irb_wire, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    feed(lab, ROUTED)
+
+    (check,) = run(tmp_path, lab04("routed"))
+
+    assert not check["passed"] and check["observed"]["timely"] is False and check["observed"]["stimuli_s"] == 8.5
+    assert check["observed"]["flows"]["192.168.10.11 to 192.168.20.12"]["mismatched"] == []
+
+
+def test_an_interrupt_closes_and_saves_every_started_tap(lab, tmp_path):
+    feed(lab, ROUTED)
+    lab.interrupt = ROUTED_B["ip"]
+
+    with pytest.raises(Interrupted) as raised:
+        run(tmp_path, lab04("routed"))
+
+    assert raised.value.checks == []
+    assert lab.finished == [tap for tap, _, _ in lab.started] == ["leaf1 eth3", "leaf1 eth1", "leaf1 eth2", "leaf2 eth3"]
+    assert len(list(tmp_path.glob("verify/*/*/irb.wire.hosts/*.pcap"))) == 4
+
+
+def test_names_sizes_and_ports_come_from_the_manifest(lab, tmp_path):
+    manifest = lab04("routed")
+    manifest["nodes"]["alice"] = manifest["nodes"].pop("hosta")
+    manifest["irb"]["access"]["leaf1"]["host"] = "alice"
+    manifest["links"][4].update(b="alice", a_if="eth7", mtu=1400)
+    feed(lab, {("leaf1 eth7" if tap == "leaf1 eth3" else tap): frames for tap, frames in ROUTED.items()})
+
+    (check,) = run(tmp_path, manifest)
+
+    assert lab.pings[0][0] == "alice" and lab.pings[0][1][lab.pings[0][1].index("-s") + 1] == "1372"
+    hops = check["expected"]["flows"]["192.168.10.11 to 192.168.20.12"]["hops"]
+    assert list(hops) == ["leaf1 eth7", "leaf1 eth1+eth2", "leaf2 eth3"]
+    assert hops["leaf1 eth1+eth2"]["request"]["outer_len"] == 1450
+    mismatched = check["observed"]["flows"]["192.168.10.11 to 192.168.20.12"]["mismatched"]
+    assert not check["passed"] and {m["observed"]["inner_len"] for m in mismatched} == {1500}
+
+
+def test_a_manifest_without_an_irb_case_is_rejected_before_any_capture(lab, tmp_path):
+    manifest = lab04("routed")
+    del manifest["irb"]
+
+    with pytest.raises(ValueError, match="irb"):
+        run(tmp_path, manifest)
+    assert lab.started == []
