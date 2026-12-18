@@ -100,7 +100,7 @@ class Stage:
         return all(check["passed"] for check in self.results[first:])
 
     def clean_before(self, leaf: str) -> tuple[bool, Any]:
-        state = self.state(leaf)
+        state = self.state(leaf, clean=True)
         self.recorded_state[leaf] = {key: state[key] for key in RECORDED}
         return {key: value for key, value in state.items() if key not in RECORDED} == CLEAN, state
 
@@ -308,7 +308,7 @@ class Stage:
             expected = {**CLEAN, **self.recorded_state[leaf]}
 
             def probe(leaf: str = leaf, expected: dict = expected) -> tuple[bool, Any]:
-                seen = self.state(leaf)
+                seen = self.state(leaf, clean=True)
                 return seen == expected, seen
 
             self.poll("svi.state-after", leaf, expected, probe)
@@ -336,7 +336,7 @@ class Stage:
 
         return self.poll(check_id, leaf, expected, probe)
 
-    def state(self, leaf: str) -> dict:
+    def state(self, leaf: str, *, clean: bool = False) -> dict:
         evpn, name = self.evpn, self.ifname
         links = self.links(leaf)
         port = _port(links, evpn["vxlan"])
@@ -351,6 +351,8 @@ class Stage:
         if zebra.get("vni") != evpn["vni"]:
             raise ValueError(f"`show evpn vni {evpn['vni']} json` described VNI {zebra.get('vni')!r}")
         svis = [_vlan(link) for link in links]
+        neighbors = zebra.get("numArpNd")
+        stale = clean and not (type(neighbors) is int and neighbors == 0)
         return {
             "links": sorted(
                 (svi for svi in svis
@@ -364,6 +366,7 @@ class Stage:
             "zebra_svi": zebra.get("sviInterface"),
             "forwarding": self.sysctl(leaf, {"forwarding": FORWARDING})["forwarding"],
             "bridge_mac": _dig(_one(links, evpn["bridge"]), "address"),
+            **({"zebra_neighbors": neighbors} if stale else {}),
         }
 
     def links(self, leaf: str) -> list[dict]:

@@ -260,7 +260,8 @@ class Fabric:
             return {"vni": vni, "type": "L2", "vlan": evpn["vlan"], "bridge": evpn["bridge"], "tenantVrf": "default",
                     "vxlanInterface": evpn["vxlan"], "vxlanIfindex": 3, **({"sviInterface": svis[0], "sviIfindex": 7} if svis else {}),
                     "vtepIp": LEAVES[node][1], "mcastGroup": "0.0.0.0", "advertiseGatewayMacip": "No", "advertiseSviMacip": "No",
-                    "numMacs": 2, "numRemoteVteps": 1, "remoteVteps": [{"ip": other, "flood": "HER"}]}
+                    "numMacs": 2, "numArpNd": (self.vtysh(node, f"show evpn arp-cache vni {vni} json") or {}).get("numArpNd", 0),
+                    "numRemoteVteps": 1, "remoteVteps": [{"ip": other, "flood": "HER"}]}
         if command == f"show evpn arp-cache vni {vni} json":
             entries = {}
             if self.svi_up(node):
@@ -802,6 +803,36 @@ def test_a_mac_only_path_left_after_the_svis_must_still_be_usable(tmp_path, arp,
 
     assert failed(checks) == [("svi.macip-withdrawn", "leaf1")]
     assert withdrawn["observed"] is None and withdrawn["error"].startswith("ValueError: ")
+
+
+def zebra_neighbors(node, count):
+    def change(reply):
+        reply.pop("numArpNd") if count is None else reply.update(numArpNd=count)
+    return edit_json(node, ("vtysh", "-c", "show evpn vni 10010 json"), change)
+
+
+@pytest.mark.parametrize("count", [1, False, None], ids=["stale", "boolean", "unreported"])
+def test_zebra_must_hold_no_neighbors_before_the_stage(tmp_path, arp, count):
+    fabric = Fabric(tmp_path)
+    fabric.edits.append(zebra_neighbors("leaf2", count))
+    checks = run(fabric)
+    by = {(c["id"], c["node"]): c for c in checks}
+
+    assert failed(checks) == [("svi.state-before", "leaf2")] and writes(fabric) == []
+    assert by["svi.state-before", "leaf2"]["observed"]["zebra_neighbors"] == count
+    assert "zebra_neighbors" not in by["svi.state-before", "leaf1"]["observed"]
+
+
+@pytest.mark.parametrize("count", [1, False, None], ids=["stale", "boolean", "unreported"])
+def test_zebra_neighbors_left_after_the_stage_fail_within_the_bound(tmp_path, arp, count):
+    fabric = Fabric(tmp_path)
+    arp[1]["suppressed"] = lambda f: f.edits.append(zebra_neighbors("leaf1", count))
+    checks = run(fabric)
+    by = {(c["id"], c["node"]): c for c in checks}
+
+    assert failed(checks) == [("svi.state-after", "leaf1")]
+    assert by["svi.state-after", "leaf1"]["observed"]["zebra_neighbors"] == count
+    assert by["svi.state-after", "leaf1"]["attempts"] > 1
 
 
 def test_cleanup_and_its_validation_get_their_own_time_after_the_session_deadline(tmp_path, arp, monkeypatch):
