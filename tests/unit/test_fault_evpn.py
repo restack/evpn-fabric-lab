@@ -1,11 +1,14 @@
 import copy
 import itertools
 import json
+import signal
+import threading
 
 import pytest
 
 from scripts import fault, fault_evpn, fault_probe
 from scripts.render import render
+from scripts.runtime import handle_termination
 
 SCENARIOS = ("imet-withdraw", "rt-mismatch", "vtep-withdraw")
 ZERO = "00:00:00:00:00:00"
@@ -212,6 +215,26 @@ def retry(run):
 def mismatch(run):
     value = run.checks[-1]["observed"]["value"]
     return value.get("error") or value["mismatch"]
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+def test_an_interrupt_during_state_dispatch_cannot_be_retried_as_a_read_error(tmp_path, rendered, monkeypatch, signum):
+    run = lab(tmp_path, rendered, "rt-mismatch")
+    submit = fault_evpn.ThreadPoolExecutor.submit
+
+    def interrupt_before_relocking(pool, *args):
+        monkeypatch.setattr(fault_evpn.ThreadPoolExecutor, "submit", submit)
+        lock = threading.Lock()
+        with lock:
+            lock.release()
+            signal.raise_signal(signum)
+            lock.acquire()
+        return submit(pool, *args)
+
+    monkeypatch.setattr(fault_evpn.ThreadPoolExecutor, "submit", interrupt_before_relocking)
+    with handle_termination(), pytest.raises(KeyboardInterrupt):
+        fault_evpn.check_state(run, "before")
+    assert not run.run.calls
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS)

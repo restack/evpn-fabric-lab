@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Literal
 
 from scripts import fault_parse as parse
 from scripts import fault_probe as probe
+from scripts.runtime import handle_termination
 from scripts.verify_overlay import ZERO_MAC, remote_vteps, vxlan_path
 from scripts.verify_underlay import fabric_links, node_links, nodes
 
@@ -355,17 +356,19 @@ def fetch(run: Run, commands: dict[str, dict[str, tuple[str, ...]]]) -> dict[str
     jobs = [(node, layer, argv) for node, layers in commands.items() for layer, argv in layers.items()]
 
     def one(job: tuple[str, str, tuple[str, ...]]) -> str | RuntimeError:
+        if pending:
+            raise InterruptedError("state collection interrupted")
         node, _, argv = job
         try:
             return run.exec(node, *argv)
         except RuntimeError as exc:
             return exc
 
-    with ThreadPoolExecutor(WORKERS) as pool:
-        outs = list(pool.map(one, jobs))
+    with handle_termination(defer=True) as pending, ThreadPoolExecutor(WORKERS) as pool:
+        reads = [pool.submit(one, job) for job in jobs]
     raw: dict[str, dict[str, str | RuntimeError]] = {}
-    for (node, layer, _), out in zip(jobs, outs, strict=True):
-        raw.setdefault(node, {})[layer] = out
+    for (node, layer, _), read in zip(jobs, reads, strict=True):
+        raw.setdefault(node, {})[layer] = read.result()
     return raw
 
 
