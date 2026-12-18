@@ -2009,3 +2009,51 @@ def test_collect_multihoming_reports_the_linux_and_frr_sides_of_the_same_segment
                 "ip -j nexthop show", "bridge -j -d fdb show", "bridge -j -d link show",
                 "bridge -j vlan tunnelshow", "bridge -j vni show",
             } <= commands
+
+
+@pytest.mark.parametrize(("key", "node", "observed", "message"), [
+    ("mh.lacp", "hosta", {"partner": "02:00:00:00:06:ab", "ports": 2},
+     "hosta has 2 active LACP ports with partner 02:00:00:00:06:ab"),
+    ("mh.forwarding", "leaf3", {"esi": "03:02:00:00:00:06:ab:00:00:09", "gateways": ["10.1.2.3", "10.1.2.4"],
+                                "remote": "02:00:00:00:10:11"},
+     "leaf3 forwards 02:00:00:00:10:11 on ESI 03:02:00:00:00:06:ab:00:00:09 via 10.1.2.3, 10.1.2.4"),
+    ("fault.path-confirmation", "hosta", {"probe": "eth2", "control": "eth1"},
+     "hosta sent probe replies on eth2 and control replies on eth1 before injection"),
+    ("fault.detect.ead", "leaf3", {"attempts": 3, "after_s": 0.1247},
+     "leaf3 first observed the per-ES Type 1 withdrawal 0.125 s after injection began on poll 3"),
+    ("fault.probe.fault", "hostb", {"lost": 2, "probes": 50, "duplicates": 0},
+     "hostb lost 2/50 probes to hosta during the fault (0 duplicates)"),
+    ("fault.control.fault", "hostb", {"lost": 1, "probes": 50, "duplicates": 0},
+     "hostb lost 1/50 control probes to hosta during the fault (0 duplicates)"),
+    ("fault.state.during", "hosta,leaf1,leaf2,leaf3",
+     {"attempts": 2, "after_s": 1.001, "value": {"view": "faults/member1-down/proof.json"}},
+     "hosta,leaf1,leaf2,leaf3 state during the fault is saved in faults/member1-down/proof.json "
+     "(matched 1.001 s after injection began on poll 2)"),
+    ("fault.state.after", "hosta,leaf1,leaf2,leaf3", {"attempts": 1, "after_s": 2.75},
+     "hosta,leaf1,leaf2,leaf3 matched the restored state 2.750 s after repair began on poll 1"),
+])
+def test_multihoming_cli(key, node, observed, message):
+    check = {"id": key, "node": node, "expected": {}, "observed": observed}
+    assert lab.observation(check, MH_LAB, "member1-down") == message
+
+
+@pytest.mark.parametrize("key", ["mh.wire", "fault.wire"])
+def test_multihoming_cli_reports_unicast_and_broadcast_separately(key):
+    value = {"vni": 12345, "udp_by_member": {"eth2": 40}, "df_member": "eth2",
+             "broadcasts_from_bond": 12, "broadcasts_to_bond": 3, "reflections": 0}
+    check = {"id": key, "node": "hosta,hostb", "expected": {}, "observed": value}
+    assert lab.observation(check, MH_LAB, "member1-down") == (
+        "VNI 12345 delivered 40 UDP packets on eth2. The bond received 3 broadcasts once each via the DF on eth2 "
+        "and sent 12 with 0 reflections"
+    )
+    for broken in ({"udp_by_member": {}}, {"udp_by_member": {"eth1": None}}, {"df_member": None}):
+        assert lab.observation({**check, "observed": {**value, **broken}}, MH_LAB, None) is None
+
+
+@pytest.mark.parametrize("mode", ["linux-assist", "native"])
+def test_multihoming_run_labels_the_experimental_dataplane(tmp_path, capsys, mode):
+    render.render(MH_LAB, "proof", tmp_path)
+    run = lab.Run(tmp_path)
+    run.manifest["multihoming"]["dataplane"] = mode
+    lab.run_step(run, {"command": "verify"}, list)
+    assert f"Experimental EVPN multihoming ({mode})" in capsys.readouterr().out

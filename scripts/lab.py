@@ -801,8 +801,39 @@ def irb_outage(expected: dict, window: dict) -> str:
     return summary
 
 
+def multihoming_line(check: dict) -> str | None:
+    node = check["node"]
+    match check["id"], check["observed"]:
+        case "mh.lacp", {"partner": str(partner), "ports": int(ports)} if node == "hosta":
+            return f"{node} has {ports} active LACP ports with partner {partner}"
+        case "mh.forwarding", {"esi": str(esi), "remote": str(mac), "gateways": [str(a), str(b)]}:
+            return f"{node} forwards {mac} on ESI {esi} via {a}, {b}"
+        case "mh.wire" | "fault.wire", {
+            "vni": int(vni), "udp_by_member": {**counts}, "df_member": str(dev), "broadcasts_to_bond": int(rx),
+            "broadcasts_from_bond": int(tx), "reflections": int(reflected),
+        } if counts and all(isinstance(port, str) and type(n) is int for port, n in counts.items()):
+            legs = ", ".join(f"{count} UDP packets on {port}" for port, count in sorted(counts.items()))
+            return (
+                f"VNI {vni} delivered {legs}. The bond received {rx} broadcasts once each via the DF on {dev} "
+                f"and sent {tx} with {reflected} reflections"
+            )
+        case "fault.path-confirmation", {"probe": str(first), "control": str(second)}:
+            return f"{node} sent probe replies on {first} and control replies on {second} before injection"
+        case str(key), {"after_s": float(delay), "attempts": int(attempts)} if key.startswith("fault.detect."):
+            changes = {
+                "carrier": "carrier loss", "ead": "per-ES Type 1 withdrawal", "group": "FDB group change",
+                "df": "DF change",
+            }
+            if change := changes.get(key.removeprefix("fault.detect.")):
+                return f"{node} first observed the {change} {delay:.3f} s after injection began on poll {attempts}"
+    return None
+
+
 def observation(check: dict, lab: str, scenario: str | None) -> str | None:
     node = check["node"]
+    mh = LABS[lab].multihoming
+    if mh and (line := multihoming_line(check)):
+        return line
     if check["id"] in ("overlay.type3-paths", "overlay.flood-list", "irb.type2-macip", "irb.type5-paths") and node != "leaf1":
         return None
     match check["id"], check["expected"], check["observed"]:
@@ -840,7 +871,9 @@ def observation(check: dict, lab: str, scenario: str | None) -> str | None:
         } as window:
             phase = "during the fault" if check["id"].endswith(".fault") else "after repair"
             flow = "probes"
-            if check["id"].startswith("fault.control."):
+            if mh:
+                flow = "control probes to hosta" if check["id"].startswith("fault.control.") else "probes to hosta"
+            elif check["id"].startswith("fault.control."):
                 if LABS[lab].convergence and scenario in CONVERGENCE_CONTROLS:
                     flow = f"{CONVERGENCE_CONTROLS[scenario]} control probes"
                 else:
@@ -979,20 +1012,22 @@ def observation(check: dict, lab: str, scenario: str | None) -> str | None:
             change = key.removeprefix("fault.detect.")
             return f"{node} first observed the {change} change {delay:.3f} s after injection began on poll {attempts}"
         case "fault.paths.probe" | "fault.paths.control", _, {"sequences": int(count), "errors": []} if (
-            LABS[lab].convergence and (path := check.get("evidence"))
+            (LABS[lab].convergence or mh) and (path := check.get("evidence"))
         ):
             flow = check["id"].removeprefix("fault.paths.")
             return f"{node} sent {count} {flow} sequences. Request and reply paths are in {path}"
         case "fault.state.during", _, {"value": {"view": str(view)}} as state if (
-            (LABS[lab].svi or LABS[lab].case or LABS[lab].tenant_case) and view.startswith(f"faults/{scenario}/")
+            (LABS[lab].svi or LABS[lab].case or LABS[lab].tenant_case or mh) and view.startswith(f"faults/{scenario}/")
         ):
             line = f"{node} state during the fault is saved in {view}"
             match state:
-                case {"after_s": float(delay), "attempts": int(attempts)} if LABS[lab].case or LABS[lab].tenant_case:
-                    origin = "began" if LABS[lab].convergence else "finished"
+                case {"after_s": float(delay), "attempts": int(attempts)} if LABS[lab].case or LABS[lab].tenant_case or mh:
+                    origin = "began" if LABS[lab].convergence or mh else "finished"
                     line += f" (matched {delay:.3f} s after injection {origin} on poll {attempts})"
             return line
-        case "fault.state.after", _, {"after_s": float(delay), "attempts": int(attempts)} if LABS[lab].case or LABS[lab].tenant_case:
+        case "fault.state.after", _, {"after_s": float(delay), "attempts": int(attempts)} if (
+            LABS[lab].case or LABS[lab].tenant_case or mh
+        ):
             return f"{node} matched the restored state {delay:.3f} s after repair began on poll {attempts}"
         case "svi.restore", _, {"events": [*events]} if LABS[lab].svi and (ran := sum(
             isinstance(event, dict) and event.get("ok") is True and "skipped" not in event for event in events
@@ -1016,6 +1051,8 @@ def observation(check: dict, lab: str, scenario: str | None) -> str | None:
 
 
 def run_step(run: Run, step: dict, produce) -> dict:
+    if LABS[run.lab].multihoming:
+        print(f"Experimental EVPN multihoming ({run.manifest['multihoming']['dataplane']})", flush=True)
     event = {**step, "started_at": now(), "checks": [], "error": None}
     interrupted = None
     try:
