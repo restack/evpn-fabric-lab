@@ -1,5 +1,3 @@
-"""Trace each numbered echo at the access ports and both ends of its VXLAN path."""
-
 from collections import defaultdict
 from pathlib import Path
 from typing import NamedTuple
@@ -125,7 +123,6 @@ def active(m: dict, directory: Path, flow: Flow) -> str:
 
 
 def _check_trace(route: irb.Flow, send: Echo, events: list[Echo], uplinks: dict[Tap, str]) -> list[str]:
-    # Loss can cut the trace short anywhere, but cannot skip an intermediate tap.
     steps = [("request", hop) for hop in route.hops] + [("reply", hop) for hop in reversed(route.hops)]
     errors = []
     if len(events) > len(steps):

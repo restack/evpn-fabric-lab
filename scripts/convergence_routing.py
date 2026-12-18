@@ -1,5 +1,3 @@
-"""Lab 07 isolation, import policy and CE origination faults."""
-
 from __future__ import annotations
 
 import re
@@ -64,8 +62,6 @@ def actions(m: dict, scenario: str, spine: str) -> list[Action]:
 
 
 class _Phase:
-    """Collect existing verifier probes once, without their polling or pass/fail bookkeeping."""
-
     def __init__(self, session):
         self.manifest = session.manifest
         self.vtysh = cache(session.vtysh)

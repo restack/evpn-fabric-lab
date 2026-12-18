@@ -1,5 +1,3 @@
-"""Replay the Lab 07 fault and every state poll against the saved device replies."""
-
 import json
 import math
 from collections import deque
@@ -166,7 +164,6 @@ def check_states(path: Path, manifest: dict, event: dict) -> None:
 
     def commands(wanted, earliest, latest):
         rows = []
-        # FaultRun.act stores relative times rounded to milliseconds.
         previous = round(earliest, 3)
         for command in wanted:
             assert events, command
@@ -188,7 +185,6 @@ def check_states(path: Path, manifest: dict, event: dict) -> None:
         assert {p.name for p in (path / folder / key).iterdir()} == {str(i + 1) for i in range(len(history))}
         first, last = history[0], history[-1]
         if since is None:
-            # Only the baseline poll starts without a corresponding stream mark.
             since = last["end_s"] - check["observed"]["after_s"]
             assert earliest <= since <= first["start_s"]
         previous = earliest
@@ -224,7 +220,6 @@ def check_states(path: Path, manifest: dict, event: dict) -> None:
         _, samples = poll("fault.detect." + goal, measure, injected, repair, inject, fault.EVPN_WITHDRAW_DEADLINE_S)
         histories.append(samples)
     previous = injected
-    # poll_many skips a goal once its first successful sample returns.
     for batch in zip_longest(*histories):
         for sample in batch:
             if sample is not None:

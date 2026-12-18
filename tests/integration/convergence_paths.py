@@ -1,5 +1,3 @@
-"""Replay Lab 07 forwarding evidence for a successful fault injection."""
-
 import json
 import math
 import re

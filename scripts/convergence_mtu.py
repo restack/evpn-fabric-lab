@@ -1,5 +1,3 @@
-"""Correlate the spine's ICMP quote with the oversized VXLAN request on the wire."""
-
 from pathlib import Path
 
 from scripts.convergence import flows, link

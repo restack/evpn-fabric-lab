@@ -1,5 +1,3 @@
-"""Lab 07 peer, path and forwarding evidence for one convergence phase."""
-
 from ipaddress import IPv4Address
 
 from scripts.verify_irb_routes import _counted, _evpn_table, _flag, _row, _sorted, _type5_prefix

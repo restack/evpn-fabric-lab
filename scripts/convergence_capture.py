@@ -1,5 +1,3 @@
-"""Full-length, timestamped Ethernet captures for convergence measurements."""
-
 from __future__ import annotations
 
 import re

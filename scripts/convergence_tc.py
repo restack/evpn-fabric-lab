@@ -1,5 +1,3 @@
-"""Temporary Lab 07 clsact rules and single-hop BFD neighbors."""
-
 from __future__ import annotations
 
 import json

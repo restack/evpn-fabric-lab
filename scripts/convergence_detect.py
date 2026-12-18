@@ -1,5 +1,3 @@
-"""Independent, single-read observations during Lab 07 faults."""
-
 import json
 from ipaddress import IPv4Address
 

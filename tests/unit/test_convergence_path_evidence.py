@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import convergence, convergence_capture as capture, convergence_paths as paths
-from scripts import convergence_state, convergence_timing, fault, fault_convergence, render
+from scripts import convergence_state, convergence_timing, fault, fault_convergence, fault_probe, render
 from scripts.verify_capture import decode_access
 from tests.integration.convergence_paths import check_paths
 from tests.unit.test_convergence_recordings import FIXTURES
@@ -20,8 +20,14 @@ def samples(tmp_path_factory):
     return render.render("07-failure-convergence", "plan", root / "render"), root
 
 
+def pilot_marks(timing, log, dst):
+    marks = timing["marks"]
+    probes = fault_probe.parse_ping(log.read_text(), dst, timing["wall_minus_monotonic_s"])
+    last_reply = max(p.sent_monotonic + p.rtt_s for p in probes if p.rtt_s is not None)
+    return {**marks, "stop_requested": marks["stop"], "stop": max(marks["stop"], last_reply)}
+
+
 def recording(root, manifest, case):
-    """Wrap pilot packets and ping logs in the current runner's evidence format."""
     lab = fault.FaultRun(SimpleNamespace(manifest=manifest, path=root), case.name)
     wire = shutil.copytree(case / "wire", lab.dir / "wire")
     taps = paths.taps(manifest)
@@ -37,12 +43,9 @@ def recording(root, manifest, case):
     flows = convergence.flows(manifest, case.name)
     for name in flows:
         timing = json.loads((case / f"{name}.json").read_text())
-        marks = timing["marks"]
-        # The pilots recorded the signal request, before the last in-flight echo.
-        marks["stop_requested"] = marks["stop"]
-        marks["stop"] += 0.02
         log = lab.dir / f"{name}.log"
         shutil.copy(case / log.name, log)
+        marks = pilot_marks(timing, log, flows[name].dst)
         streams[name] = SimpleNamespace(log=log, marks=marks, exited_early=None,
                                         wall_minus_monotonic=timing["wall_minus_monotonic_s"])
     lab.save("contract.json", {
