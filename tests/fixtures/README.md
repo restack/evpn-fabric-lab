@@ -151,6 +151,18 @@ LC_ALL=C tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --mode='
     faults/active-uplink-down/20261218T153758Z-u06zqj6i
 ```
 
+## Lab 07 spine repair
+
+[`convergence/spine.tar.xz`](convergence/spine.tar.xz) contains the complete spine cut and repair from run `itbe7fb82242` at `0cdb5ee`. Both baseline verifications passed. The [recording test](../unit/test_convergence_recordings.py) replays the measurements and compares the datagram in the ICMP error with the preceding VXLAN packet byte for byte. See [the return path for reply 130](../../labs/07-failure-convergence/measurements.md#what-did-the-spine-lose-on-its-way-back).
+
+To rebuild it with GNU tar, set `run` to the original run directory.
+
+```bash
+LC_ALL=C tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --mode='u=rwX,go=rX' \
+    -cJf tests/fixtures/convergence/spine.tar.xz -C "${run:?set run to the original itbe7fb82242 directory}" \
+    faults/spine-down/20261218T154417Z-49mtga02
+```
+
 ## Lab 07 convergence pilots
 
 [The replay tests](../unit/test_convergence_recordings.py) render Lab 07 offline and replay both ping streams for nine core faults plus `silent-link` and `bfd-link`. Run them with `.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/unit/test_convergence_recordings.py`.

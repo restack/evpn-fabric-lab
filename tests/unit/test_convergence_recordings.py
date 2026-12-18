@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts import convergence, convergence_capture, convergence_mtu, convergence_paths, fault_probe, render
+from scripts import convergence, convergence_capture, convergence_mtu, convergence_paths, fault_probe, render, verify_capture
 from scripts.runtime import CORE_CONVERGENCE, OPTIONAL_CONVERGENCE
 from scripts.verify_capture import decode_access
 from tests.integration import convergence_paths as path_evidence
@@ -27,16 +27,19 @@ def manifest(tmp_path_factory):
     return render.render("07-failure-convergence", "plan", tmp_path_factory.mktemp("render"))
 
 
-def test_cut_uplink_loses_the_reply_on_the_old_path(tmp_path, manifest):
-    scenario = "active-uplink-down"
-    with tarfile.open(FIXTURES / "uplink.tar.xz") as archive:
+def replay_attempt(tmp_path, manifest, filename, scenario):
+    with tarfile.open(FIXTURES / filename) as archive:
         archive.extractall(tmp_path, filter="data")
     folder, = (tmp_path / "faults" / scenario).iterdir()
     checks = json.loads((folder / "checks.json").read_bytes())
     event = {"phase": "inject", "passed": True, "scenario": scenario, "checks": checks}
     path_evidence.check_paths(tmp_path, manifest, event)
     convergence_states.check_states(tmp_path, manifest, event)
+    return folder
 
+
+def test_cut_uplink_loses_the_reply_on_the_old_path(tmp_path, manifest):
+    folder = replay_attempt(tmp_path, manifest, "uplink.tar.xz", "active-uplink-down")
     before, lost, recovered = json.loads((folder / "probe.paths.json").read_bytes())[22:25]
     assert [(r["seq"], r["req_spine"], r["reply_spine"]) for r in (before, lost, recovered)] == [
         (23, "spine1", "spine1"), (24, "spine2", "spine1"), (25, "spine2", "spine2"),
@@ -46,6 +49,27 @@ def test_cut_uplink_loses_the_reply_on_the_old_path(tmp_path, manifest):
     assert measured["lost_seqs"] == [[24, 24]]
     assert measured["recovered"]["seq"] == 25
     assert measured["recovery_s"] == pytest.approx(0.169075, abs=1e-6)
+
+
+def test_spine_repair_loses_requests_then_an_encapsulated_reply(tmp_path, manifest):
+    folder = replay_attempt(tmp_path, manifest, "spine.tar.xz", "spine-down")
+    result = json.loads((folder / "probe.json").read_bytes())["result"]
+    assert result["fault"][2]["lost"] == 0
+    repair = result["repair"][2]
+    assert repair["lost_seqs"] == [[118, 130]] and repair["recovered"]["seq"] == 131
+    assert repair["recovery_s"] == pytest.approx(1.471738, abs=1e-6)
+    paths = json.loads((folder / "probe.paths.json").read_bytes())
+    assert paths[116]["reply_spine"] == "spine2"
+    assert all(row["request"] == ["leaf1-eth3", "leaf1-eth1"] and not row["reply"] for row in paths[117:129])
+    last = paths[129]
+    assert last["delivered"] and last["reply"] == ["leaf2-eth3", "leaf2-eth1"]
+    assert not last["replies_s"] and paths[130]["reply_spine"] == "spine1"
+    frames = verify_capture.frames((folder / "wire/leaf2-eth1.pcap").read_bytes())
+    index = last["reply_frames"][-1] - 1
+    reply = verify_capture._ethernet(frames[index]).payload
+    error = verify_capture._ipv4(verify_capture._ethernet(frames[index + 1]).payload)
+    assert (error.src, error.dst, error.proto) == ("10.0.0.4", "10.254.0.12", 1)
+    assert error.payload[:2] == bytes([3, 0]) and error.payload[8:] == reply
 
 
 @pytest.mark.parametrize("scenario", CORE_CONVERGENCE + OPTIONAL_CONVERGENCE)

@@ -22,6 +22,31 @@ tar -xOJf "$archive" "$trial/probe.paths.json" |
 
 Request 24 already used the surviving spine. Leaf2 sent the reply toward spine1. The last observation was frame 47 in `wire/leaf2-eth1.pcap`. No copy reached leaf1. Reply 25 began the recovery streak **169 ms after injection**. The control flow received all 128 replies.
 
+## What did the spine lose on its way back?
+
+In run `itbe7fb82242`, A received all 92 replies during the spine1 outage. Bringing the links back cost 13 replies. The runner started restoring them just before sending request 117.
+
+| Sequence | Last request observation | Last reply observation |
+| --- | --- | --- |
+| 117 | At B via spine2 | At A via spine2 |
+| 118–129 | Leaving leaf1 toward spine1 | None |
+| 130 | At B via spine1 | Leaving leaf2 toward spine1 |
+| 131 | At B via spine1 | At A via spine1 |
+
+Reply 130 left leaf2 in frame 54. In frame 55, spine1 (`10.0.0.4`) returned ICMP network unreachable to leaf2. The error quotes the entire 198-byte IPv4 datagram carrying that reply to leaf1's VTEP. It explains the loss of reply 130. The earlier 12 missing requests have no such quote in these captures.
+
+Read the [spine recording](../../tests/fixtures/README.md#lab-07-spine-repair) from the repository root with GNU tar and TShark.
+
+```bash
+archive=tests/fixtures/convergence/spine.tar.xz
+trial=faults/spine-down/20261218T154417Z-49mtga02
+tar -xOJf "$archive" "$trial/wire/leaf2-eth1.pcap" |
+  tshark -n -r - -Y 'frame.number == 54 || frame.number == 55' -T fields \
+    -e frame.number -e ip.src -e ip.dst -e icmp.type -e icmp.code -e icmp.seq
+```
+
+Frame 55 has two ICMP headers. Type 3, code 0 is the error. Type 0 belongs to the quoted echo reply, sequence 130. Reply 131 began sustained forwarding 1.472 seconds after the first repair command. Run `itc569357c09` lost the same sequences and recovered in 1.487 seconds. Sequence numbers can change on a new run.
+
 ## MTU pilot
 
 The first CLI trial (`f74dd16b75a3`) counted 82 transmissions and 81 replies on the small A-to-B control. Sequence 62 was missing from leaf1's access capture. The path check failed even though the large packets stopped at the reduced MTU and the control's other packets succeeded. All 127 checks passed after repair.
