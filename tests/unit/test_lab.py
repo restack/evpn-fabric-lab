@@ -556,6 +556,91 @@ def test_cli_distinguishes_a_tenant_outage_from_vtep_control_delivery(host, monk
     assert "leaf1 lost 0/24 VTEP control probes after repair" in output
 
 
+A, B = "192.168.10.11", "192.168.10.12"
+VTEPS = ["10.254.0.11", "10.254.0.12"]
+UPLINKS = ["eth1", "eth2"]
+SEQS = [[24151, seq] for seq in (1, 2, 3, 4)]
+LIVE = {"requests": {"eth1": 4, "eth2": 4}}
+ARP = {"tap": "eth3", "arp_requests": {"from": A, "for": B, "count": "at least 1"},
+       "replies": {"to": A, "kinds": ["arp-reply", "icmp-echo-reply"], "count": 0}}
+NO_VXLAN = {"taps": UPLINKS, "outer_src": VTEPS[0], "vxlan_from": {"mac": "02:00:00:00:10:11", "ip": A, "vni": "any"},
+            "frames": 0, "requires": "fault.wire.uplinks-live"}
+ARRIVES = {"taps": UPLINKS, "echo_requests": {"outer": VTEPS, "vni": 10010, "inner": [A, B]}, "count": "at least 1"}
+NOT_DELIVERED = {"tap": "eth3", "frames_from": {"mac": "02:00:00:00:10:11", "ip": A}, "frames": 0,
+                 "tap_alive": {"reverse_requests": [B, A], "probes": "one identifier with sequences 1 to 4"}}
+REVERSE = {"access": "eth3", "uplinks": UPLINKS, "requests": [B, A],
+           "each_encapsulated": {"outer": VTEPS[::-1], "vni": 10011}}
+LARGE = {"tap": "eth3", "echo_requests": {"from": A, "to": B, "inner_len": 1500, "inner_df": True}, "count": "at least 1"}
+FRAG_NEEDED = [{"next_hop_mtu": 1450, "quoted_id": 11062, "quoted_seq": seq} for seq in range(23, 26)]
+NOTHING_LARGE = {"taps": UPLINKS, "outer_len_over": 1500, "frames": 0, "fragments": 0, "requires": "fault.wire.uplinks-live"}
+SMALL = {"ping": {"from": A, "to": B, "payload": 120, "received": 4}, "vxlan": {"taps": UPLINKS, "vni": 10010}}
+WIRE = {
+    "flood-entry-down": (
+        [("leaf1", "uplinks-live", {}, LIVE),
+         ("leaf1", "arp-unanswered", ARP, {"arp_requests": 8, "replies": 0}),
+         ("leaf1", "no-vxlan-from-host", NO_VXLAN, {"frames": 0, "unreadable": 0, "uplinks_live": True})],
+        [f"leaf1 captured 8 ARP requests from {A} for {B} on eth3 and no answer",
+         f"leaf1 sent no VXLAN frame from {A} on live uplinks eth1, eth2"],
+    ),
+    "vni-mismatch": (
+        [("leaf2", "baseline-vni-arrives", ARRIVES, {"echo_requests": 77}),
+         ("leaf2", "not-delivered", NOT_DELIVERED, {"frames": 0, "reverse_requests": SEQS}),
+         ("leaf2", "reverse-vni", REVERSE, {"at_access": SEQS, "encapsulated": SEQS, "missing": []})],
+        [f"leaf2 received 77 echo requests from {A} to {B} in VNI 10010 on eth1, eth2",
+         f"leaf2 captured 0 frames from {A} and 4 echo requests from {B} on eth3"],
+    ),
+    "mtu-too-small": (
+        [("leaf1", "uplinks-live", {}, LIVE),
+         ("leaf1", "large-requests", LARGE, {"requests": 3, "frag_needed": FRAG_NEEDED, "frag_needed_unmatched": 0}),
+         ("leaf1", "nothing-large-crosses", NOTHING_LARGE, {"frames": 0, "fragments": 0, "uplinks_live": True}),
+         ("leaf1", "small-delivered", SMALL, {"received": 4, "requests": SEQS, "replies": SEQS, "without_outer_df": 0})],
+        [f"leaf1 captured 3 DF echo requests of 1500 bytes from {A} to {B} on eth3, "
+         "and 3 ICMP fragmentation-needed errors quoting them advertised MTU 1450",
+         "leaf1 captured no packet over 1500 bytes and no fragment on live uplinks eth1, eth2"],
+    ),
+}
+
+
+def wire_check(node, name, expected, observed):
+    return {"id": f"fault.wire.{name}", "passed": True, "node": node, "evidence": f"fault.wire.{name}.json",
+            "expected": expected, "observed": observed}
+
+
+def fault_lines(monkeypatch, capsys, scenario, checks):
+    monkeypatch.setenv("LAB", "02-static-vxlan")
+    assert lab.main(["up", "--run-id", "demo"]) == 0
+    use_modules(monkeypatch, fault=lambda run, name: [wire_check(*check) for check in checks])
+    assert lab.main(["fault", "--scenario", scenario]) == 0
+    return [line[2:] for line in capsys.readouterr().out.splitlines() if line.startswith("  ")]
+
+
+@pytest.mark.parametrize("scenario", sorted(WIRE))
+def test_cli_explains_where_static_fault_packets_stopped(host, monkeypatch, capsys, scenario):
+    checks, lines = WIRE[scenario]
+    assert fault_lines(monkeypatch, capsys, scenario, checks) == lines
+
+
+def test_cli_claims_no_icmp_error_when_none_was_recorded(host, monkeypatch, capsys):
+    observed = {"requests": 3, "frag_needed": [], "frag_needed_unmatched": 2}
+    lines = fault_lines(monkeypatch, capsys, "mtu-too-small", [("leaf1", "large-requests", LARGE, observed)])
+    assert lines == [f"leaf1 captured 3 DF echo requests of 1500 bytes from {A} to {B} on eth3"]
+
+
+@pytest.mark.parametrize("name, expected, observed", [
+    ("arp-unanswered", ARP, {"arp_requests": 8}),
+    ("arp-unanswered", ARP, {"arp_requests": 8, "replies": 1}),
+    ("no-vxlan-from-host", NO_VXLAN, {"frames": 0, "unreadable": 0, "uplinks_live": False}),
+    ("baseline-vni-arrives", {**ARRIVES, "echo_requests": {"outer": VTEPS, "inner": [A, B]}}, {"echo_requests": 77}),
+    ("not-delivered", NOT_DELIVERED, {"frames": 1, "reverse_requests": SEQS}),
+    ("large-requests", {**LARGE, "echo_requests": {**LARGE["echo_requests"], "inner_df": False}},
+     {"requests": 3, "frag_needed": [], "frag_needed_unmatched": 0}),
+    ("large-requests", LARGE, {"requests": 3, "frag_needed": [{"quoted_id": 11062, "quoted_seq": 23}]}),
+    ("nothing-large-crosses", NOTHING_LARGE, {"frames": 0, "uplinks_live": True}),
+])
+def test_cli_prints_no_static_fault_line_from_incomplete_records(host, monkeypatch, capsys, name, expected, observed):
+    assert fault_lines(monkeypatch, capsys, "flood-entry-down", [("leaf1", name, expected, observed)]) == []
+
+
 def test_verify_refuses_a_run_whose_containers_are_gone(host, monkeypatch, capsys):
     assert lab.main(["up", "--run-id", "demo"]) == 0
     calls = use_modules(monkeypatch)

@@ -429,15 +429,15 @@ def well_formed(check) -> bool:
 
 def observation(check: dict) -> str | None:
     node = check["node"]
-    match check["id"], check["observed"]:
-        case "underlay.kernel-ecmp", {"nexthops": hops}:
+    match check["id"], check["expected"], check["observed"]:
+        case "underlay.kernel-ecmp", _, {"nexthops": hops}:
             paths = ", ".join(f"{ip} on {dev}" for ip, dev in hops)
             return f"{node} reaches {check['expected']['prefix']} via {paths}"
-        case "overlay.vxlan-capture", {"vxlan_packets": counts}:
+        case "overlay.vxlan-capture", _, {"vxlan_packets": counts}:
             vni = check["expected"]["flows"][0]["vni"]
             totals = ", ".join(f"{count} on {dev}" for dev, count in counts.items())
             return f"{node} captured VXLAN traffic for VNI {vni} ({totals})"
-        case "static.vxlan-capture", {
+        case "static.vxlan-capture", _, {
             "ping": {"src": src, "dst": dst, "size": size}, "paired": paired, "vnis": [vni], "fragments": [], "echoes": echoes
         }:
             outer = check["expected"]["request"]
@@ -446,18 +446,18 @@ def observation(check: dict) -> str | None:
                 f"{node} paired {len(paired)} echoes from {src} to {dst} in VNI {vni} on UDP {outer['dport']}, "
                 f"{size}-byte payloads in unfragmented {outer['outer_len']}-byte outer IPv4 packets (requests/replies {legs})"
             )
-        case "fault.uplink.in-use", {"carrier": dev}:
+        case "fault.uplink.in-use", _, {"carrier": dev}:
             return f"{node} sent requests on {dev} before injection"
-        case "fault.uplink.survivor", {"carrier": dev}:
+        case "fault.uplink.survivor", _, {"carrier": dev}:
             return f"{node} sent requests and received replies on {dev} during the fault"
-        case "fault.forwarding.restored", {"uplinks": members}:
+        case "fault.forwarding.restored", _, {"uplinks": members}:
             counts = ", ".join(
                 f"{dev} ({row['answered']}/{row['requests_out']})" for dev, row in sorted(members.items())
             )
             return f"{node} matched VTEP replies after repair for requests sent via {counts}"
-        case "fault.evpn.surviving-path", {"value": [[peer, vtep]]}:
+        case "fault.evpn.surviving-path", _, {"value": [[peer, vtep]]}:
             return f"{node} retained the path from {peer} with next hop {vtep}"
-        case "fault.probe.fault" | "fault.probe.repair" | "fault.control.fault" | "fault.control.repair", {
+        case "fault.probe.fault" | "fault.probe.repair" | "fault.control.fault" | "fault.control.repair", _, {
             "lost": lost, "probes": count, "duplicates": duplicates
         } as window:
             phase = "during the fault" if check["id"].endswith(".fault") else "after repair"
@@ -466,6 +466,36 @@ def observation(check: dict) -> str | None:
             if window.get("recovered") and window.get("recovery_s") is not None:
                 line += f", first sustained reply after {window['recovery_s']:.3f} s"
             return line
+        case "fault.wire.arp-unanswered", {"tap": tap, "arp_requests": {"from": src, "for": dst}}, {
+            "arp_requests": int(asks), "replies": 0
+        }:
+            return f"{node} captured {asks} ARP requests from {src} for {dst} on {tap} and no answer"
+        case "fault.wire.no-vxlan-from-host", {"taps": [*taps], "vxlan_from": {"ip": src}}, {
+            "frames": 0, "unreadable": 0, "uplinks_live": True
+        }:
+            return f"{node} sent no VXLAN frame from {src} on live uplinks {', '.join(taps)}"
+        case "fault.wire.baseline-vni-arrives", {"taps": [*taps], "echo_requests": {"vni": vni, "inner": [src, dst]}}, {
+            "echo_requests": int(count)
+        }:
+            return f"{node} received {count} echo requests from {src} to {dst} in VNI {vni} on {', '.join(taps)}"
+        case "fault.wire.not-delivered", {"tap": tap, "frames_from": {"ip": src}, "tap_alive": {"reverse_requests": [peer, _]}}, {
+            "frames": 0, "reverse_requests": [*alive]
+        }:
+            return f"{node} captured 0 frames from {src} and {len(alive)} echo requests from {peer} on {tap}"
+        case "fault.wire.large-requests", {
+            "tap": tap, "echo_requests": {"from": src, "to": dst, "inner_len": size, "inner_df": True}
+        }, {"requests": int(count), "frag_needed": [*errors]} if all(
+            isinstance(error, dict) and "next_hop_mtu" in error for error in errors
+        ):
+            line = f"{node} captured {count} DF echo requests of {size} bytes from {src} to {dst} on {tap}"
+            if errors:
+                mtus = ", ".join(str(mtu) for mtu in sorted({error["next_hop_mtu"] for error in errors}))
+                line += f", and {len(errors)} ICMP fragmentation-needed errors quoting them advertised MTU {mtus}"
+            return line
+        case "fault.wire.nothing-large-crosses", {"taps": [*taps], "outer_len_over": size}, {
+            "frames": 0, "fragments": 0, "uplinks_live": True
+        }:
+            return f"{node} captured no packet over {size} bytes and no fragment on live uplinks {', '.join(taps)}"
     return None
 
 
