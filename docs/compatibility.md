@@ -147,6 +147,32 @@ In a separate disposable deployment at `618f2fd`, run `e3030939`, both hosts use
 
 This records duplicate detection on the pinned build. It does not test a controlled MAC move or prove traffic was blocked. Normal verification leaves the host MACs unchanged.
 
+## What changed with symmetric IRB?
+
+The [Lab 04 walkthrough](../labs/04-symmetric-irb/README.md) ran on revision `ffe3438`. Case A (`a1797591592`) and case B (`b1797591689`) routed 1,500-byte requests through VNI 50001. Each capture matched the same ICMP identifier and sequence on ingress, inside VXLAN and on egress. The router MACs replaced the host and gateway MACs inside the tunnel, and the inner TTL fell from 64 to 63 to 62. In case C (`c1797591795`), the two host MACs and TTL 64 crossed VNI 10010 unchanged. See the [packet and route examples](concepts/symmetric-irb.md).
+
+| Fault | Lost during fault | Lost after settling | Control loss | Lost during repair | First sustained reply |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `l3vni-unbind` | 39/39 | 29/29 | 0/39 | 2/22 | 0.286 s |
+| `l3rt-mismatch` | 38/39 | 29/29 | 0/39 | 1/21 | 0.148 s |
+| `type5-withdraw` | 38/39 | 29/29 | 0/39 | 3/23 | 0.389 s |
+
+The settled window starts one second after the last injection command finishes. All three controls also stayed up during repair. The last column measures forwarding from the start of repair. The runner checked both leaves' full running configurations against their pre-fault copies. In case B it also compared border1 and ce1. All eight pairs matched.
+
+### When did the route disappear?
+
+In the Type 5 run the withdrawal command started 2.153 seconds into A's probe stream. Ce1 finished removing the network at 2.188 seconds. A received its first ICMP host-unreachable reports from border1 (`10.1.0.0`) at 2.312 seconds and leaf1 (`192.168.10.1`) at 2.520 seconds. The second state poll finished 0.363 seconds after the command ended. By then both leaves had lost the external route and retained the internal host routes.
+
+The poll time includes reading several routers. It bounds when the runner observed the change. The exact route deletion times are unknown. Compare `fault.state.during` and `fault.state.after` in `checks.json` with `first_error_by_source` in `probe.json`. Error arrivals use the probe clock. The estimated send time can differ from the true send time by a millisecond or more.
+
+### What does the second CE filter stop?
+
+In a separate case B deployment (`i4b101621cd` at `200525d`), ce1 first sent three full-size requests from `203.0.113.1` to A. All three returned. Allowing both /24s into border1's VRF still left just `203.0.113.0/24` in leaf1's Type 5 and tenant forwarding tables. Removing the export filter on `advertise ipv4 unicast` put both /24s in both tables. Restoring that filter removed the second route while the inbound policy still allowed both. After restoring the original inbound policy, all 113 checks passed again.
+
+### Why capture for eight seconds?
+
+The timer starts before opening the first tap. The last stimulus must finish before eight seconds elapse. The longest A-to-B test on four taps took 0.621 seconds. The external test on five taps took up to 3.243 seconds, including the unanswered pings and two VTEP probes. The gateway test on six taps took 3.443 seconds. The remaining time allows for slower tap startup and scheduling. Each check requires complete captures. In the external and gateway tests a pinned VTEP request must also appear on every monitored uplink. ECMP can return the reply on a different port.
+
 ## Does a successful gateway ping prove the gateway is local?
 
 In two extra [Lab 04 case C](../labs/04-symmetric-irb/README.md#case-c--stretch-one-subnet-across-both-leaves) deployments, A moved from leaf1 to leaf2 with its IP, MAC and ARP cache intact. Each deployment gave A an extra port. The two ports were isolated on a host bridge. Only one leaf connected A to VLAN 10 at a time. Before the move, A learned `192.168.10.1` at `02:00:00:00:00:0a` on leaf1.
