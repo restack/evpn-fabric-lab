@@ -11,6 +11,7 @@ from scripts.fault import PHASES
 from scripts.fault_probe import assess, parse_ping
 from scripts.lab import check_identity, digest, input_files, now, open_run, require_running, write_json
 from scripts.verify_capture import frames
+from tests.integration import lab03
 
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.skipif(
@@ -210,9 +211,9 @@ def check_static_verify(path, manifest, event):
         assert status["complete"] and len(frames(saved[f"{port}.pcap"].read_bytes())) == status["frames"], (port, status)
 
 
-def replay_streams(path, manifest, checks):
+def replay_streams(path, manifest, checks, streams=STREAMS):
     phases, stopped = [], {"ping_exit_before_stop": None}
-    for flow, (peer, field, outcome) in STREAMS.items():
+    for flow, (peer, field, outcome) in streams.items():
         evidence = checks[f"fault.{flow}.clock"]["evidence"]
         stream = json.loads((path / evidence).read_text())
         log, timing = (path / stream["log"]).read_text(errors="replace"), stream["timing"]
@@ -263,6 +264,9 @@ def check_evidence(path, scenarios, verify_count):
     manifest = json.loads((path / "manifest.json").read_text())
     assert [event["command"] for event in events[:verify_count]] == ["verify"] * verify_count
     assert all(event["passed"] and event["checks"] for event in events)
+    evpn = manifest["lab"] == lab03.LAB
+    if evpn:
+        lab03.check_cold(path, manifest, events[0])
     assert [(event["scenario"], event["phase"]) for event in events[verify_count:]] == [
         (scenario, phase) for scenario in scenarios for phase in ("pre", "inject", "post")
     ]
@@ -274,8 +278,15 @@ def check_evidence(path, scenarios, verify_count):
             assert {"fault.inject", "fault.restore"} <= {check["id"] for check in event["checks"]}, event["scenario"]
             if manifest["overlay"] == "static":
                 check_static_fault(path, manifest, event)
+            elif evpn:
+                replay_streams(path, manifest, {c["id"]: c for c in event["checks"]}, lab03.streams(event["scenario"]))
+                lab03.check_fault(path, manifest, event)
         elif manifest["overlay"] == "static":
             check_static_verify(path, manifest, event)
+        elif evpn:
+            lab03.check_verify(path, manifest, event, learn=event["command"] == "verify")
+    if evpn:
+        lab03.check_repeats(events)
     [snapshot] = (path / "collect").iterdir()
     metadata = json.loads((snapshot / "metadata.json").read_text())
     assert metadata["input_hash"] == metadata["input_hash_now"]
@@ -316,12 +327,16 @@ def test_deploy_faults_and_clean_redeploy(lab, slug, scenarios):
             make("up", reject=True)
             assert resources(name)[0] == nodes
             origin_trial = lab == "00-compatibility" and not faults
+            repeat = lab == lab03.LAB and not faults
             if origin_trial:
                 check_origin_withdrawal(path, make)
             elif lab == "02-static-vxlan" and not faults:
                 check_static_fdb(path, make)
             else:
-                make("verify")
+                if lab == lab03.LAB:
+                    lab03.record_cold(path)
+                for _ in range(2 if repeat else 1):
+                    make("verify")
             for scenario in faults:
                 make("fault", f"SCENARIO={scenario}")
                 assert any((path / "faults" / scenario).glob("*"))
@@ -336,6 +351,6 @@ def test_deploy_faults_and_clean_redeploy(lab, slug, scenarios):
         assert not Path(f"/etc/ssh/ssh_config.d/clab-{name}.conf").exists()
         make("down")
         assert not any(resources(name))
-        cycles.append((path, faults, 2 if origin_trial else 1))
+        cycles.append((path, faults, 2 if origin_trial or repeat else 1))
         for cycle in cycles:
             check_evidence(*cycle)

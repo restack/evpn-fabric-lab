@@ -4,6 +4,7 @@ import pytest
 
 from scripts.fault_probe import INTERVAL_S, assess, parse_ping
 from scripts.render import render
+from tests.integration import lab03
 from tests.integration import test_labs as labs
 from tests.unit.test_fault_probe import DST, ping_log
 
@@ -14,6 +15,7 @@ LOST = {"probe": range(27, 82), "control": ()}
 PHASES = {"inject": 3.0738, "injected": 3.0991, "repair": 8.2829, "repaired": 8.3104}
 LAST_SEQ, LAST_SENT_AFTER_STOP_S = 120, 0.0003
 EXPECT = {flow: outcome for flow, (_, _, outcome) in labs.STREAMS.items()}
+L2_SCENARIOS = ("imet-withdraw", "rt-mismatch", "vtep-withdraw")
 
 
 @pytest.fixture(scope="module")
@@ -26,12 +28,13 @@ def marks():
     return {flow: {"start": start, **shared, "stop": start + STOPS[flow], "drift": 1e-06} for flow, start in STARTS.items()}
 
 
-def record(path, manifest, measured, expect=EXPECT):
+def record(path, manifest, measured, expect=EXPECT, streams=labs.STREAMS):
     checks = {}
-    for flow, (peer, field, _) in labs.STREAMS.items():
+    for flow, (peer, field, outcome) in streams.items():
         dst = manifest["nodes"][peer][field]
         first_sent = STARTS[flow] + STOPS[flow] + LAST_SENT_AFTER_STOP_S - (LAST_SEQ - 1) * INTERVAL_S
-        log = ping_log(LAST_SEQ, lost=LOST[flow], t0=CLOCKS[flow] + first_sent).replace(DST, dst)
+        lost = LOST["probe"] if outcome == "outage" else ()
+        log = ping_log(LAST_SEQ, lost=lost, t0=CLOCKS[flow] + first_sent).replace(DST, dst)
         result = assess(parse_ping(log, dst, CLOCKS[flow]), measured[flow], expect[flow])
         timing = {"wall_minus_monotonic_s": CLOCKS[flow], "marks": measured[flow], "expect": expect[flow]}
         (path / f"{flow}.log").write_text(log)
@@ -117,3 +120,18 @@ def test_a_stream_judged_by_another_outcome_fails(tmp_path, manifest, expect):
     checks = record(tmp_path, manifest, marks(), expect=expect)
     with pytest.raises(AssertionError):
         labs.replay_streams(tmp_path, manifest, checks)
+
+
+@pytest.fixture(scope="module")
+def evpn_manifest(tmp_path_factory):
+    return render(lab03.LAB, "t", tmp_path_factory.mktemp("render"))
+
+
+@pytest.mark.parametrize("scenario", L2_SCENARIOS)
+def test_lab03_streams_replay_against_their_own_control_and_outcome(tmp_path, evpn_manifest, scenario):
+    streams = lab03.streams(scenario)
+    checks = record(tmp_path, evpn_manifest, marks(), {flow: outcome for flow, (_, _, outcome) in streams.items()}, streams)
+    labs.replay_streams(tmp_path, evpn_manifest, checks, streams)
+    for other in set(L2_SCENARIOS) - {scenario}:
+        with pytest.raises(AssertionError):
+            labs.replay_streams(tmp_path, evpn_manifest, checks, lab03.streams(other))
