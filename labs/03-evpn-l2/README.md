@@ -86,9 +86,11 @@ docker exec "$leaf1" vtysh -c 'show evpn mac vni 10010'
 docker exec "$leaf1" bridge fdb show dev vx0
 ```
 
-Compare the `IMET Type 3` and `HER flood entry` lines in the output. Both must name the same VTEP, `10.254.0.12`. The first lists the two reflectors. The second identifies the tunnel device `vx0` and VNI 10010.
+Compare the `IMET Type 3` and `HER flood entry` lines in the output. Both must name the same VTEP, `10.254.0.12`. The first lists the two reflectors. The second identifies the tunnel device `vx0` and VNI 10010. In the [saved Type 3 paths](../../docs/concepts/evpn-route-types.md), the PMSI tunnel ID and label identify that VTEP and VNI.
 
-Once both leaves have their flood rows, the verifier captures A's first ARP request for B on leaf1's access port and both uplinks, followed by five full-size echoes. After the hosts ping each other, leaf1 holds the MAC-only route `[2]:[0]:[48]:[02:00:00:00:10:12]` with two paths, RT `65530:10010` and next hop `10.254.0.12`. Zebra reports B as remote. The FDB has B's row with `dst 10.254.0.12` and `extern_learn`. A second row for B carries `vlan 10` and `master br0`.
+Once both leaves have their flood rows, the verifier listens on leaf1's access port and both uplinks for A's first ARP request for B, followed by five full-size echoes. A flow can use just one uplink.
+
+After the hosts ping each other, leaf1 holds the MAC-only route `[2]:[0]:[48]:[02:00:00:00:10:12]`. Both paths carry VNI 10010, RT `65530:10010` and next hop `10.254.0.12`. Zebra reports B as remote with `isDuplicate` set to `false`. The FDB has B's row with `dst 10.254.0.12` and `extern_learn`. A second row for B carries `vlan 10` and `master br0`.
 
 With the L2 checks passed, `make verify` adds a temporary switched virtual interface (SVI) named `vlan10` on each leaf. Leaf1 uses `192.168.10.2/24` and leaf2 uses `192.168.10.3/24`. Each host pings its local SVI, so each leaf learns its own host's IP binding and advertises a MAC/IP route. A resolves B twice more, once with the SVIs up and once with [`neigh_suppress`](https://man7.org/linux/man-pages/man8/bridge.8.html) on `vx0`. Verification then turns suppression off and deletes the SVIs. The MAC/IP routes must disappear while both MAC-only paths remain.
 
