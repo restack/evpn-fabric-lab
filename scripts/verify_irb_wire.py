@@ -304,7 +304,8 @@ def _probe(session: Session, window: Window, expected: dict) -> tuple[bool, Any]
 
 
 def _capture(session: Session, taps: tuple[Tap, ...],
-             stimulate: Callable[[], dict[str, dict]]) -> tuple[dict[Tap, list], dict]:
+             stimulate: Callable[[], dict[str, dict]], *,
+             decoder: Callable[[bytes, Tap], dict | None] | None = None) -> tuple[dict[Tap, list], dict]:
     seen, statuses = {}, {}
 
     def save(tap: Tap, capture: Capture) -> None:
@@ -313,7 +314,7 @@ def _capture(session: Session, taps: tuple[Tap, ...],
         session.save(tap.node, f"{tap.iface}.log", log)
         records, status = capture_frames_and_status(capture.listening, pcap, log)
         decode = decode_wire if tap.uplink else decode_access
-        seen[tap] = [decode(record, with_ttl=True) for record in records]
+        seen[tap] = [decoder(record, tap) if decoder else decode(record, with_ttl=True) for record in records]
         session.save(tap.node, f"{tap.iface}.json", json.dumps(seen[tap], indent=2) + "\n")
         statuses[tap.name] = {**status, "malformed": seen[tap].count(None)}
 
