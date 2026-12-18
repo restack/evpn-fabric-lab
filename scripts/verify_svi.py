@@ -6,13 +6,12 @@ import json
 import re
 import secrets
 import signal
-import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from scripts.runtime import Interrupted
+from scripts.runtime import Interrupted, handling, interrupt
 from scripts.verify_overlay import _path, _reflected, reflected_paths
 from scripts.verify_underlay import PING_COUNT, node_links, nodes, ping
 
@@ -44,7 +43,7 @@ class Step(NamedTuple):
 def checks(session: Session) -> list[dict]:
     stage = Stage(session)
     try:
-        with _handling(_interrupt, signal.SIGTERM):
+        with handling(interrupt, signal.SIGTERM):
             stage.run()
     except KeyboardInterrupt as exc:
         raise Interrupted(stage.results) from exc
@@ -83,7 +82,7 @@ class Stage:
             self.once("svi.error", ",".join(self.leaves), "the SVI stage runs to completion", lambda: (False, message))
         finally:
             deferred: list[int] = []
-            with _handling(lambda signum, frame: deferred.append(signum), signal.SIGINT, signal.SIGTERM):
+            with handling(lambda signum, frame: deferred.append(signum), signal.SIGINT, signal.SIGTERM):
                 for leaf in self.events:
                     self.record_setup(leaf)
                 self.restore()
@@ -518,20 +517,3 @@ def _bounded(session: Session) -> Iterator[None]:
         yield
     finally:
         session.deadline = saved
-
-
-def _interrupt(signum: int, frame: object) -> None:
-    raise KeyboardInterrupt(f"signal {signum}")
-
-
-@contextmanager
-def _handling(handler: Callable[[int, object], object], *signums: int) -> Iterator[None]:
-    if threading.current_thread() is not threading.main_thread():
-        yield
-        return
-    previous = {signum: signal.signal(signum, handler) for signum in signums}
-    try:
-        yield
-    finally:
-        for signum, old in previous.items():
-            signal.signal(signum, old)

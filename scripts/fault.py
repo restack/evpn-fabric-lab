@@ -5,10 +5,8 @@ import json
 import re
 import secrets
 import signal
-import threading
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -16,7 +14,7 @@ from scripts import fault_parse as parse
 from scripts import fault_probe as probe
 from scripts import fault_static as static
 from scripts import fault_wire
-from scripts.runtime import LABS, Interrupted
+from scripts.runtime import LABS, Interrupted, handling, interrupt
 from scripts.verify_static import ICMP_IPV4_HEADERS, VXLAN_IPV4_OVERHEAD, ZERO_MAC
 
 if TYPE_CHECKING:
@@ -479,23 +477,6 @@ SCENARIOS: dict[str, Callable[[FaultRun], Plan | None]] = {
 }
 
 
-def _interrupt(signum, frame):
-    raise KeyboardInterrupt(f"signal {signum}")
-
-
-@contextmanager
-def _handling(handler: Callable[[int, object], object], *signums: int) -> Iterator[None]:
-    if threading.current_thread() is not threading.main_thread():
-        yield
-        return
-    previous = {signum: signal.signal(signum, handler) for signum in signums}
-    try:
-        yield
-    finally:
-        for signum, old in previous.items():
-            signal.signal(signum, old)
-
-
 def _inject(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan) -> None:
     stream = streams["probe"]
     stopped = [name for name, s in streams.items() if s.proc.poll() is not None]
@@ -523,7 +504,7 @@ def _inject(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan) -> None
                 s.wait_streak(stream.marks["injected"], probe.SUSTAINED_REPLIES, deadline)
     finally:
         deferred: list[int] = []
-        with _handling(lambda signum, frame: deferred.append(signum), signal.SIGINT, signal.SIGTERM):
+        with handling(lambda signum, frame: deferred.append(signum), signal.SIGINT, signal.SIGTERM):
             lab.since = stream.mark("repair")
             first = len(lab.events)
             undo = [(a.node, a.restore, a.owned) for a in reversed(applied)]
@@ -547,7 +528,7 @@ def _inject(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan) -> None
 
 def _record(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan | None) -> None:
     deferred: list[int] = []
-    with _handling(lambda signum, frame: deferred.append(signum), signal.SIGINT, signal.SIGTERM):
+    with handling(lambda signum, frame: deferred.append(signum), signal.SIGINT, signal.SIGTERM):
         for name, s in streams.items():
             try:
                 s.stop()
@@ -583,7 +564,7 @@ def fault(run: Run, scenario: str) -> list[dict]:
     streams: dict[str, probe.Stream] = {}
     plan = None
     try:
-        with _handling(_interrupt, signal.SIGTERM):
+        with handling(interrupt, signal.SIGTERM):
             try:
                 node, src, dst = lab.probe
                 streams["probe"] = probe.Stream(run, node, src, dst, lab.dir / "probe.log", lab.payload, lab.pmtu)

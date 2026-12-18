@@ -3,7 +3,11 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import signal
 import subprocess
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -42,6 +46,23 @@ class Interrupted(KeyboardInterrupt):
     def __init__(self, checks: list[dict]) -> None:
         super().__init__("interrupted")
         self.checks = checks
+
+
+def interrupt(signum: int, frame: object) -> None:
+    raise KeyboardInterrupt(f"signal {signum}")
+
+
+@contextmanager
+def handling(handler: Callable[[int, object], object], *signums: int) -> Iterator[None]:
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = {signum: signal.signal(signum, handler) for signum in signums}
+    try:
+        yield
+    finally:
+        for signum, old in previous.items():
+            signal.signal(signum, old)
 
 
 def check_lab(lab: str) -> str:
