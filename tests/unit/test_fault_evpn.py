@@ -346,6 +346,8 @@ def drop_valid(table):
     ("leaf1", "show evpn vni 10010 json", drop("numRemoteVteps"), "leaf1 `show evpn vni 10010 json`: KeyError: 'numRemoteVteps'"),
     ("leaf1", "show evpn vni 10010 json", drop("remoteVteps"), "KeyError: 'remoteVteps'"),
     ("leaf1", "show evpn vni 10010 json", lambda d: {**d, "numRemoteVteps": 0}, "numRemoteVteps 0 disagrees with 1"),
+    ("leaf1", "show evpn vni 10010 json", lambda d: {**d, "numRemoteVteps": True},
+     "numRemoteVteps True is not a nonnegative integer"),
     ("leaf2", "show bgp vni 10010 json", drop("macTable"), "leaf2 `show bgp vni 10010 json`: KeyError: 'macTable'"),
     ("leaf1", "show bgp l2vpn evpn route detail json", drop_prefix,
      "numPrefix 4 and numPaths 6 disagree with 3 prefixes and 4 paths"),

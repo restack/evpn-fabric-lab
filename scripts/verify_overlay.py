@@ -117,6 +117,19 @@ def _fdb(entries: list[dict], mac: str) -> list[dict]:
     return sorted(found, key=lambda entry: json.dumps(entry, sort_keys=True))
 
 
+def remote_vteps(reply: dict) -> list[dict]:
+    count = reply["numRemoteVteps"]
+    if type(count) is not int or count < 0:
+        raise ValueError(f"numRemoteVteps {count!r} is not a nonnegative integer")
+    # FRR drops remoteVteps once numRemoteVteps reaches 0.
+    vteps = reply["remoteVteps"] if count or "remoteVteps" in reply else []
+    if not isinstance(vteps, list) or not all(isinstance(vtep, dict) for vtep in vteps):
+        raise ValueError(f"remoteVteps {vteps!r} is not a list of objects")
+    if len(vteps) != count:
+        raise ValueError(f"numRemoteVteps {count} disagrees with {len(vteps)} remoteVteps")
+    return vteps
+
+
 def _flood(session: Session, leaf: str) -> dict:
     manifest = session.manifest
     evpn = manifest["evpn"]
@@ -128,11 +141,9 @@ def _flood(session: Session, leaf: str) -> dict:
     expected = {"zebra": [{"ip": vtep, "flood": "HER"} for vtep in vteps], "fdb": _fdb(entries, ZERO_MAC)}
 
     def probe() -> tuple[bool, Any]:
-        reply = session.vtysh(leaf, f"show evpn vni {evpn['vni']} json")
-        # FRR drops remoteVteps once numRemoteVteps reaches 0.
-        remote_vteps = reply["remoteVteps"] if reply["numRemoteVteps"] else reply.get("remoteVteps", [])
+        listed = remote_vteps(session.vtysh(leaf, f"show evpn vni {evpn['vni']} json"))
         observed = {
-            "zebra": sorted(({"ip": v.get("ip"), "flood": v.get("flood")} for v in remote_vteps), key=json.dumps),
+            "zebra": sorted(({"ip": v.get("ip"), "flood": v.get("flood")} for v in listed), key=json.dumps),
             "fdb": _fdb(session.iproute_json(leaf, "bridge", "fdb", "show"), ZERO_MAC),
         }
         return observed == expected, observed

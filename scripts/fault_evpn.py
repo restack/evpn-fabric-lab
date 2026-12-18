@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Literal
 
 from scripts import fault_parse as parse
 from scripts import fault_probe as probe
-from scripts.verify_overlay import ZERO_MAC
+from scripts.verify_overlay import ZERO_MAC, remote_vteps
 from scripts.verify_underlay import node_links, nodes
 
 if TYPE_CHECKING:
@@ -250,10 +250,7 @@ def _vni(data: dict, fab: Fabric, node: str) -> dict:
 
 
 def _zebra(data: dict, fab: Fabric, node: str) -> dict:
-    count = data["numRemoteVteps"]
-    vteps = data["remoteVteps"] if count or "remoteVteps" in data else []
-    if len(vteps) != count:
-        raise ValueError(f"numRemoteVteps {count} disagrees with {len(vteps)} remoteVteps")
+    vteps = remote_vteps(data)
     return {"vni": data["vni"], "vtep": data["vtepIp"], "vxlan": data["vxlanInterface"], "bridge": data["bridge"],
             "vlan": data["vlan"], "macs": data["numMacs"], "arp_nd": data["numArpNd"],
             "her": sorted([vtep["ip"], vtep["flood"]] for vtep in vteps)}

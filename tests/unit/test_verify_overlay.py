@@ -528,11 +528,12 @@ def test_phase0_ignores_learn_and_never_loads_lab03_stages(tmp_path, wire, monke
     assert not [check_id for check_id in ids if check_id.startswith(("l2.", "arp.", "svi."))]
 
 
-def test_flood_list_reads_a_zebra_vni_without_remote_vteps(tmp_path, wire):
+@pytest.mark.parametrize("listed", [{}, {"remoteVteps": []}])
+def test_flood_list_reads_a_zebra_vni_without_remote_vteps(tmp_path, wire, listed):
     responses = healthy_overlay()
     zebra = responses["leaf1", ("vtysh", "-c", "show evpn vni 10010 json")]
-    zebra.update(numRemoteVteps=0)
     del zebra["remoteVteps"]
+    zebra.update(numRemoteVteps=0, **listed)
     responses["leaf2", ("vtysh", "-c", "show evpn vni 10010 json")].pop("remoteVteps")
 
     checks = {(c["id"], c["node"]): c for c in overlay_checks(tmp_path, responses)}
@@ -540,6 +541,33 @@ def test_flood_list_reads_a_zebra_vni_without_remote_vteps(tmp_path, wire):
     assert checks["overlay.flood-list", "leaf1"]["observed"]["zebra"] == []
     assert checks["overlay.flood-list", "leaf2"]["error"] == "KeyError: 'remoteVteps'"
     assert failed(checks.values()) == [("overlay.flood-list", "leaf1"), ("overlay.flood-list", "leaf2")]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"numRemoteVteps": 0},
+        {"numRemoteVteps": 2},
+        {"numRemoteVteps": True},
+        {"numRemoteVteps": 1.0},
+        {"numRemoteVteps": "1"},
+        {"numRemoteVteps": -1},
+        {"numRemoteVteps": None},
+        {"remoteVteps": {"ip": "10.254.0.12", "flood": "HER"}},
+        {"remoteVteps": ["10.254.0.12"]},
+        {"numRemoteVteps": 0, "remoteVteps": None},
+    ],
+    ids=["zero-with-vtep", "inflated", "boolean", "float", "string", "negative", "null", "object", "strings", "null-list"],
+)
+def test_flood_list_fails_closed_on_a_malformed_or_inconsistent_vtep_count(tmp_path, wire, fields):
+    responses = healthy_overlay()
+    responses["leaf1", ("vtysh", "-c", "show evpn vni 10010 json")].update(fields)
+
+    checks = {(c["id"], c["node"]): c for c in overlay_checks(tmp_path, responses)}
+
+    assert failed(checks.values()) == [("overlay.flood-list", "leaf1")]
+    flood = checks["overlay.flood-list", "leaf1"]
+    assert flood["observed"] is None and flood["error"].startswith("ValueError: ")
 
 
 @pytest.mark.parametrize("overlay", ["ebgp", "mpls"])
