@@ -1978,3 +1978,34 @@ def test_convergence_stretched_summary_includes_both_blocked_destinations():
     assert "hostc (c to rejected) received 0/3 replies" in line
     del seen["c to rejected"]
     assert lab.observation(check, "07-failure-convergence", None) is None
+
+
+MH_LAB = "06-evpn-multihoming"
+
+
+@pytest.mark.parametrize("mode", ["native", "linux-assist"])
+def test_collect_multihoming_reports_the_linux_and_frr_sides_of_the_same_segment(host, tmp_path, mode, monkeypatch):
+    monkeypatch.setitem(sys.modules, "scripts.render", render)
+    render.render(MH_LAB, "snap", tmp_path)
+    run = lab.Run(tmp_path)
+    run.manifest["multihoming"]["dataplane"] = mode
+    run.manifest["evpn"].update(vni=12008, vxlan="vxl8")
+    for node in run.manifest["nodes"]:
+        host.add(run.container(node), {"containerlab": run.name, "clab-node-name": node, "clab-topo-file": str(run.topology)})
+    dest, errors = lab.collect(run)
+    assert not errors
+    rows = json.loads((dest / "index.json").read_text())
+    assert len(rows) == len({row["file"] for row in rows})
+    for node, spec in run.manifest["nodes"].items():
+        commands = {" ".join(row["argv"][3:]) for row in rows if row["node"] == node}
+        assert ("cat /proc/net/bonding/bond0" in commands) == (node in ("hosta", "leaf1", "leaf2"))
+        assert ("cat /tmp/mh-sync.log" in commands) == (mode == "linux-assist" and spec["role"] == "leaf")
+        assert ("tc -s -j filter show dev vxl8 ingress" in commands) == (node in ("leaf1", "leaf2"))
+        assert ("cat /tmp/frr.log" in commands) == (spec["role"] != "host")
+        if spec["role"] == "leaf":
+            assert {
+                "vtysh -c show evpn es detail json", "vtysh -c show bgp l2vpn evpn es detail json",
+                "vtysh -c show evpn vni 12008 json", "vtysh -c show bgp l2vpn evpn route detail json",
+                "ip -j nexthop show", "bridge -j -d fdb show", "bridge -j -d link show",
+                "bridge -j vlan tunnelshow", "bridge -j vni show",
+            } <= commands

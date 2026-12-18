@@ -405,6 +405,34 @@ def convergence_state(manifest: dict, node: str) -> list[tuple[str, tuple[str, .
     return commands
 
 
+def multihoming_state(manifest: dict, node: str) -> list[tuple[str, tuple[str, ...]]]:
+    mh, evpn = manifest["multihoming"], manifest["evpn"]
+    role = manifest["nodes"][node]["role"]
+    commands = []
+    if node == "hosta" or node in mh["attachments"]:
+        commands.append(("bonding.txt", ("cat", f"/proc/net/bonding/{mh['bond']}")))
+    if role != "host":
+        commands.append(("frr.log", ("cat", "/tmp/frr.log")))
+    if role == "leaf":
+        shows = (
+            *vni_state(evpn["vni"]),
+            ("frr-evpn-es.json", "show evpn es detail json"),
+            ("frr-bgp-evpn-es.json", "show bgp l2vpn evpn es detail json"),
+        )
+        commands += [(file, ("vtysh", "-c", command)) for file, command in shows]
+        commands += [
+            ("bridge-link.json", ("bridge", "-j", "-d", "link", "show")),
+            ("bridge-fdb-detail.json", ("bridge", "-j", "-d", "fdb", "show")),
+            ("bridge-vlan-tunnel.json", ("bridge", "-j", "vlan", "tunnelshow")),
+            ("bridge-vni.json", ("bridge", "-j", "vni", "show")),
+        ]
+        if mh["dataplane"] == "linux-assist":
+            commands.append(("mh-sync.log", ("cat", "/tmp/mh-sync.log")))
+        if node in mh["attachments"]:
+            commands.append(("tc-ingress.json", ("tc", "-s", "-j", "filter", "show", "dev", evpn["vxlan"], "ingress")))
+    return commands
+
+
 def optional_diagnostics(manifest: dict, node: str) -> dict[str, tuple[str, ...]]:
     commands = {}
     if node == "leaf1" or manifest["nodes"][node]["role"] == "spine":
@@ -443,6 +471,8 @@ def snapshot(run: Run, dest: Path, owned: dict[str, dict]) -> list[dict]:
                 commands += irb_state(run.manifest, node)
             elif LABS[run.lab].tenant_case:
                 commands += tenants_state(run.manifest, node)
+            elif LABS[run.lab].multihoming:
+                commands += multihoming_state(run.manifest, node)
         for file, argv in commands:
             args = ("logs", "--tail", "200", run.container(node)) if argv is None else ("exec", run.container(node), *argv)
             try:
