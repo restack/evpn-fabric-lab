@@ -1,0 +1,84 @@
+import struct
+
+import pytest
+
+from scripts.convergence_capture import records, status
+
+TAPS = (("leaf1", "eth1"), ("leaf1", "eth2"))
+FRAME = bytes(range(64))
+READY = "tcpdump: listening on eth1, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n"
+COUNTS = "1 packet captured\n1 packet received by filter\n0 packets dropped by kernel\n"
+
+
+def header(order="<", magic=0xA1B2C3D4, snap=262144, link=1):
+    return struct.pack(order + "IHHIIII", magic, 2, 4, 0, 0, snap, link)
+
+
+def packet(order="<", fraction=123456, length=len(FRAME), original=len(FRAME)):
+    return struct.pack(order + "IIII", 123, fraction, length, original) + FRAME
+
+
+@pytest.mark.parametrize("order", ["<", ">"])
+@pytest.mark.parametrize("magic, fraction, expected", [
+    (0xA1B2C3D4, 123456, 123.123456),
+    (0xA1B23C4D, 123456789, 123.123456789),
+])
+def test_records_keep_timestamp_precision_and_frame_bytes(tmp_path, order, magic, fraction, expected):
+    path = tmp_path / "wire.pcap"
+    path.write_bytes(header(order, magic) + packet(order, fraction))
+    assert list(records(path)) == [(expected, FRAME)]
+
+
+@pytest.mark.parametrize("size", [1, 15, 16, 31, 79])
+def test_live_read_can_end_mid_record_only(tmp_path, size):
+    path = tmp_path / "wire.pcap"
+    path.write_bytes(header() + packet() + packet()[:size])
+    assert list(records(path, live=True)) == [(123.123456, FRAME)]
+    with pytest.raises(ValueError):
+        list(records(path))
+
+
+@pytest.mark.parametrize("data", [
+    header()[:-1], header(magic=0), header(link=113), header(snap=0), header(snap=63) + packet(),
+    header() + packet(fraction=1000000), header() + packet(original=65), header() + packet(original=63),
+    header() + packet(length=0, original=0),
+])
+def test_live_read_rejects_structural_damage(tmp_path, data):
+    path = tmp_path / "wire.pcap"
+    path.write_bytes(data)
+    with pytest.raises(ValueError):
+        list(records(path, live=True))
+
+
+def test_status_distinguishes_quiet_from_missing_taps(tmp_path):
+    (tmp_path / "leaf1-eth1.pcap").write_bytes(header())
+    (tmp_path / "leaf1-eth1.log").write_text(READY + COUNTS.replace("1 packet", "0 packets"))
+    result = status(tmp_path, TAPS)
+    quiet = result["leaf1-eth1"]
+    assert quiet["complete"] and quiet["listening"] and quiet["error"] is None
+    assert quiet["captured"] == quiet["received"] == quiet["frames"] == quiet["dropped"] == 0
+    assert quiet["pcap"] == "leaf1-eth1.pcap" and quiet["log"] == "leaf1-eth1.log"
+    assert not result["leaf1-eth2"]["complete"] and result["leaf1-eth2"]["error"]
+
+
+@pytest.mark.parametrize("log", [
+    COUNTS, READY.replace("eth1", "eth10") + COUNTS, READY, READY + COUNTS * 2,
+    READY + COUNTS.replace("1 packet received", "2 packets received"),
+    READY + COUNTS.replace("0 packets", "1 packet"),
+    READY + COUNTS + "1 packet dropped by interface\n",
+    READY + COUNTS.split("0 packets")[0],
+    READY + COUNTS + "tcpdump: error while writing\n",
+])
+def test_status_rejects_unproven_capture(tmp_path, log):
+    (tmp_path / "leaf1-eth1.pcap").write_bytes(header() + packet())
+    (tmp_path / "leaf1-eth1.log").write_text(log)
+    result = status(tmp_path, TAPS)["leaf1-eth1"]
+    assert not result["complete"] and result["error"]
+
+
+@pytest.mark.parametrize("data", [header(), header() + packet()[:-1], header() + packet(original=128)])
+def test_status_cross_checks_counters_with_complete_frames(tmp_path, data):
+    (tmp_path / "leaf1-eth1.pcap").write_bytes(data)
+    (tmp_path / "leaf1-eth1.log").write_text(READY + COUNTS)
+    result = status(tmp_path, TAPS)["leaf1-eth1"]
+    assert not result["complete"] and result["error"]
