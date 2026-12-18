@@ -4,7 +4,7 @@ import bisect
 import re
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Required, TypedDict, get_args
 
@@ -29,7 +29,7 @@ PING_TIMEOUT_S = 10.0
 _STAMP = r"^\[(?P<wall>\d+\.\d+)\] "
 _REPLY = re.compile(_STAMP + r"\d+ bytes from (?P<src>[\d.]+): icmp_seq=(?P<seq>\d+) .*time=(?P<ms>[\d.]+) ms(?P<dup> \(DUP!\))?")
 _PENDING = re.compile(_STAMP + r"no answer yet for icmp_seq=(?P<seq>\d+)")
-_ERROR = re.compile(_STAMP + r"From [\d.]+ icmp_seq=(?P<seq>\d+) (?P<msg>.+)")
+_ERROR = re.compile(_STAMP + r"From (?P<src>[\d.]+) icmp_seq=(?P<seq>\d+) (?P<msg>.+)")
 _TRANSMITTED = re.compile(r"^(?P<n>\d+) packets transmitted")
 _PID = re.compile(r"^pid (?P<pid>\d+)$", re.M)
 _STATS = re.compile(r"^(?P<sent>\d+) packets transmitted, (?P<got>\d+) received", re.M)
@@ -55,6 +55,7 @@ class Probe:
     dups: int = 0
     error: str = ""
     sent_interpolated: bool = False
+    first_error_by_source: dict[str, tuple[float, str]] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -79,7 +80,9 @@ def parse_ping(text: str, dst: str, wall_minus_monotonic: float) -> list[Probe]:
             # -O prints this for seq N before every attempt to send N+1; ping counts N+1 as sent only after the last copy.
             pending.setdefault(int(m["seq"]), []).append(float(m["wall"]) - wall_minus_monotonic)
         elif m := _ERROR.match(line):
-            probes.setdefault(int(m["seq"]), Probe(int(m["seq"]))).error = m["msg"]
+            p = probes.setdefault(int(m["seq"]), Probe(int(m["seq"])))
+            p.error = m["msg"]
+            p.first_error_by_source.setdefault(m["src"], (float(m["wall"]) - wall_minus_monotonic, m["msg"]))
         elif m := _TRANSMITTED.match(line):
             transmitted = int(m["n"])
     for seq, stamps in pending.items():
@@ -140,12 +143,18 @@ def window(done: list[Probe], lo: float, hi: float, origin: float) -> dict:
     def at(p: Probe) -> dict:
         return {"seq": p.seq, "sent_s": round(p.sent_monotonic - origin, 3), "reply_s": round(p.sent_monotonic + p.rtt_s - origin, 3)}
 
+    arrivals = sorted(((t, src, msg, p) for p in ps for src, (t, msg) in p.first_error_by_source.items()), key=lambda e: e[0])
+    first: dict[str, dict] = {}
+    for t, src, msg, p in arrivals:
+        first.setdefault(src, {"seq": p.seq, "sent_s": round(p.sent_monotonic - origin, 3), "at_s": round(t - origin, 3), "msg": msg})
+
     return {
         "from_s": round(lo - origin, 3), "to_s": round(hi - origin, 3),
         "probes": len(ps), "replied": len(ps) - len(lost), "lost": len(lost),
         "lost_seqs": _ranges([p.seq for p in lost]),
         "late": sum(p.rtt_s is not None and not p.ok for p in ps),
         "errors": sum(bool(p.error) for p in ps),
+        **({"first_error_by_source": first} if first else {}),
         "duplicates": sum(p.dups for p in ps),
         "estimated_sends": sum(p.sent_interpolated for p in ps),
         "gap_seqs": [gap[0].seq, gap[-1].seq] if gap else None,

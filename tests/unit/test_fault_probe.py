@@ -27,6 +27,12 @@ def marks(**at):
     return {k: 100.0 + v for k, v in at.items()} | {"drift": 0.001}
 
 
+def with_errors(log, errors):
+    head, *body, tail = log.splitlines()
+    body += [f"[{at:.6f}] From {src} icmp_seq={seq} {msg}" for at, src, seq, msg in errors]
+    return "\n".join([head, *sorted(body, key=lambda line: float(line[1:line.index("]")])), tail]) + "\n"
+
+
 def test_parse_numbers_every_transmitted_probe_with_send_times():
     text = f"""PING {DST} ({DST}) from 10.254.0.11 : 120(148) bytes of data.
 [100.000500] 128 bytes from {DST}: icmp_seq=1 ttl=63 time=0.500 ms
@@ -161,6 +167,24 @@ def test_outage_fails_on_a_late_reply_received_before_repair_but_not_after():
     ok, dark = fault(late=(10, 66, 77, 78, 79, 80))
     assert ok and dark["late"] == 5 and dark["late_before_repair"] == 0
     assert dark["replied"] == 0 and dark["lost"] == 39 and dark["lost_seqs"] == [[42, 80]]
+
+
+def test_windows_with_errors_report_the_first_error_from_each_source_in_arrival_order():
+    clock = 1797589000.0
+    host, net = "Destination Host Unreachable", "Destination Net Unreachable"
+    errors = [(2.312, "192.168.10.1", 23, host), (2.33, "192.168.10.1", 23, net), (2.415, "192.168.10.1", 24, host),
+              (2.519, "10.1.0.0", 25, host), (2.623, "10.1.0.0", 26, host), (5.5, "10.1.0.0", 24, host)]
+    log = with_errors(ping_log(100, lost=range(23, 64), t0=clock + 100.0),
+                      [(clock + 100.0 + at, src, seq, msg) for at, src, seq, msg in errors])
+    result = assess(parse_ping(log, DST, clock), marks(start=0.0, inject=2.15, injected=2.2, repair=6.25, stop=10.05), "outage")
+    assert all(ok for ok, _, _ in result.values())
+    fault = result["fault"][2]
+    assert fault["errors"] == 4 and list(fault["first_error_by_source"].items()) == [
+        ("192.168.10.1", {"seq": 23, "sent_s": 2.2, "at_s": 2.312, "msg": host}),
+        ("10.1.0.0", {"seq": 25, "sent_s": 2.4, "at_s": 2.519, "msg": host}),
+    ]
+    assert [name for name, (_, _, observed) in result.items() if "first_error_by_source" in observed] == ["fault"]
+    assert fault["dark"]["errors"] == 0 and "first_error_by_source" not in fault["dark"]
 
 
 def test_outage_keeps_the_restore_bound_after_repair():
