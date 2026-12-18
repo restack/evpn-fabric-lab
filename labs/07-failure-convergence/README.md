@@ -10,6 +10,18 @@ The two [routed tenants](../05-multi-tenancy/README.md) both send from `192.168.
 
 Hosts E and F share a separate VLAN 210. The fault switches F's active bridge port without changing its MAC or IP. Watch E ping F while A pings B as a control.
 
+```mermaid
+flowchart LR
+    E["E · 192.168.30.11"] --> L1["leaf1"]
+    L1 -->|"VNI 10210"| S["spine1 or spine2"]
+    S -->|"Before and after"| L2["leaf2"]
+    S -->|"During the move"| B["border1"]
+    L2 -->|"eth1 on F"| F["F · 192.168.30.12"]
+    B -->|"eth2 on F"| F
+```
+
+Both links on F stay up. Its bridge, `brmove`, admits untagged traffic on one member at a time. The runner removes VLAN 1 from the old member before enabling it on the new one. VLAN 1 is local to F. The switch ports still use VLAN 210.
+
 ```bash
 set -euo pipefail
 export LAB=07-failure-convergence
@@ -48,6 +60,8 @@ for phase in before during after; do
 		fdb: [.fdb.leaf1[] | select(.dst) | {mac,src_vni,dst}]
 	}' "$run/$view"
 done
+jq -ce 'first(.[] | select(.remote_vtep == "10.254.0.13" and (.replies_s | length) > 0))
+  | {seq, vni, request, request_frames, reply, reply_frames}' "$fault/probe.paths.json"
 ```
 
 Run `f7a4c03e74` recorded these values for `02:00:00:00:07:12` in VNI 10210.
@@ -58,7 +72,7 @@ Run `f7a4c03e74` recorded these values for `02:00:00:00:07:12` in VNI 10210.
 | During | `MM:1` | 1 | border1 at `10.254.0.13` |
 | After | `MM:2` | 2 | leaf2 at `10.254.0.12` |
 
-The move back increments the sequence again. A stale entry would send E's frames to the previous attachment.
+The move back increments the sequence again. A stale entry would send E's frames to the previous attachment. The last command prints the first request through border1 for which E received a reply.
 
 ## Follow each request and reply
 
@@ -79,7 +93,7 @@ The two directions can cross different spines. In the same run's `active-uplink-
 
 ## Change the fault
 
-Repeat the deployment block with a fresh ID. Replace `mac-move` in `SCENARIO` and the attempt path. Run the two assignments above the Type 2 loop. Skip that loop and follow the packets.
+Repeat the deployment block with a fresh ID. Replace `mac-move` in `SCENARIO` and the attempt path. Run only the two assignments above the Type 2 loop, then go straight to [the packet trace](#follow-each-request-and-reply).
 
 | Scenario | What to check during the fault |
 | --- | --- |
