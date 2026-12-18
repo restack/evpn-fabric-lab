@@ -1373,7 +1373,7 @@ def tenant_state(l2vni=None):
         "frr-bgp-vrf-blue-ipv4.json": "show bgp vrf blue ipv4 unicast json",
         "frr-route-vrf-blue.json": "show ip route vrf blue json",
         "frr-evpn-vni-50077.json": "show evpn vni 50077 json",
-        "frr-evpn-rmac-50077.json": "show evpn rmac vni 50077 json",
+        "frr-evpn-rmac.json": "show evpn rmac vni all json",
     }
     if l2vni:
         frr[f"frr-evpn-vni-{l2vni}.json"] = f"show evpn vni {l2vni} json"

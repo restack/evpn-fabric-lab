@@ -68,6 +68,7 @@ TENANT_KERNEL = (
 TENANT_FRR = (
     ("frr-vrf-vni.json", "show vrf vni json"),
     ("frr-bgp-evpn-vni.json", "show bgp l2vpn evpn vni json"),
+    ("frr-evpn-rmac.json", "show evpn rmac vni all json"),
 )
 PEER_ROUTES = {"accepted": "routes", "received": "received-routes", "advertised": "advertised-routes"}
 ARP_EXCHANGES = {
@@ -347,7 +348,6 @@ def irb_state(manifest: dict, node: str) -> list[tuple[str, tuple[str, ...]]]:
             (f"frr-bgp-vrf-{vrf}-ipv4.json", f"show bgp vrf {vrf} ipv4 unicast json"),
             (f"frr-route-vrf-{vrf}.json", f"show ip route vrf {vrf} json"),
             *[(f"frr-evpn-vni-{vni}.json", f"show evpn vni {vni} json") for vni in vnis],
-            (f"frr-evpn-rmac-{l3vni}.json", f"show evpn rmac vni {l3vni} json"),
         ]
         if node == external.get("border"):
             shows += routes(f"frr-bgp-vrf-{vrf}-ipv4", f"show bgp vrf {vrf} ipv4 unicast", external["ce"], tuple(PEER_ROUTES))
