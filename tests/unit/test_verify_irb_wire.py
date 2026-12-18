@@ -13,11 +13,13 @@ from scripts.verify import Session
 from scripts.verify_capture import decode_access, decode_wire
 
 PILOT = json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "irb-wire.json").read_text())
-LEAF1, LEAF2 = "10.254.0.11", "10.254.0.12"
+LEAF1, LEAF2, BORDER = "10.254.0.11", "10.254.0.12", "10.254.0.13"
 A = {"mac": "02:00:00:00:10:11", "ip": "192.168.10.11"}
 B = {"mac": "02:00:00:00:10:12", "ip": "192.168.10.12"}
 ROUTED_B = {**B, "ip": "192.168.20.12"}
-GATEWAY = "192.168.10.1"
+GATEWAY, APPROVED, REJECTED = "192.168.10.1", "203.0.113.1", "198.51.100.1"
+UPLINK_MAC = {"mac": "aa:c1:ab:00:00:01"}
+HOSTS, EXTERNAL = "irb.wire.hosts", "irb.wire.external"
 INNER = 50
 
 
@@ -61,6 +63,17 @@ def lab04(case):
             },
         },
     }
+    if case == "external":
+        manifest["nodes"].update(border1={"role": "leaf", "vtep": BORDER, "rmac": "02:00:00:00:04:03"},
+                                 ce1={"role": "ce"})
+        manifest["links"] += [link("spine1", "eth3", "border1", "eth1", "10.0.0.8", "10.0.0.9", 1600),
+                              link("spine2", "eth3", "border1", "eth2", "10.0.0.10", "10.0.0.11", 1600),
+                              link("border1", "eth3", "ce1", "eth1", "10.1.0.0", "10.1.0.1")]
+        manifest["irb"]["external"] = {
+            "border": "border1", "ce": "ce1", "approved": "203.0.113.0/24", "rejected": "198.51.100.0/24",
+            "approved_ip": APPROVED, "rejected_ip": REJECTED, "return_prefix": "192.168.10.11/32",
+            "border_mac": "02:00:00:00:04:04", "ce_mac": "02:00:00:00:04:05",
+        }
     return manifest
 
 
@@ -81,12 +94,29 @@ def touches(*ips):
     return lambda packet: bool({packet.get("inner_src"), packet.get("inner_dst")} & set(ips))
 
 
+def pin(src, dst):
+    return echo({**UPLINK_MAC, "ip": src}, {**UPLINK_MAC, "ip": dst}, size=56, flags=0)
+
+
 def patch(frame, offset, value):
     return frame[:offset] + value + frame[offset + len(value):]
 
 
+def answer(request, ttl):
+    macs, addresses = request[6:12] + request[:6], request[30:34] + request[26:30]
+    return macs + request[12:20] + b"\x00\x00" + bytes([ttl]) + request[23:26] + addresses + b"\x00" + request[35:]
+
+
 def mac(text):
     return bytes.fromhex(text.replace(":", ""))
+
+
+B_HOSTS = replay("b4", lambda p: touches(APPROVED, REJECTED)(p) or p["kind"] == "ipv4-proto-1",
+                 ["leaf1 eth3", "leaf1 eth1", "leaf1 eth2", "leaf2 eth3"])
+B_EXTERNAL = replay("b4", touches(ROUTED_B["ip"]),
+                    ["leaf1 eth3", "leaf1 eth1", "leaf1 eth2", "border1 eth3", "ce1 eth1"])
+for iface in ("eth1", "eth2"):
+    B_EXTERNAL[f"leaf1 {iface}"].append(pin(LEAF1, BORDER))
 
 
 @pytest.fixture
@@ -132,6 +162,10 @@ def run(tmp_path, manifest):
     return verify_irb_wire.checks(Session(FakeRun(tmp_path, {}, manifest), 0))
 
 
+def by_id(results):
+    return {check["id"]: check for check in results}
+
+
 def test_routed_replay_pairs_three_full_size_echoes_with_ttl_64_63_62_in_the_l3_vni(lab, tmp_path):
     feed(lab, replay("a"))
 
@@ -151,6 +185,24 @@ def test_routed_replay_pairs_three_full_size_echoes_with_ttl_64_63_62_in_the_l3_
     assert [tap for tap, _, _ in lab.started] == ["leaf1 eth3", "leaf1 eth1", "leaf1 eth2", "leaf2 eth3"]
     saved = check["evidence"].split()
     assert {Path(path).name for path in saved} >= {"eth3.pcap", "eth3.log", "eth3.json", "ping-192.168.20.12.txt"}
+
+
+def test_external_replay_proves_the_approved_ce_path_and_a_contained_rejected_probe(lab, tmp_path):
+    lab.answers[REJECTED] = {"exit": 1, "transmitted": 3, "received": 0}
+    feed(lab, B_HOSTS, B_EXTERNAL)
+
+    checks = by_id(run(tmp_path, lab04("external")))
+
+    assert checks[HOSTS]["passed"] and checks[EXTERNAL]["passed"]
+    flows = checks[EXTERNAL]["observed"]["flows"]
+    path = ("leaf1 eth3", "leaf1 eth1+eth2", "border1 eth3", "ce1 eth1")
+    assert flows["192.168.10.11 to 203.0.113.1"]["echoes"] == dict.fromkeys(path, {"request": [1, 2, 3], "reply": [1, 2, 3]})
+    assert flows["192.168.10.11 to 198.51.100.1"]["echoes"] == {"leaf1 eth3": {"request": [1, 2, 3], "reply": []}}
+    assert flows["192.168.10.11 to 198.51.100.1"]["errors"] == 2
+    assert checks[EXTERNAL]["observed"]["pinned"] == {"leaf1 eth1": 1, "leaf1 eth2": 1}
+    hops = checks[EXTERNAL]["expected"]["flows"]["192.168.10.11 to 203.0.113.1"]["hops"]
+    assert hops["border1 eth3"]["request"]["inner_src_mac"] == "02:00:00:00:04:04"
+    assert [hops[hop]["reply"]["inner_ttl"] for hop in hops] == [62, 63, 64, 64]
 
 
 def test_stretched_replay_bridges_in_the_l2_vni_even_when_host_arp_crosses_it(lab, tmp_path):
@@ -277,16 +329,47 @@ def test_probes_that_end_after_the_window_closes_fail(lab, tmp_path, monkeypatch
     assert check["observed"]["flows"]["192.168.10.11 to 192.168.20.12"]["mismatched"] == []
 
 
-def test_an_interrupt_closes_and_saves_every_started_tap(lab, tmp_path):
-    feed(lab, ROUTED)
-    lab.interrupt = ROUTED_B["ip"]
+@pytest.mark.parametrize("fault", ["answered", "leaked", "unsent", "unpinned"])
+def test_the_rejected_probe_must_be_sent_unanswered_and_absent_beyond_the_leaf(lab, tmp_path, fault):
+    lab.answers[REJECTED] = {"exit": 1, "transmitted": 3, "received": 0}
+    traffic = copy.deepcopy(B_EXTERNAL)
+    request = next(f for f in traffic["leaf1 eth3"] if decode_access(f).get("inner_dst") == REJECTED)
+    if fault == "answered":
+        traffic["leaf1 eth3"].append(answer(request, ttl=62))
+    elif fault == "leaked":
+        traffic["border1 eth3"].append(request)
+    elif fault == "unsent":
+        lab.answers[REJECTED] = {"exit": 1, "transmitted": 0, "received": 0}
+    else:
+        traffic["leaf1 eth2"] = [f for f in traffic["leaf1 eth2"] if decode_wire(f).get("proto") != 1]
+    feed(lab, B_HOSTS, traffic)
+
+    external = by_id(run(tmp_path, lab04("external")))[EXTERNAL]
+
+    assert not external["passed"]
+    blocked = external["observed"]["flows"]["192.168.10.11 to 198.51.100.1"]
+    if fault == "answered":
+        assert blocked["echoes"]["leaf1 eth3"]["reply"] == [1]
+    if fault == "leaked":
+        assert [leak["tap"] for leak in external["observed"]["leaks"]] == ["border1 eth3"]
+        assert [stray["tap"] for stray in external["observed"]["stray"]] == ["border1 eth3"]
+    if fault == "unsent":
+        assert external["observed"]["stimuli"]["192.168.10.11 to 198.51.100.1"]["ran"] is False
+    if fault == "unpinned":
+        assert external["observed"]["unpinned"] == ["leaf1 eth2"]
+
+
+def test_an_interrupt_keeps_finished_checks_and_closes_and_saves_every_started_tap(lab, tmp_path):
+    feed(lab, B_HOSTS, B_EXTERNAL)
+    lab.interrupt = APPROVED
 
     with pytest.raises(Interrupted) as raised:
-        run(tmp_path, lab04("routed"))
+        run(tmp_path, lab04("external"))
 
-    assert raised.value.checks == []
-    assert lab.finished == [tap for tap, _, _ in lab.started] == ["leaf1 eth3", "leaf1 eth1", "leaf1 eth2", "leaf2 eth3"]
-    assert len(list(tmp_path.glob("verify/*/*/irb.wire.hosts/*.pcap"))) == 4
+    assert [check["id"] for check in raised.value.checks] == [HOSTS]
+    window = [tap for tap, _, _ in lab.started[4:]]
+    assert lab.finished[4:] == window == ["leaf1 eth3", "leaf1 eth1", "leaf1 eth2", "border1 eth3", "ce1 eth1"]
+    assert len(list(tmp_path.glob(f"verify/*/*/{EXTERNAL}/*.pcap"))) == 5
 
 
 def test_names_sizes_and_ports_come_from_the_manifest(lab, tmp_path):

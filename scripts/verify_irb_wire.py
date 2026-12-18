@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import ipaddress
 import json
 import signal
 import time
+from collections import Counter
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -11,6 +13,7 @@ from scripts.fault_wire import ACCESS_BPF, Edge, edge
 from scripts.runtime import Interrupted, handling, interrupt
 from scripts.verify_capture import VXLAN_PORT, Capture, capture_frames_and_status, decode_access, decode_wire
 from scripts.verify_static import ICMP_IPV4_HEADERS, VXLAN_IPV4_OVERHEAD
+from scripts.verify_underlay import node_links
 
 if TYPE_CHECKING:
     from scripts.verify import Session
@@ -23,6 +26,7 @@ CASES = ("routed", "external", "stretched")
 UPLINK_BPF = f"ip and (udp port {VXLAN_PORT} or icmp or ip[6:2] & 0x3fff != 0)"
 LEGS = {"request": "icmp-echo-request", "reply": "icmp-echo-reply"}
 BENIGN = ("arp-request", "arp-reply", "ethertype-0x86dd")
+ADDRESSES = ("inner_src", "inner_dst", "outer_src", "outer_dst")
 SUMMARY = ("kind", "inner_src", "inner_dst", "inner_src_mac", "inner_dst_mac", "icmp_id", "icmp_seq", "vni",
            "outer_src", "outer_dst", "proto", "fragmented")
 
@@ -70,28 +74,41 @@ class Flow(NamedTuple):
     dst: str
     length: int
     hops: tuple[Hop, ...]
+    answered: bool = True
+    errors_from: str | None = None
 
     @property
     def name(self) -> str:
         return f"{self.src} to {self.dst}"
 
 
+class Pin(NamedTuple):
+    tap: Tap
+    src: str
+    dst: str
+
+
 class Window(NamedTuple):
     check_id: str
     node: str
     flows: tuple[Flow, ...]
+    pins: tuple[Pin, ...]
     expected: dict
     extra: Callable[[dict[Tap, list]], dict]
 
     @property
     def taps(self) -> tuple[Tap, ...]:
-        return tuple(dict.fromkeys(tap for flow in self.flows for hop in flow.hops for tap in hop.taps))
+        found = [tap for flow in self.flows for hop in flow.hops for tap in hop.taps] + [pin.tap for pin in self.pins]
+        return tuple(dict.fromkeys(found))
 
 
 def checks(session: Session) -> list[dict]:
     manifest = session.manifest
     a, b = _sides(manifest)
-    return _run(session, [_hosts(manifest, a, b)])
+    windows = [_hosts(manifest, a, b)]
+    if manifest["irb"]["case"] == "external":
+        windows.append(_external(manifest, a))
+    return _run(session, windows)
 
 
 def _run(session: Session, windows: list[Window]) -> list[dict]:
@@ -124,6 +141,11 @@ def _sides(manifest: dict) -> tuple[Side, Side]:
     return sides[0], sides[1]
 
 
+def _port(manifest: dict, node: str, peer: str) -> str:
+    (iface,) = [link.interface for link in node_links(manifest, node) if link.peer == peer]
+    return iface
+
+
 def _hosts(manifest: dict, a: Side, b: Side) -> Window:
     irb = manifest["irb"]
     if irb["case"] == "stretched":
@@ -138,7 +160,33 @@ def _hosts(manifest: dict, a: Side, b: Side) -> Window:
             Hop((b.access,), (b.gateway_mac, b.edge.mac), (TTL - 2, TTL)),
         )
     flow = Flow(a.edge.host, a.edge.ip, b.edge.ip, a.edge.mtu, hops)
-    return Window("irb.wire.hosts", a.edge.leaf, (flow,), {"vnis": [vni]}, lambda seen: {"vnis": _vnis(seen)})
+    return Window("irb.wire.hosts", a.edge.leaf, (flow,), (), {"vnis": [vni]}, lambda seen: {"vnis": _vnis(seen)})
+
+
+def _external(manifest: dict, a: Side) -> Window:
+    irb, ext = manifest["irb"], manifest["irb"]["external"]
+    border, ce, rejected = ext["border"], ext["ce"], ext["rejected_ip"]
+    if ipaddress.ip_address(a.edge.ip) not in ipaddress.ip_network(ext["return_prefix"]):
+        raise ValueError(f"return prefix {ext['return_prefix']} does not cover {a.edge.host} at {a.edge.ip}")
+    vtep, rmac = manifest["nodes"][border]["vtep"], manifest["nodes"][border]["rmac"]
+    macs = (ext["border_mac"], ext["ce_mac"])
+    access = Hop((a.access,), (a.edge.mac, a.gateway_mac), (TTL, TTL - 2))
+    approved = Flow(a.edge.host, a.edge.ip, ext["approved_ip"], a.edge.mtu, (
+        access,
+        Hop(a.uplinks, (a.rmac, rmac), (TTL - 1, TTL - 1), (a.edge.vtep, vtep, irb["l3vni"])),
+        Hop((Tap(border, _port(manifest, border, ce)),), macs, (TTL - 2, TTL)),
+        Hop((Tap(ce, _port(manifest, ce, border)),), macs, (TTL - 2, TTL)),
+    ))
+    blocked = Flow(a.edge.host, a.edge.ip, rejected, a.edge.mtu, (access,), answered=False, errors_from=a.gateway)
+
+    def extra(seen: dict[Tap, list]) -> dict:
+        leaks = [_summary(tap, packet) for tap, packets in seen.items() if tap != a.access for packet in packets
+                 if packet and rejected in (packet.get(key) for key in ADDRESSES)]
+        return {"vnis": _vnis(seen), "leaks": leaks}
+
+    pins = tuple(Pin(tap, a.edge.vtep, vtep) for tap in a.uplinks)
+    expected = {"vnis": [irb["l3vni"]], "leaks": []}
+    return Window("irb.wire.external", a.edge.leaf, (approved, blocked), pins, expected, extra)
 
 
 def _fields(flow: Flow, hop: Hop, leg: str) -> dict:
@@ -166,9 +214,10 @@ def _expected(window: Window) -> dict:
     flows = {
         flow.name: {
             "host": flow.host,
-            "ping": {"transmitted": ECHOES, "received": ECHOES},
-            "hops": {hop.name: {leg: _fields(flow, hop, leg) for leg in LEGS} for hop in flow.hops},
-            "echoes": {hop.name: dict.fromkeys(LEGS, SEQS) for hop in flow.hops},
+            "ping": {"transmitted": ECHOES, "received": ECHOES if flow.answered else 0},
+            "hops": {hop.name: {leg: _fields(flow, hop, leg) for leg in LEGS if flow.answered or leg == "request"}
+                     for hop in flow.hops},
+            "echoes": {hop.name: {"request": SEQS, "reply": SEQS if flow.answered else []} for hop in flow.hops},
             "mismatched": [],
             "foreign": [],
         }
@@ -181,16 +230,20 @@ def _expected(window: Window) -> dict:
         "stimuli": "start after every tap listens, each runs to the end, all end before the first tap stops",
         "flows": flows,
         "stray": [],
+        **({"unpinned": []} if window.pins else {}),
         **window.expected,
     }
 
 
 def _probe(session: Session, window: Window, expected: dict) -> tuple[bool, Any]:
     seen, observed = _capture(session, window.taps, lambda: _stimulate(session, window))
-    flows, stray = _trace(window, seen)
+    flows, stray, pinned = _trace(window, seen)
     for flow in window.flows:
         flows[flow.name]["ping"] = observed["stimuli"].get(flow.name)
     observed.update(flows=flows, stray=stray, **window.extra(seen))
+    if window.pins:
+        observed["pinned"] = {pin.tap.name: pinned[pin.tap] for pin in window.pins}
+        observed["unpinned"] = [name for name, count in observed["pinned"].items() if not count]
     sound = (
         len(observed["taps"]) == len(window.taps)
         and all(tap["complete"] and not tap["malformed"] for tap in observed["taps"].values())
@@ -202,7 +255,7 @@ def _probe(session: Session, window: Window, expected: dict) -> tuple[bool, Any]
         and all(flows[name][key] == want[key] for key in ("echoes", "mismatched", "foreign"))
         for name, want in expected["flows"].items()
     )
-    judged = ["stray", *window.expected]
+    judged = ["stray", *(["unpinned"] if window.pins else []), *window.expected]
     return sound and delivered and all(observed[key] == expected[key] for key in judged), observed
 
 
@@ -244,6 +297,9 @@ def _stimulate(session: Session, window: Window) -> dict[str, dict]:
         argv = ["ping", "-n", "-c", str(ECHOES), "-i", "0.2", "-W", "1", "-M", "do", "-s", size,
                 "-I", flow.src, flow.dst]
         ran[flow.name] = _ping(session, flow.host, f"ping-{flow.dst}", argv, ECHOES)
+    for pin in window.pins:
+        argv = ["ping", "-n", "-c", "1", "-W", "1", "-I", pin.tap.iface, "-I", pin.src, pin.dst]
+        ran[f"{pin.tap.name} pin"] = _ping(session, pin.tap.node, f"pin-{pin.tap.iface}", argv, 1)
     return ran
 
 
@@ -253,16 +309,19 @@ def _ping(session: Session, node: str, name: str, argv: list[str], count: int) -
     return {**result, "ran": result["exit"] in (0, 1) and result["transmitted"] == count}
 
 
-def _trace(window: Window, seen: dict[Tap, list]) -> tuple[dict[str, dict], list[dict]]:
+def _trace(window: Window, seen: dict[Tap, list]) -> tuple[dict[str, dict], list[dict], Counter]:
     report = {
         flow.name: {
             "echo_id": _echo_id(flow, seen),
             "echoes": {hop.name: {"request": [], "reply": []} for hop in flow.hops},
             "mismatched": [],
             "foreign": [],
+            **({"errors": 0} if flow.errors_from else {}),
         }
         for flow in window.flows
     }
+    pairs = {frozenset((pin.src, pin.dst)) for pin in window.pins}
+    pinned: Counter = Counter()
 
     def claim(tap: Tap, packet: dict) -> bool:
         for flow in window.flows:
@@ -281,6 +340,14 @@ def _trace(window: Window, seen: dict[Tap, list]) -> tuple[dict[str, dict], list
                 else:
                     found["echoes"][hop.name][leg].append(packet["icmp_seq"])
                 return True
+            if (flow.errors_from and tap in flow.hops[0].taps and packet.get("kind") == "ipv4-proto-1"
+                    and (packet["inner_src"], packet["inner_dst"]) == (flow.errors_from, flow.src)):
+                found["errors"] += 1
+                return True
+        if (tap.uplink and "vni" not in packet and packet["proto"] == 1 and not packet["fragmented"]
+                and frozenset((packet["outer_src"], packet["outer_dst"])) in pairs):
+            pinned[tap] += 1
+            return True
         return packet.get("kind") in BENIGN
 
     stray = []
@@ -292,7 +359,7 @@ def _trace(window: Window, seen: dict[Tap, list]) -> tuple[dict[str, dict], list
         for legs in found["echoes"].values():
             for seqs in legs.values():
                 seqs.sort()
-    return report, stray
+    return report, stray, pinned
 
 
 def _leg(flow: Flow, packet: dict) -> str | None:
