@@ -39,7 +39,7 @@ def taps(s: Segment) -> capture.Taps:
     )
 
 
-def packets(s: Segment, directory: Path) -> list[Packet]:
+def packets(s: Segment, directory: Path, *, interval: tuple[float, float] | None = None) -> list[Packet]:
     selected = taps(s)
     for name, row in capture.status(directory, selected).items():
         if not row["complete"]:
@@ -48,7 +48,7 @@ def packets(s: Segment, directory: Path) -> list[Packet]:
     for node, dev in selected:
         uplink = node in LEAVES
         decode = decode_wire if uplink else decode_access
-        for _, raw in capture.records(directory / f"{node}-{dev}.pcap"):
+        for stamp, raw in capture.records(directory / f"{node}-{dev}.pcap"):
             p = decode(raw, with_ttl=True, with_payload=True)
             if not p:
                 continue
@@ -58,6 +58,8 @@ def packets(s: Segment, directory: Path) -> list[Packet]:
                 continue
             if s.scenario and p.get("icmp_id") in STREAM_IDS and p["inner_dst"] != BROADCAST_IP:
                 continue
+            if interval and not interval[0] <= stamp < interval[1]:
+                raise ValueError(f"{node} {dev} probe outside the fault interval")
             seen.append(((node, dev), p))
     return seen
 
@@ -162,7 +164,7 @@ def _sender(s: Segment, identifier: int) -> tuple[str, str, str]:
     return "hostb", s.remote_link["b_if"], target
 
 
-def replay(s: Segment, directory: Path) -> dict:
+def replay(s: Segment, directory: Path, *, interval: tuple[float, float] | None = None) -> dict:
     for i in (*FROM_A, FROM_B, ECHO):
         node, dev, dst = _sender(s, i)
         text = (directory / f"ping-{i}.log").read_text()
@@ -172,7 +174,7 @@ def replay(s: Segment, directory: Path) -> dict:
         if (text.splitlines().count(header) != 1 or counts != [(str(len(SEQUENCES)), str(received))]
                 or "DUP!" in text):
             raise ValueError(f"unexpected ping header or statistics for {node} {dev} id {i}")
-    return judge(s, packets(s, directory))
+    return judge(s, packets(s, directory, interval=interval))
 
 
 _UDP = """import socket, sys, time
@@ -195,7 +197,7 @@ def expected(s: Segment) -> dict:
     }
 
 
-def stimulate(run: Run, s: Segment, directory: Path) -> None:
+def send(run: Run, s: Segment, directory: Path) -> None:
     def ping(i: int):
         node, dev, dst = _sender(s, i)
         cmd = ["ping", "-n", "-I", dev, "-c", str(len(SEQUENCES)), "-i", "0.2", "-e", str(i), "-W", "1"]
@@ -204,16 +206,20 @@ def stimulate(run: Run, s: Segment, directory: Path) -> None:
         result = fault_probe.ping(run, node, [*cmd, dst], directory / f"ping-{i}.log")
         return i, result["exit"]
 
-    with capture.Capture(run, directory, taps(s), udp_port=DEST_PORT):
-        replies = [ping(ECHO)]
-        run.exec("hostb", "python3", "-c", _UDP, s.nodes["hostb"]["ip"], s.nodes["hosta"]["ip"],
-                 str(DEST_PORT), str(PORTS.start), str(PORTS.stop))
-        with ThreadPoolExecutor(len(FROM_A) + 1) as pool:
-            replies.extend(pool.map(ping, (*FROM_A, FROM_B)))
-        time.sleep(0.25)
+    replies = [ping(ECHO)]
+    run.exec("hostb", "python3", "-c", _UDP, s.nodes["hostb"]["ip"], s.nodes["hosta"]["ip"],
+             str(DEST_PORT), str(PORTS.start), str(PORTS.stop))
+    with ThreadPoolExecutor(len(FROM_A) + 1) as pool:
+        replies.extend(pool.map(ping, (*FROM_A, FROM_B)))
+    time.sleep(0.25)
     for i, code in replies:
         if code != (0 if i == ECHO else 1):
             raise RuntimeError(f"unexpected ping exit {code} for ID {i}")
+
+
+def stimulate(run: Run, s: Segment, directory: Path) -> None:
+    with capture.Capture(run, directory, taps(s), udp_port=DEST_PORT):
+        send(run, s, directory)
 
 
 def check(session: Session, s: Segment) -> dict:

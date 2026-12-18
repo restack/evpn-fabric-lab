@@ -125,3 +125,13 @@ def test_replayed_log_must_have_the_right_destination_and_counts(tmp_path, fabri
         with pytest.raises(ValueError):
             wire.replay(Segment(fabric), tmp_path)
         path.write_text(text)
+
+
+def test_packets_must_actually_be_sent_while_the_fault_is_held(tmp_path, fabric):
+    load(tmp_path, "down1")
+    s = Segment(fabric, "member1-down")
+    times = [t for t, _ in wire.capture.records(tmp_path / "hostb-eth1.pcap")]
+    assert wire.replay(s, tmp_path, interval=(min(times) - 1, max(times) + 1))["df_member"] == "eth2"
+    for window in [(0, 1), (min(times) + .5, max(times) + 1), (min(times) - 1, max(times) - .5)]:
+        with pytest.raises(ValueError, match="outside"):
+            wire.replay(s, tmp_path, interval=window)
