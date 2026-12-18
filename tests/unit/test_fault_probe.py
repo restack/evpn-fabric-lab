@@ -340,3 +340,13 @@ def test_stop_records_a_ping_that_exited_before_it_was_stopped(tmp_path, monkeyp
     running.stop()
     assert running.exited_early is None and run.calls == [("leaf1", "kill", "-INT", "7")]
     assert ended.marks["stop"] <= running.marks["stop"] and "drift" in running.marks
+
+
+def test_stream_binds_overlapping_sources_to_their_nodes_with_distinct_patterns(tmp_path, monkeypatch):
+    started = spawn(monkeypatch, "pid 7\n", None)
+    for node, pattern in (("hosta", "aa"), ("hostc", "cc")):
+        Stream(FakeRun(), node, "192.168.10.11", "192.168.20.12", tmp_path / f"{node}.log", pattern=pattern)
+    for process, node, pattern in zip(started, ("hosta", "hostc"), ("aa", "cc")):
+        assert process.argv[2] == f"clab-t-{node}"
+        assert process.argv[process.argv.index("-p") + 1] == pattern
+        assert process.argv[-3:] == ["-I", "192.168.10.11", "192.168.20.12"]
