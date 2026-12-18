@@ -40,7 +40,7 @@ def observe(lab: FaultRun) -> None:
         "crossed": sum(asked.items() <= p.items() for p in wire),
         "unreadable": sum(p["fragmented"] or p["proto"] == 17 and "vni" not in p
                           for p in wire if p["outer_src"] == a.vtep),
-        "echo_pairs": len(_pairs(a, b, vni, access, [p for p in wire if p.get("vni") == vni])),
+        "echo_pairs": len(unicast_pairs(a, b, vni, access, wire)),
     }
     passed = (
         timely and all(tap["complete"] and not tap["malformed"] for tap in status.values())
@@ -99,20 +99,25 @@ def _watch(lab: FaultRun, a: Edge, taps: dict[str, str],
     return status, seen, arping, done is not None and done <= closes, round(closes - lab.origin, 3)
 
 
+def arping_counts(text: str) -> tuple[int | None, int | None]:
+    sent, received = _SENT.search(text), _RECEIVED.search(text)
+    return (int(sent[1]) if sent else None, int(received[1]) if received else None)
+
+
 def _arping(lab: FaultRun, host: str, argv: list[str]) -> dict:
     log = lab.dir / f"imet-{host}-arping.txt"
     start = time.monotonic()
     code = probe.ping(lab.run, host, argv, log)["exit"]
-    text = log.read_text(errors="replace")
-    sent, received = (int(m[1]) if (m := pattern.search(text)) else None for pattern in (_SENT, _RECEIVED))
+    sent, received = arping_counts(log.read_text(errors="replace"))
     return {"node": host, "argv": argv, "exit": code, "sent": sent, "received": received, "log": lab.rel(log.name),
             "start_s": round(start - lab.origin, 3), "end_s": round(time.monotonic() - lab.origin, 3)}
 
 
-def _pairs(a: Edge, b: Edge, vni: int, access: list[dict], tunnel: list[dict]) -> set[tuple[int, int]]:
+def unicast_pairs(a: Edge, b: Edge, vni: int, access: list[dict], wire: list[dict]) -> set[tuple[int, int]]:
     def unicast(packets: list[dict], src: Edge, dst: Edge) -> list[dict]:
         return [p for p in packets if (p.get("inner_src_mac"), p.get("inner_dst_mac")) == (src.mac, dst.mac)]
 
+    tunnel = [p for p in wire if p.get("vni") == vni]
     return (_echoes(unicast(access, a, b), "icmp-echo-request", (a.ip, b.ip))
             & _echoes(unicast(tunnel, a, b), "icmp-echo-request", (a.ip, b.ip), (a.vtep, b.vtep))
             & _echoes(unicast(tunnel, b, a), "icmp-echo-reply", (b.ip, a.ip), (b.vtep, a.vtep))

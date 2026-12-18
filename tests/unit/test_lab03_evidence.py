@@ -172,6 +172,8 @@ def drop_last_frame(path):
 
 
 ARP_CHANGES = {
+    "wrong listening interface": lambda path, check: saved(path, check, "eth2.log").write_text(
+        saved(path, check, "eth2.log").read_text().replace("listening on eth2,", "listening on eth1,")),
     "uplink frame lost": lambda path, check: drop_last_frame(saved(path, check, "eth1.pcap")),
     "kernel drop": lambda path, check: saved(path, check, "eth3.log").write_text(
         saved(path, check, "eth3.log").read_text().replace("0 packets dropped", "2 packets dropped")),
@@ -428,5 +430,27 @@ def test_a_wire_frame_added_after_judging_fails(lab_dir, monkeypatch):
     lab03.check_imet(path, manifest, check)
     uplink = path / check["observed"]["taps"]["eth1"]["pcap"]
     uplink.write_bytes(uplink.read_bytes() + imet_pilot.pcap([imet_pilot.arp(imet_pilot.A, imet_pilot.B)])[24:])
+    with pytest.raises(AssertionError):
+        lab03.check_imet(path, manifest, check)
+
+
+@pytest.mark.parametrize("evidence", ["drops", "listener", "arping", "pairs", "counter"])
+def test_imet_counts_replay_from_captures_and_logs(lab_dir, monkeypatch, evidence):
+    path, manifest = lab_dir
+    check = imet_check(path, imet_pilot.DURING, monkeypatch)
+    observed = check["observed"]
+    tap = observed["taps"]["eth1"]
+    log = path / tap["log"]
+    match evidence:
+        case "drops":
+            log.write_text(log.read_text().replace("0 packets dropped", "1 packet dropped"))
+        case "listener":
+            log.write_text(log.read_text().replace("listening on eth1,", "listening on eth2,"))
+        case "arping":
+            (path / observed["arping"]["log"]).write_text(imet_pilot.ONE_REPLY[1])
+        case "pairs":
+            observed["echo_pairs"] -= 1
+        case "counter":
+            tap["received"] += 1
     with pytest.raises(AssertionError):
         lab03.check_imet(path, manifest, check)

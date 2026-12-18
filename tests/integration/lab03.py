@@ -6,10 +6,10 @@ from pathlib import Path
 from scripts import verify_arp
 from scripts.fault import LEAF, REMOTE, undo
 from scripts.fault_evpn import diff
-from scripts.fault_imet import ARPING_COUNT, MIN_PAIRS
+from scripts.fault_imet import ARPING_COUNT, MIN_PAIRS, arping_counts, unicast_pairs
 from scripts.fault_wire import edge
 from scripts.lab import check_identity, now, open_run, require_running, write_json
-from scripts.verify_capture import capture_frames_and_status, decode_access, decode_wire, frames
+from scripts.verify_capture import capture_frames_and_status, decode_access, decode_wire
 from scripts.verify_overlay import ZERO_MAC
 from scripts.verify_underlay import nodes
 
@@ -135,6 +135,15 @@ def type2(manifest, origin, with_ip=False):
     return sorted(macs + [f"{mac}:[32]:[{host['ip']}]" for mac, host in zip(macs, hosts) if with_ip])
 
 
+def replay_tap(tap, access, pcap, log):
+    text = log.read_text()
+    listening = f"listening on {tap}," in text.partition("\n")[0]
+    records, status = capture_frames_and_status(listening, pcap.read_bytes(), text)
+    assert status["complete"], (tap, status)
+    decode = decode_access if tap == access else decode_wire
+    return [decode(record) for record in records], status
+
+
 def replay_arp(path, manifest, check):
     a = edge(manifest, nodes(manifest, "host")[0])
     taps = (a.access, *a.uplinks)
@@ -143,9 +152,7 @@ def replay_arp(path, manifest, check):
     assert set(files) == {"decoded.json", *(f"{tap}.{kind}" for tap in taps for kind in ("pcap", "log"))}, check["id"]
     statuses, decoded = {}, {}
     for tap in taps:
-        records, statuses[tap] = capture_frames_and_status(True, files[f"{tap}.pcap"].read_bytes(),
-                                                           files[f"{tap}.log"].read_text())
-        decoded[tap] = [(decode_access if tap == a.access else decode_wire)(record) for record in records]
+        decoded[tap], statuses[tap] = replay_tap(tap, a.access, files[f"{tap}.pcap"], files[f"{tap}.log"])
     assert json.loads(files["decoded.json"].read_text()) == json.loads(json.dumps(decoded)), check["id"]
     seen = check["observed"]
     passed, replayed = verify_arp._judge(check["expected"], a.access, statuses, decoded, seen["neighbor"], seen["ping"],
@@ -260,10 +267,9 @@ def check_imet(path, manifest, check):
     seen, observed = {}, check["observed"]
     assert check["node"] == a.leaf and sorted(observed["taps"]) == sorted((a.access, *a.uplinks))
     for tap, status in observed["taps"].items():
-        records = frames((path / status["pcap"]).read_bytes())
-        seen[tap] = [(decode_access if tap == a.access else decode_wire)(record) for record in records]
-        assert (path / status["log"]).stat().st_size and status["complete"] and status["malformed"] == 0, tap
-        assert len(records) == status["frames"] and json.loads((path / status["decoded"]).read_text()) == seen[tap], tap
+        seen[tap], replayed = replay_tap(tap, a.access, path / status["pcap"], path / status["log"])
+        assert replayed.items() <= status.items() and status["malformed"] == 0 and None not in seen[tap], tap
+        assert json.loads((path / status["decoded"]).read_text()) == seen[tap], tap
     asked = {"kind": "arp-request", "inner_src_mac": a.mac, "inner_dst_mac": BROADCAST, "inner_src": a.ip,
              "inner_dst": b.ip}
 
@@ -273,9 +279,12 @@ def check_imet(path, manifest, check):
     vni = manifest["evpn"]["vni"]
     assert count([a.access], **asked) == observed["broadcasts"] >= ARPING_COUNT
     assert count(a.uplinks, **asked) == observed["crossed"] == 0
-    echoes = [count(a.uplinks, kind=f"icmp-echo-{leg}", vni=vni, inner_src=src.ip) for leg, src in (("request", a), ("reply", b))]
-    assert min(echoes) >= observed["echo_pairs"] >= MIN_PAIRS
-    assert observed["timely"] and observed["arping"]["exit"] == 1 and (path / observed["arping"]["log"]).is_file()
+    wire = [packet for tap in a.uplinks for packet in seen[tap]]
+    assert len(unicast_pairs(a, b, vni, seen[a.access], wire)) == observed["echo_pairs"] >= MIN_PAIRS
+    arping = observed["arping"]
+    assert observed["timely"] and arping["exit"] == 1
+    assert arping_counts((path / arping["log"]).read_text()) == (arping["sent"], arping["received"])
+    assert arping["received"] is not None and arping["received"] <= observed["unicast_requests"]
 
 
 def check_fault(path, manifest, event):
