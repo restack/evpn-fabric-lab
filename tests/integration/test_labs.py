@@ -12,7 +12,7 @@ from scripts.fault_probe import assess, parse_ping
 from scripts.lab import check_identity, digest, input_files, now, open_run, require_running, write_json
 from scripts.runtime import LABS
 from scripts.verify_capture import frames
-from tests.integration import fault_states, lab03, lab04
+from tests.integration import fault_states, irb_export, lab03, lab04
 
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.skipif(
@@ -278,6 +278,8 @@ def check_evidence(path, scenarios, verify_count):
         lab03.check_cold(path, manifest, events[0])
     if irb:
         lab04.check_case(manifest)
+    if irb == "external" and verify_count == 2:
+        irb_export.replay(path, manifest)
     assert [(event["scenario"], event["phase"]) for event in events[verify_count:]] == [
         (scenario, phase) for scenario in scenarios for phase in ("pre", "inject", "post")
     ]
@@ -354,7 +356,13 @@ def test_deploy_faults_and_clean_redeploy(lab, slug, scenarios):
             else:
                 if lab == lab03.LAB:
                     lab03.record_cold(path)
-                for _ in range(2 if repeat else 1):
+                make("verify")
+                if repeat:
+                    if LABS[lab].case == "external":
+                        run = open_run(path, lab)
+                        check_identity(run)
+                        require_running(run)
+                        irb_export.exercise(run)
                     make("verify")
             for scenario in faults:
                 make("fault", f"SCENARIO={scenario}")
