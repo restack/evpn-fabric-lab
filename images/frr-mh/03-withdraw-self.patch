@@ -1,0 +1,143 @@
+diff --git a/zebra/rt_netlink.c b/zebra/rt_netlink.c
+--- a/zebra/rt_netlink.c
++++ b/zebra/rt_netlink.c
+@@ -4020,8 +4020,8 @@
+ 				return 0;
+ 		}
+ 
+-		if (!nl_attr_put32(&req->n, datalen, NDA_MASTER,
+-				   dplane_ctx_mac_get_br_ifindex(ctx)))
++		if ((flags & NTF_MASTER) &&
++		    !nl_attr_put32(&req->n, datalen, NDA_MASTER, dplane_ctx_mac_get_br_ifindex(ctx)))
+ 			return 0;
+ 	}
+ 
+@@ -4446,7 +4446,9 @@
+ 	state = NUD_REACHABLE;
+ 
+ 	update_flags = dplane_ctx_mac_get_update_flags(ctx);
+-	if (update_flags & DPLANE_MAC_REMOTE) {
++	if (update_flags & DPLANE_MAC_SELF_ONLY) {
++		flags = NTF_SELF;
++	} else if (update_flags & DPLANE_MAC_REMOTE) {
+ 		flags |= NTF_SELF;
+ 		if (dplane_ctx_mac_is_sticky(ctx)) {
+ 			/* NUD_NOARP prevents the entry from expiring */
+diff --git a/zebra/zebra_dplane.c b/zebra/zebra_dplane.c
+--- a/zebra/zebra_dplane.c
++++ b/zebra/zebra_dplane.c
+@@ -5793,6 +5793,16 @@
+ 	return result;
+ }
+ 
++enum zebra_dplane_result dplane_mac_del_self(const struct interface *ifp,
++					    const struct interface *bridge_ifp,
++					    const struct ethaddr *mac, vni_t vni, uint32_t nhg_id)
++{
++	struct ipaddr vtep_ip = { .ipa_type = IPADDR_NONE };
++
++	return mac_update_common(DPLANE_OP_MAC_DELETE, ifp, bridge_ifp, 0, mac, vni,
++				 &vtep_ip, false, nhg_id, DPLANE_MAC_REMOTE | DPLANE_MAC_SELF_ONLY);
++}
++
+ /*
+  * Enqueue vxlan/evpn mac delete.
+  */
+diff --git a/zebra/zebra_dplane.h b/zebra/zebra_dplane.h
+--- a/zebra/zebra_dplane.h
++++ b/zebra/zebra_dplane.h
+@@ -260,6 +260,7 @@
+ #define DPLANE_MAC_WAS_STATIC   (1 << 1)
+ #define DPLANE_MAC_SET_STATIC   (1 << 2)
+ #define DPLANE_MAC_SET_INACTIVE (1 << 3)
++#define DPLANE_MAC_SELF_ONLY    (1 << 4)
+ 
+ /* Neigh update flags - dplane_neigh_info.update_flags */
+ #define DPLANE_NEIGH_REMOTE       (1 << 0)
+@@ -1099,6 +1100,10 @@
+ 					    const struct ethaddr *mac, vni_t vni,
+ 					    struct ipaddr *vtep_ip);
+ 
++enum zebra_dplane_result dplane_mac_del_self(const struct interface *ifp,
++					    const struct interface *bridge_ifp,
++					    const struct ethaddr *mac, vni_t vni, uint32_t nhg_id);
++
+ /* Helper api to init an empty or new context for a MAC update */
+ void dplane_mac_init(struct zebra_dplane_ctx *ctx, const struct interface *ifp,
+ 		     const struct interface *br_ifp, vlanid_t vid, const struct ethaddr *mac,
+diff --git a/zebra/zebra_evpn_mac.c b/zebra/zebra_evpn_mac.c
+--- a/zebra/zebra_evpn_mac.c
++++ b/zebra/zebra_evpn_mac.c
+@@ -232,10 +232,11 @@
+ 
+ 	res = dplane_rem_mac_add(zevpn->vxlan_if, br_ifp, vid, &mac->macaddr, vni->vni, &vtep_ip,
+ 				 sticky, nhg_id, was_static);
+-	if (res != ZEBRA_DPLANE_REQUEST_FAILURE)
+-		return 0;
+-	else
++	if (res == ZEBRA_DPLANE_REQUEST_FAILURE)
+ 		return -1;
++
++	mac->sync_nhg_id = CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) ? nhg_id : 0;
++	return 0;
+ }
+ 
+ /*
+@@ -286,10 +287,11 @@
+ 	vtep_ip = mac->fwd_info.r_vtep_ip;
+ 
+ 	res = dplane_rem_mac_del(ifp, br_ifp, vid, &mac->macaddr, vni->vni, &vtep_ip);
+-	if (res != ZEBRA_DPLANE_REQUEST_FAILURE)
+-		return 0;
+-	else
++	if (res == ZEBRA_DPLANE_REQUEST_FAILURE)
+ 		return -1;
++
++	mac->sync_nhg_id = 0;
++	return 0;
+ }
+ 
+ /*
+@@ -1395,6 +1397,7 @@
+ 	vlanid_t vid;
+ 	struct zebra_if *zif;
+ 	struct interface *br_ifp;
++	enum zebra_dplane_result res;
+ 
+ 	/* If the ES-EVI doesn't exist defer install. When the ES-EVI is
+ 	 * created we will attempt to install the mac entry again
+@@ -1492,8 +1495,19 @@
+ 			   set_inactive ? "inactive " : "");
+ 	}
+ 
+-	dplane_local_mac_add(ifp, br_ifp, vid, &mac->macaddr, sticky,
+-			     set_static, set_inactive);
++	res = dplane_local_mac_add(ifp, br_ifp, vid, &mac->macaddr, sticky, set_static,
++				   set_inactive);
++
++	/* Moving the bridge master back to the access port leaves the VXLAN self entry. */
++	if (res != ZEBRA_DPLANE_REQUEST_FAILURE && mac->sync_nhg_id &&
++	    CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) && mac->es &&
++	    (mac->es->flags & ZEBRA_EVPNES_OPER_UP) &&
++	    mac->sync_nhg_id == mac->es->nhg_id && zevpn->vxlan_if) {
++		res = dplane_mac_del_self(zevpn->vxlan_if, br_ifp, &mac->macaddr, zevpn->vni,
++					  mac->sync_nhg_id);
++		if (res != ZEBRA_DPLANE_REQUEST_FAILURE)
++			mac->sync_nhg_id = 0;
++	}
+ 	return 0;
+ }
+ 
+diff --git a/zebra/zebra_evpn_mac.h b/zebra/zebra_evpn_mac.h
+--- a/zebra/zebra_evpn_mac.h
++++ b/zebra/zebra_evpn_mac.h
+@@ -96,6 +96,9 @@
+ 
+ 		struct ipaddr r_vtep_ip;
+ 	} fwd_info;
++
++	/* NHG queued for a synced local MAC while its access port was down. */
++	uint32_t sync_nhg_id;
+ 
+ 	/* Local or remote ES */
+ 	struct zebra_evpn_es *es;

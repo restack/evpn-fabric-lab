@@ -55,5 +55,17 @@ unknown unicast. Registered multicast, multiple segments and IRB on this
 ES are outside the experiment. Updates are sequential. A rejected request
 is logged and counted. A later event can reapply the policy.
 
+## Member repair
+
+With `redirect-off`, Zebra temporarily points the failed PE's synchronized
+MAC at a group containing just its peer. [The repair patch](03-withdraw-self.patch)
+records that group's ID on the local MAC. After queuing the move of the
+bridge master back to the bond, Zebra queues a self-only delete on the
+VXLAN device for that MAC and source VNI. It checks that the local ES is
+up and the group ID still matches. [Linux selects the row by MAC and
+source VNI](https://github.com/torvalds/linux/blob/v7.0/drivers/net/vxlan/vxlan_core.c#L1192-L1249).
+Only Zebra should write these entries. The verifier requires the one-peer
+group during the cut and rejects a leftover self entry on either active PE.
+
 Apply the patches in lexical order to the pinned source. They follow
 [FRR's license](https://github.com/FRRouting/frr/blob/frr-10.7.1/COPYING).
