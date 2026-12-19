@@ -17,7 +17,7 @@ def stat_result(mode, uid):
 SETUID_ROOT = stat_result(stat.S_IFREG | stat.S_ISUID | 0o755, 0)
 IRB_LABS = (
     "04-symmetric-irb", "04-irb-external", "04-irb-stretched",
-    "05-multi-tenancy", "05-multi-tenancy-stretched", "07-failure-convergence",
+    "05-multi-tenancy", "05-multi-tenancy-stretched", "07-failure-convergence", "08-kubernetes-cilium",
 )
 
 
@@ -82,6 +82,10 @@ def host(monkeypatch, tmp_path):
         ("ip", "-V"): "ip utility, iproute2-6.15.0",
         ("docker", "image"): "sha256:abc",
         ("docker", "ps"): "fabric\nfabric\n",
+        ("kind", "version"): "kind v0.32.0 go1.26.3 linux/amd64",
+        ("kubectl", "version"): "Client Version: v1.34.1",
+        ("helm", "version"): "v3.19.0+g3d8990f",
+        ("cilium", "version"): "cilium-cli: v0.18.6 compiled with go1.24.5",
     }
 
     def fake_run(argv, **kwargs):
@@ -106,6 +110,15 @@ def host(monkeypatch, tmp_path):
 
 def failed(report):
     return [c["id"] for c in report["checks"] if not c["passed"]]
+
+
+@pytest.mark.parametrize("tool", ["kind", "kubectl", "helm", "cilium"])
+def test_only_lab08_requires_kubernetes_tools(host, tool):
+    answers, root = host
+    del answers[(tool, "version")]
+    for lab in LABS:
+        report = preflight.run(lab, root, require_images=False)
+        assert failed(report) == ([f"preflight.{tool}"] if lab == "08-kubernetes-cilium" else [])
 
 
 @pytest.mark.parametrize("lab", list(LABS))

@@ -55,7 +55,8 @@ def test_rejects_unsafe_run_ids(run_id):
 def test_rejects_unknown_lab():
     expected = (
         "00-compatibility, 01-l3-clos, 02-static-vxlan, 03-evpn-l2, 04-symmetric-irb, 04-irb-external, "
-        "04-irb-stretched, 05-multi-tenancy, 05-multi-tenancy-stretched, 06-evpn-multihoming, 07-failure-convergence"
+        "04-irb-stretched, 05-multi-tenancy, 05-multi-tenancy-stretched, 06-evpn-multihoming, 07-failure-convergence, "
+        "08-kubernetes-cilium"
     )
     with pytest.raises(ValueError, match=expected):
         check_lab("unknown-lab")
@@ -73,6 +74,7 @@ def test_topology_names_follow_the_contract():
     assert topology_name("05-multi-tenancy-stretched", "x5") == "efl-t5s-x5"
     assert topology_name("06-evpn-multihoming", "x6") == "efl-m6-x6"
     assert topology_name("07-failure-convergence", "x7") == "efl-f7-x7"
+    assert topology_name("08-kubernetes-cilium", "x8") == "efl-k8-x8"
     assert len({topology_name(lab, "x") for lab in LABS}) == len(LABS)
 
 
@@ -92,6 +94,7 @@ def test_scenarios_follow_the_contract():
             "active-uplink-down", "spine-down", "overlay-peer-down", "vtep-down", "l3rt-mismatch",
             "vni-mismatch", "mtu-too-small", "mac-move", "type5-withdraw", "silent-link", "bfd-link",
         ),
+        "08-kubernetes-cilium": ("service-withdraw", "pod-cidr", "session-down", "worker-down", "active-uplink-down"),
     }
 
 
@@ -111,11 +114,13 @@ def test_kernel_prerequisites_follow_the_contract():
             ("CONFIG_BRIDGE_VLAN_FILTERING",),
         ),
         "07-failure-convergence": (IRB_MODULES, IRB_OPTIONS),
+        "08-kubernetes-cilium": (IRB_MODULES, IRB_OPTIONS),
     }
 
 
 def test_overlay_and_tenant_modes():
     assert [lab for lab, spec in LABS.items() if spec.multihoming] == ["06-evpn-multihoming"]
+    assert [lab for lab, spec in LABS.items() if spec.kubernetes] == ["08-kubernetes-cilium"]
     assert [lab for lab, spec in LABS.items() if spec.convergence] == ["07-failure-convergence"]
     assert {lab: (spec.overlay, spec.svi, spec.case, spec.tenant_case) for lab, spec in LABS.items()} == {
         "00-compatibility": ("ibgp", False, None, None),
@@ -129,6 +134,7 @@ def test_overlay_and_tenant_modes():
         "05-multi-tenancy-stretched": ("ibgp", False, None, "stretched"),
         "06-evpn-multihoming": ("ibgp", False, None, None),
         "07-failure-convergence": ("ibgp", False, None, "routed"),
+        "08-kubernetes-cilium": ("ibgp", False, None, "routed"),
     }
 
 

@@ -1,0 +1,63 @@
+apiVersion: cilium.io/v2
+kind: CiliumLoadBalancerIPPool
+metadata:
+  name: fabric
+spec:
+  blocks:
+    - cidr: {{ kube.vip }}/32
+    - cidr: {{ kube.rejected_vip }}/32
+  serviceSelector:
+    matchLabels:
+      io.kubernetes.service.namespace: default
+      advertise: fabric
+{% for name, vip, policy in [("api", kube.vip, "Local"), ("denied", kube.rejected_vip, "Cluster")] %}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ name }}
+  labels: {advertise: fabric}
+  annotations:
+    lbipam.cilium.io/ips: "{{ vip }}"
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: {{ policy }}
+  selector: {app: backend}
+  ports:
+    - port: {{ kube.port }}
+      targetPort: {{ kube.port }}
+{% endfor %}
+{% for leaf in lab.irb.access %}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend-{{ leaf }}
+spec:
+  replicas: {{ 1 if loop.first else 0 }}
+  selector:
+    matchLabels: {app: backend, leaf: {{ leaf }}}
+  template:
+    metadata:
+      labels: {app: backend, leaf: {{ leaf }}}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {efl-leaf: {{ leaf }}}
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: backend
+          image: {{ pins.BACKEND_IMAGE }}
+          env:
+            - name: NODE
+              valueFrom:
+                fieldRef: {fieldPath: spec.nodeName}
+          command: ["sh", "-ec"]
+          args:
+            - |
+              mkdir /www
+              echo "$NODE" > /www/index.html
+              exec httpd -f -p {{ kube.port }} -h /www
+          readinessProbe:
+            httpGet: {path: /, port: {{ kube.port }}}
+            periodSeconds: 1
+{% endfor %}

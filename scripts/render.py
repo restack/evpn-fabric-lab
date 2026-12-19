@@ -209,7 +209,7 @@ def _links(
 
 def parse_inventory(data: Any) -> Fabric:
     top = _fields(data, "inventory", ("overlay", "segment", "mtu", "nodes", "links", "reserved"),
-                  ("irb", "tenancy", "multihoming", "convergence"))
+                  ("irb", "tenancy", "multihoming", "convergence", "kubernetes"))
     overlay = _fields(top["overlay"], "overlay", ("asn", "local_preference"))
     overlay_asn = _int(overlay["asn"], "overlay.asn", 1, RT_ASN_MAX)
     local_preference = _int(overlay["local_preference"], "overlay.local_preference", 0, 4294967295)
@@ -392,6 +392,8 @@ def _build(
                 mtu=fabric.access_mtu,
                 vteps=[router.vtep for router in routers if router.vtep],
             )
+        elif spec.kubernetes and node.name in ("hosta", "hostb"):
+            files[f"{node.name}/bootstrap.sh"] = _render("linux/worker-bridge.sh.j2", port=ports[0].name)
         elif mh and node.name == "hosta":
             files[f"{node.name}/bootstrap.sh"] = _render(
                 "linux/mh-host.sh.j2", mh=mh, mac=node.mac, mtu=fabric.access_mtu,
@@ -453,7 +455,7 @@ def _build(
         manifest["svi"] = svi
     if mh:
         manifest["multihoming"] = mh
-    if spec.convergence:
+    if spec.convergence or spec.kubernetes:
         manifest.update(plan.manifest)
     elif plan:
         manifest["tenancy" if spec.tenant_case else "irb"] = plan.manifest
@@ -478,6 +480,10 @@ def render(lab: str, run_id: str, out: Path) -> dict:
         from scripts import render_convergence
 
         fabric, plan = render_convergence.plan(data, fabric)
+    elif LABS[lab].kubernetes:
+        from scripts import render_kubernetes
+
+        fabric, plan = render_kubernetes.plan(data, fabric)
     elif LABS[lab].tenant_case:
         from scripts import render_tenants
 
@@ -487,6 +493,12 @@ def render(lab: str, run_id: str, out: Path) -> dict:
 
         fabric, plan = render_irb.plan(LABS[lab].case, data, fabric)
     manifest, files = _build(lab, run_id, name, fabric, load_images(), plan, mh=mh)
+    if LABS[lab].kubernetes:
+        pins = read_versions()
+        for resource in ("kind", "values", "bgp", "services", "pod-cidr"):
+            files[f"kubernetes/{resource}.yaml"] = _render(
+                f"kubernetes/{resource}.yaml.j2", lab=manifest, kube=manifest["kubernetes"], pins=pins,
+            )
     for relative, text in files.items():
         path = Path(out) / relative
         path.parent.mkdir(parents=True, exist_ok=True)

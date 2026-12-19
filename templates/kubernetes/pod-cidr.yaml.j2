@@ -1,0 +1,8 @@
+apiVersion: cilium.io/v2
+kind: CiliumBGPAdvertisement
+metadata:
+  name: pod-cidr
+  labels: {export: fabric}
+spec:
+  advertisements:
+    - advertisementType: PodCIDR

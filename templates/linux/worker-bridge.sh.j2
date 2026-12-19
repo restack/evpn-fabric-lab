@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eux
+ip link add brworker type bridge
+sysctl -w net.ipv6.conf.{{ port }}.disable_ipv6=1 net.ipv6.conf.brworker.disable_ipv6=1
+ip link set {{ port }} master brworker
+ip link set {{ port }} up
+ip link set brworker up

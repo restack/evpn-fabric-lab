@@ -1670,6 +1670,7 @@ HELP_LABS = [
     "  06-evpn-multihoming: member1-down member2-down df-preference",
     "  07-failure-convergence: active-uplink-down spine-down overlay-peer-down vtep-down l3rt-mismatch "
     "vni-mismatch mtu-too-small mac-move type5-withdraw silent-link bfd-link",
+    "  08-kubernetes-cilium: service-withdraw pod-cidr session-down worker-down active-uplink-down",
 ]
 
 

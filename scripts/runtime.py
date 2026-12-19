@@ -29,6 +29,7 @@ class LabSpec:
     tenant_case: Literal["routed", "stretched"] | None = None
     convergence: bool = False
     multihoming: bool = False
+    kubernetes: bool = False
 
 
 LINK_FAULTS = ("active-uplink-down", "both-uplinks-down", "spine-down")
@@ -74,6 +75,10 @@ LABS = {
     ),
     "07-failure-convergence": LabSpec(
         "f7", "ibgp", IRB_MODULES, CORE_CONVERGENCE + OPTIONAL_CONVERGENCE, IRB_OPTIONS, tenant_case="routed", convergence=True,
+    ),
+    "08-kubernetes-cilium": LabSpec(
+        "k8", "ibgp", IRB_MODULES, ("service-withdraw", "pod-cidr", "session-down", "worker-down", "active-uplink-down"),
+        IRB_OPTIONS, tenant_case="routed", kubernetes=True,
     ),
 }
 SCENARIOS = {lab: spec.scenarios for lab, spec in LABS.items()}

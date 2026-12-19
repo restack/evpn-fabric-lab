@@ -137,6 +137,16 @@ def run(lab: str, root: Path = Path("/"), *, require_images: bool) -> dict:
               "/proc/sys/net/ipv4/fib_multipath_hash_policy"),
     ]
     spec = LABS[lab]
+    if spec.kubernetes:
+        for tool, args, version in (
+            ("kind", ("version",), f"kind v{pins['KIND_VERSION']} "),
+            ("kubectl", ("version", "--client"), "Client Version: v1."),
+            ("helm", ("version", "--short"), "v3."),
+            ("cilium", ("version", "--client"), f"cilium-cli: v{pins['CILIUM_CLI_VERSION']} "),
+        ):
+            observed = (output(tool, *args) or "").partition("\n")[0]
+            checks.append(check(tool, observed.startswith(version), version.strip(),
+                                observed, " ".join((tool, *args))))
     for module in spec.kernel_modules:
         status = kernel_module(module, host["kernel"], root)
         checks.append(check(f"kernel.{module}", status != "missing", "loaded, builtin or module", status,

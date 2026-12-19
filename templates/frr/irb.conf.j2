@@ -10,6 +10,12 @@ ip prefix-list RETURN seq 10 permit {{ tenant.external.return }}
 route-map APPROVED-ONLY permit 10
  match ip address prefix-list APPROVED
 exit
+{% elif tenant.worker is defined %}
+ip prefix-list SERVICE seq 10 permit {{ tenant.worker.prefix }}
+ip prefix-list NO-ROUTES seq 10 deny any
+route-map SERVICE-ONLY permit 10
+ match ip address prefix-list SERVICE
+exit
 {% endif %}
 {% endfor %}
 {% endblock %}
@@ -27,6 +33,17 @@ router bgp {{ node.asn }} vrf {{ tenant.vrf }}
   neighbor {{ tenant.external.peer }} prefix-list APPROVED in
   neighbor {{ tenant.external.peer }} prefix-list RETURN out
  exit-address-family
+{% elif tenant.worker is defined %}
+ timers bgp 3 9
+ neighbor {{ tenant.worker.ip }} remote-as {{ tenant.worker.asn }}
+ neighbor {{ tenant.worker.ip }} update-source {{ tenant.access.gateway }}
+ address-family ipv4 unicast
+  neighbor {{ tenant.worker.ip }} activate
+  neighbor {{ tenant.worker.ip }} weight 1
+  neighbor {{ tenant.worker.ip }} soft-reconfiguration inbound
+  neighbor {{ tenant.worker.ip }} prefix-list SERVICE in
+  neighbor {{ tenant.worker.ip }} prefix-list NO-ROUTES out
+ exit-address-family
 {% endif %}
  address-family l2vpn evpn
   rd {{ tenant.l3rd }}
@@ -34,6 +51,8 @@ router bgp {{ node.asn }} vrf {{ tenant.vrf }}
   route-target export {{ tenant.l3rt }}
 {% if tenant.external %}
   advertise ipv4 unicast route-map APPROVED-ONLY
+{% elif tenant.worker is defined %}
+  advertise ipv4 unicast route-map SERVICE-ONLY
 {% endif %}
  exit-address-family
 exit

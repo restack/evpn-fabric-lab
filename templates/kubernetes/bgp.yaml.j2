@@ -1,0 +1,48 @@
+apiVersion: cilium.io/v2
+kind: CiliumBGPPeerConfig
+metadata:
+  name: fabric
+spec:
+  timers:
+    connectRetryTimeSeconds: 3
+    holdTimeSeconds: 9
+    keepAliveTimeSeconds: 3
+  gracefulRestart:
+    enabled: false
+  families:
+    - afi: ipv4
+      safi: unicast
+      advertisements:
+        matchLabels:
+          export: fabric
+---
+apiVersion: cilium.io/v2
+kind: CiliumBGPAdvertisement
+metadata:
+  name: services
+  labels: {export: fabric}
+spec:
+  advertisements:
+    - advertisementType: Service
+      service:
+        addresses: [LoadBalancerIP]
+      selector:
+        matchLabels: {advertise: fabric}
+{% for leaf, access in lab.irb.access.items() %}
+---
+apiVersion: cilium.io/v2
+kind: CiliumBGPClusterConfig
+metadata:
+  name: {{ leaf }}
+spec:
+  nodeSelector:
+    matchLabels: {efl-leaf: {{ leaf }}}
+  bgpInstances:
+    - name: fabric
+      localASN: {{ kube.worker_asn }}
+      peers:
+        - name: {{ leaf }}
+          peerASN: {{ lab.nodes[leaf].asn }}
+          peerAddress: {{ access.gateway }}
+          peerConfigRef: {name: fabric}
+{% endfor %}

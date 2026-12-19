@@ -93,3 +93,14 @@ convergence:
     - {a: leaf1, a_if: eth5, b: hoste, b_if: eth1}
     - {a: leaf2, a_if: eth5, b: hostf, b_if: eth1}
     - {a: border1, a_if: eth4, b: hostf, b_if: eth2}
+
+kubernetes:
+  pod_cidr: 10.240.0.0/16
+  service_cidr: 10.96.0.0/16
+  vip: 172.30.80.10
+  rejected_vip: 172.30.80.11
+  worker_asn: 65300
+  worker_if: efl0
+  interconnect: 10.244.0.0/30
+  port: 8080
+  client: {ce_if: eth2, client_if: eth1, mac: "02:00:00:00:08:02"}

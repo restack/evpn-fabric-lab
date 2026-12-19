@@ -1,6 +1,11 @@
 {% extends "linux/router.sh.j2" %}
 {% block system %}
 ip link set lo up
+{% if tenant.client_port is defined %}
+sysctl -w net.ipv4.ip_forward=1
+ip addr add {{ tenant.client_address }} dev {{ tenant.client_port }}
+ip link set {{ tenant.client_port }} up
+{% endif %}
 {% for prefix in node.loopbacks %}
 ip addr add {{ prefix }}/32 dev lo
 {% endfor %}
