@@ -1,0 +1,69 @@
+import json
+import tarfile
+from pathlib import Path
+
+import pytest
+
+from scripts import render
+from tests.integration import lab08
+
+
+@pytest.fixture(scope="module")
+def recording(tmp_path_factory):
+    root = tmp_path_factory.mktemp("withdraw")
+    render.render(lab08.LAB, "ita86f7c3a1b", root)
+    archive = Path(__file__).parents[1] / "fixtures/kubernetes/withdraw.tar.xz"
+    with tarfile.open(archive) as source:
+        source.extractall(root, filter="data")
+    directory, = (root / "faults/service-withdraw").iterdir()
+    return root, directory
+
+
+def replay(root, directory):
+    rows = lab08.read(directory / "checks.json")
+    lab08.check_event(root, {"phase": "inject", "scenario": "service-withdraw", "checks": rows})
+    return rows
+
+
+def test_replay_withdrawal_and_switch_to_cluster_from_the_original_outputs(recording):
+    rows = replay(*recording)
+    endpoints = [c["observed"] for c in rows if c["id"] == "kube.service"]
+    assert len({(s["uid"], s["vip"]) for s in endpoints}) == 1
+    assert [s["policy"] for s in endpoints] == ["Local", "Local", "Local", "Cluster", "Cluster", "Local"]
+    assert endpoints[1]["backend"] is None
+    remote, = (c for c in rows if c["id"] == "kube.wire" and c["observed"]["remote_backend"])
+    assert remote["stage"] == "cluster-leaf1" and remote["observed"]["ingress"] == "leaf2"
+
+
+@pytest.mark.parametrize("damage", ["reannouncement", "missing-control", "healthy-outage", "incomplete-capture", "stale-vip"])
+def test_replay_rejects_changed_raw_evidence_even_with_all_checks_marked_passed(recording, damage):
+    root, directory = recording
+    if damage == "reannouncement":
+        path, = (directory / "counters-after/leaf1/adhoc").glob("*.json")
+        data = lab08.read(path)
+        data["192.168.10.11"]["messageStats"]["updatesRecv"] += 1
+        replacement = json.dumps(data)
+    elif damage == "missing-control":
+        path = directory / "control.log"
+        replacement = ""
+    elif damage == "healthy-outage":
+        path = directory / "local-zero-http.json"
+        data = lab08.read(path)
+        lost = [r for r in data["samples"] if r["exit"]]
+        lost[4].update(status=200, exit=0, src="203.0.113.2", body=data["samples"][0]["body"])
+        replacement = json.dumps(data)
+    elif damage == "incomplete-capture":
+        path = directory / "cluster-leaf1/wire/kube.wire/leaf1-management.log"
+        replacement = path.read_text().replace("0 packets dropped", "1 packet dropped")
+    else:
+        path, = (directory / "local-zero/ce1").glob("*/show-bgp-ipv4-unicast-json.json")
+        data = lab08.read(path)
+        data["routes"]["172.30.80.10/32"] = []
+        replacement = json.dumps(data)
+    original = path.read_text()
+    try:
+        path.write_text(replacement)
+        with pytest.raises((AssertionError, ValueError)):
+            replay(root, directory)
+    finally:
+        path.write_text(original)

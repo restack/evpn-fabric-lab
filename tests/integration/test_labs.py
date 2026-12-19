@@ -7,16 +7,17 @@ from pathlib import Path
 
 import pytest
 
+from scripts import kube
 from scripts.fault import PHASES
 from scripts.fault_probe import assess, parse_ping
 from scripts.lab import (
-    check_identity, convergence_state, digest, input_files, multihoming_state, now, open_run, optional_diagnostics,
+    check_identity, convergence_state, digest, input_files, kubernetes_state, multihoming_state, now, open_run, optional_diagnostics,
     require_running, tenants_state, write_json,
 )
 from scripts.runtime import CORE_CONVERGENCE, LABS, MH_FAULTS, OPTIONAL_CONVERGENCE
 from scripts.verify_capture import frames
 from tests.integration import (
-    convergence_paths, convergence_states, fault_states, irb_export, lab03, lab04, lab05, lab06, lab07, tenant_import,
+    convergence_paths, convergence_states, fault_states, irb_export, lab03, lab04, lab05, lab06, lab07, lab08, tenant_import,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -38,10 +39,11 @@ CYCLES = [
     ("05-multi-tenancy-stretched", "t5s", ()),
     ("06-evpn-multihoming", "m6", MH_FAULTS),
     ("07-failure-convergence", "f7", CORE_CONVERGENCE + OPTIONAL_CONVERGENCE),
+    (lab08.LAB, "k8", ("service-withdraw", "pod-cidr", "session-down", "worker-down", "active-uplink-down")),
 ]
 NODES = {
     "04-irb-external": 8, "05-multi-tenancy": 8, "05-multi-tenancy-stretched": 8,
-    "06-evpn-multihoming": 7, "07-failure-convergence": 12,
+    "06-evpn-multihoming": 7, "07-failure-convergence": 12, lab08.LAB: 11,
 }
 VETHS = ("ip", "-j", "link", "show", "type", "veth")
 FDB = ("bridge", "-j", "fdb", "show")
@@ -288,6 +290,8 @@ def check_collection(manifest, commands):
         index = {c["file"]: c for c in commands}
         assert len(index) == len(commands)
         state = multihoming_state if spec.multihoming else convergence_state if spec.convergence else tenants_state
+        if spec.kubernetes:
+            state = kubernetes_state
         for node in manifest["nodes"]:
             queries = state(manifest, node)
             if spec.convergence:
@@ -316,7 +320,7 @@ def check_evidence(path, scenarios, verify_count):
         lab04.check_case(manifest)
     if irb == "external" and verify_count == 2:
         irb_export.replay(path, manifest)
-    if spec.tenant_case == "routed" and not spec.convergence and verify_count == 2:
+    if manifest["lab"] == "05-multi-tenancy" and verify_count == 2:
         tenant_import.replay(path, manifest)
     assert [(event["scenario"], event["phase"]) for event in events[verify_count:]] == [
         (scenario, phase) for scenario in scenarios for phase in ("pre", "inject", "post")
@@ -325,6 +329,9 @@ def check_evidence(path, scenarios, verify_count):
         for check in event["checks"]:
             assert check["passed"], check
             assert check["evidence"] and all((path / item).is_file() for item in check["evidence"].split())
+        if spec.kubernetes:
+            lab08.check_event(path, event)
+            continue
         if event["phase"] == "inject":
             checks = {check["id"]: check for check in event["checks"]}
             assert {"fault.inject", "fault.restore"} <= checks.keys(), event["scenario"]
@@ -364,6 +371,8 @@ def check_evidence(path, scenarios, verify_count):
     if evpn:
         lab03.check_repeats(events)
     [snapshot] = (path / "collect").iterdir()
+    if spec.kubernetes:
+        lab08.check_collection(path, snapshot)
     metadata = json.loads((snapshot / "metadata.json").read_text())
     assert metadata["input_hash"] == metadata["input_hash_now"]
     assert not metadata["inputs_changed"] and not metadata["not_running"]
@@ -391,6 +400,8 @@ def deployments(bfd):
 
 @pytest.mark.parametrize("lab,slug,scenarios", list(deployments(os.environ.get("EFL_BFD") == "1")))
 def test_deploy_faults_and_clean_redeploy(lab, slug, scenarios):
+    if LABS[lab].kubernetes and os.environ.get("EFL_KUBERNETES") != "1":
+        pytest.skip("set EFL_KUBERNETES=1 to include the kind and Cilium experiment")
     cycles = []
     batches = (scenarios,) if LABS[lab].convergence else (scenarios, ())
     for index, faults in enumerate(batches):
@@ -398,6 +409,8 @@ def test_deploy_faults_and_clean_redeploy(lab, slug, scenarios):
         name = f"efl-{slug}-{run_id}"
         path = ROOT / "artifacts" / lab / run_id
         assert not path.exists() and not any(resources(name))
+        if lab == lab08.LAB:
+            kube.ensure_free(name)
         veths = host_veths()
         leftover = None
 
@@ -414,8 +427,12 @@ def test_deploy_faults_and_clean_redeploy(lab, slug, scenarios):
             assert digest(input_files(ROOT / "build" / lab)) == json.loads((path / "run.json").read_text())["input_hash"]
             nodes, networks, _ = resources(name)
             assert len(nodes) == NODES.get(lab, 6) and not networks
+            if lab == lab08.LAB:
+                cluster = lab08.cluster(path)
             make("up", reject=True)
             assert resources(name)[0] == nodes
+            if lab == lab08.LAB:
+                assert lab08.cluster(path) == cluster
             origin_trial = lab == "00-compatibility" and index == 1
             spec = LABS[lab]
             repeat = index == 1 and (spec.svi or spec.case is not None or spec.tenant_case is not None or spec.multihoming)
@@ -428,7 +445,7 @@ def test_deploy_faults_and_clean_redeploy(lab, slug, scenarios):
                     lab03.record_cold(path)
                 make("verify")
                 if repeat:
-                    if spec.case == "external" or spec.tenant_case == "routed":
+                    if spec.case == "external" or lab == "05-multi-tenancy":
                         run = open_run(path, lab)
                         check_identity(run)
                         require_running(run)
@@ -447,10 +464,14 @@ def test_deploy_faults_and_clean_redeploy(lab, slug, scenarios):
                 leftover = record_host_veths(path, veths)
         assert leftover == [], f"host veths absent before deployment remain after teardown, maybe another process's: {leftover}"
         assert not any(resources(name))
+        if lab == lab08.LAB:
+            kube.ensure_free(name)
         assert not (path / f"clab-{name}").exists()
         assert not Path(f"/etc/ssh/ssh_config.d/clab-{name}.conf").exists()
         make("down")
         assert not any(resources(name))
+        if lab == lab08.LAB:
+            kube.ensure_free(name)
         cycles.append((path, faults, 2 if origin_trial or repeat else 1))
         for cycle in cycles:
             check_evidence(*cycle)

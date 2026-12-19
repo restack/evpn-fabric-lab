@@ -90,3 +90,20 @@ Under `faults/<scenario>/<attempt>/`, compare `contract.json`, `commands.json`, 
 HTTP requests use new connections at least 500 ms apart. A slow request delays the next one. curl allows one second to connect and two seconds in total. The lab requires three consecutive expected outcomes within 45 seconds of the change. The timer for recovery from an outage starts at repair. The recorded times include Docker and client overhead. They describe this run on this host.
 
 The runner compares the restored Service, replica counts and running router configurations with the originals. If it cannot confirm cleanup, collect the failed run, take it down and start a new run. `make down` removes the run's kind nodes, control network and Containerlab topology. To select one of several runs, append `RUN_ID=<run-id>` to each command.
+
+## Replay the experiment
+
+The [offline tests](../../tests/unit/test_kube_recordings.py) replay a recorded withdrawal, including both Cluster placements, from a [sanitized archive](../../tests/fixtures/README.md#kubernetes). They need only the repository's Python dependencies.
+
+```bash
+.venv/bin/python -m pytest -q tests/unit/test_kube_recordings.py
+```
+
+For two new deployments on an isolated host, run the following from the repository root. Keep other Docker deployments idle during teardown. The test compares the host's veth inventory across each run.
+
+```bash
+EFL_INTEGRATION=1 EFL_KUBERNETES=1 .venv/bin/python -m pytest -q -s \
+    'tests/integration/test_labs.py::test_deploy_faults_and_clean_redeploy[08-kubernetes-cilium]'
+```
+
+The first deployment exercises all five scenarios. The second verifies a fresh cluster twice. Each deployment rejects a duplicate run ID, collects evidence and checks that repeated teardown leaves no lab containers or control network.
