@@ -22,7 +22,9 @@ POLLS = {"carrier": "detect.carrier", "ead": "detect.ead", "group": "detect.grou
          "state": "state.during", "restored": "state.after"}
 IDENTITY = ("run_id", "name")
 COVERAGE = (
-    "Read each time only for the members that `req` and `reply` list. When both baseline flows send their "
+    "With `control_ip`, stable requests and replies must cover every active member before, during and "
+    "after the change. Read each time only for the members that `req` and `reply` list. In older runs, "
+    "when both baseline flows send their "
     "requests through one member, the traffic that the remote leaf hashes to the other member has no timed "
     "probe. The times then cover reply-side failover only. The UDP windows of `mh.wire` and `fault.wire` "
     "prove settled forwarding on each member separately. They carry no time."
@@ -173,7 +175,37 @@ def read_run(path, runs, claims):
     return run
 
 
+def native_stack(run):
+    path, manifest = run["path"], run["manifest"]
+    preflight = load(path / "preflight.json")
+    ids = lab06.image_ids(preflight, manifest)
+    stack = dict(leaf_image_id=ids["preflight.image.FRR_MH_IMAGE"], kernel=preflight["host"]["kernel"],
+                 source="preflight")
+    inputs = load(path / "run.json")["input_hash"]
+    for file in sorted(path.glob("collect/*/metadata.json")):
+        metadata = load(file)
+        if metadata["not_running"]:
+            continue
+        if metadata["inputs_changed"] or metadata["input_hash_now"] != inputs:
+            raise ValueError(f"{file} reports changed inputs")
+        if (metadata["lab"], metadata["run_id"], metadata["input_hash"], metadata["host"]["kernel"]) != (
+                LAB, run["run_id"], inputs, stack["kernel"]):
+            raise ValueError(f"{file} differs from the deployed run or kernel")
+        lab06.check_images(path, manifest, metadata)
+        stack["source"] = "collect"
+    return stack
+
+
+def conditions(run):
+    settings = {key: value for key, value in run["manifest"].items() if key not in IDENTITY}
+    if "stack" in run:
+        settings.update({key: run["stack"][key] for key in ("leaf_image_id", "kernel")})
+    return settings
+
+
 def judge(paths, repetitions, dataplane=None):
+    if not __debug__:
+        raise ValueError("replay requires Python assertions. Run without -O or PYTHONOPTIMIZE")
     runs, claims = {}, {}
     for path in paths:
         run = read_run(path, runs, claims)
@@ -188,21 +220,32 @@ def judge(paths, repetitions, dataplane=None):
         plane = run["dataplane"]
         control = plane is not None and plane != dataplane
         run["controls" if control else "issues"].extend(run["failed_verifies"])
+        if plane == dataplane == NATIVE and any(row["passed"] and row["kind"] == "repetition" for row in run["rows"]):
+            try:
+                run["stack"] = native_stack(run)
+            except (AssertionError, KeyError, TypeError, ValueError, OSError) as exc:
+                run["issues"].append(f"cannot verify native stack ({str(exc) or 'inconsistent images'})")
         for row in run["rows"]:
             if control:
                 row["kind"] = plane
-            row["counted"] = plane == dataplane and row["kind"] == "repetition" and row["passed"]
+            row["counted"] = (plane == dataplane and row["kind"] == "repetition" and row["passed"]
+                              and (plane != NATIVE or "stack" in run))
             rows.append(row)
     trials = [row for row in rows if row["kind"] == "repetition"]
     reasons = [f"{run['run_id']}: {issue}" for run in runs.values() for issue in run["issues"]]
     reasons += [f"{row['run_id']} {row['attempt']} {row['scenario']}: " + "; ".join(row["failures"])
                 for row in trials if not row["passed"]]
     counted_runs = [run for run in runs.values() if any(row["counted"] for row in run["rows"])]
+    incompatible = []
     for run in counted_runs[1:]:
-        first, other = counted_runs[0]["manifest"], run["manifest"]
-        changed = sorted(k for k in first.keys() | other.keys() if k not in IDENTITY and first.get(k) != other.get(k))
+        first, other = conditions(counted_runs[0]), conditions(run)
+        changed = sorted(k for k in first.keys() | other.keys() if first.get(k) != other.get(k))
         if changed:
-            reasons.append(f"{run['run_id']}: manifest {', '.join(changed)} differ from {counted_runs[0]['run_id']}")
+            incompatible.append(f"{run['run_id']} and {counted_runs[0]['run_id']} differ in {', '.join(changed)}")
+    if incompatible:
+        reasons.extend(incompatible)
+        for row in trials:
+            row["counted"] = False
     summary = {scenario: report.summarize([dict(row, passed=row["counted"]) for row in trials
                                            if row["scenario"] == scenario]) for scenario in MH_FAULTS}
     reasons += [f"{scenario}: {group['n']} of {repetitions} required passes"
@@ -212,7 +255,7 @@ def judge(paths, repetitions, dataplane=None):
         "complete": not reasons, "incomplete": reasons, "coverage": COVERAGE,
         "runs": [dict(run_id=run["run_id"], dataplane=run["dataplane"], attempts=len(run["rows"]),
                       counted=sum(row["counted"] for row in run["rows"]), issues=run["issues"],
-                      controls=run["controls"]) for run in runs.values()],
+                      controls=run["controls"], stack=run.get("stack")) for run in runs.values()],
         "attempts": rows, "summary": summary,
     }
 
@@ -242,6 +285,8 @@ def tables(rows):
         result = "pass" if row["passed"] else "; ".join(row["failures"])
         if row["kind"] != "repetition":
             result = f"{row['kind']} control, {result}"
+        elif row["passed"] and not row["counted"]:
+            result = "pass, excluded"
         report.line(i, row["run_id"], row["attempt"], row["scenario"], " / ".join(row["phases"].values()), result)
     report.table("ID", *POLLS, "Undo / state / config / post")
     for i, row in rows:
@@ -249,7 +294,7 @@ def tables(rows):
                  for k in POLLS]
         report.line(i, *polls, " / ".join("yes" if done else "no" for done in row["restoration"].values()))
     print("\n" + COVERAGE)
-    report.table("ID", "Flow", "Member", "Interval", "Baseline", "Injection", "Repair")
+    report.table("ID", "Flow", "Baseline reply", "Interval", "Baseline", "Injection", "Repair")
     for i, row in rows:
         for flow in FLOWS:
             report.line(i, flow, row["members"].get(flow), row[flow]["interval_s"],
@@ -288,9 +333,13 @@ def markdown(result):
         for reason in result["incomplete"]:
             print("- " + reason.replace("\n", " "))
     print("\n## Runs")
-    report.table("Run", "Dataplane", "Attempts", "Counted", "Issue")
+    report.table("Run", "Dataplane", "Native leaf image / kernel / source", "Attempts", "Counted", "Issue")
     for run in result["runs"]:
-        report.line(run["run_id"], run["dataplane"] or "unverified", run["attempts"], run["counted"],
+        stack = run.get("stack")
+        build = None
+        if stack:
+            build = " / ".join((stack["leaf_image_id"].removeprefix("sha256:")[:12], stack["kernel"], stack["source"]))
+        report.line(run["run_id"], run["dataplane"] or "unverified", build, run["attempts"], run["counted"],
                     "<br>".join(run["issues"]) or None)
     print("\n## Scenarios")
     print("\nEach metric shows median [min–max] over the counted passes. A separate n marks a metric that")

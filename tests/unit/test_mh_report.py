@@ -75,16 +75,26 @@ def test_complete_recording_satisfies_strict_report_and_preserves_measurements(c
     assert "Complete. Every scenario has at least 1 counted passes" in capsys.readouterr().out
 
 
-def test_native_report_requires_zebra_and_observed_peer_filters(tmp_path, capsys):
+@pytest.fixture
+def zebra(tmp_path):
     with tarfile.open(FIXTURES / "zebra-report.tar.xz") as archive:
         archive.extractall(tmp_path, filter="data")
-    args = (str(tmp_path), "--strict", "--repetitions", "1")
+    return tmp_path
+
+
+def test_native_report_requires_zebra_and_observed_peer_filters(zebra, capsys):
+    args = (str(zebra), "--strict", "--repetitions", "1")
     code, out, rows = judge(capsys, *args)
     assert code == 0 and out["complete"] and out["dataplane"] == "native"
+    [metadata] = (zebra / "collect").glob("*/metadata.json")
+    stack = out["runs"][0]["stack"]
+    assert stack["leaf_image_id"] == read(metadata)["nodes"]["leaf1"]["image_id"]
+    assert stack["kernel"] == read(metadata)["host"]["kernel"]
+    assert stack["source"] == "collect"
     assert set(rows) == set(MH_FAULTS)
     assert all(row["counted"] and all(row["restoration"].values()) for row in rows.values())
     assert all(group["n"] == 1 for group in out["summary"].values())
-    baseline = sorted((tmp_path / "verify").iterdir())[0]
+    baseline = sorted((zebra / "verify").iterdir())[0]
     [path] = (baseline / "leaf1/mh.forwarding").glob("tc-*-egress.json")
     filters = read(path)
     filters[1]["options"]["keys"]["l2_miss"] = 1
@@ -92,6 +102,45 @@ def test_native_report_requires_zebra_and_observed_peer_filters(tmp_path, capsys
     code, out, _ = judge(capsys, *args, "--dataplane", "native")
     assert code == 1 and not out["complete"]
     assert "verify 1 failed" in out["incomplete"][0]
+
+
+def test_native_report_before_collect_uses_the_preflight_image(zebra, capsys):
+    shutil.rmtree(zebra / "collect")
+    code, result, _ = judge(capsys, str(zebra), "--strict", "--repetitions", "1")
+    assert code == 0
+    assert result["runs"][0]["stack"]["source"] == "preflight"
+
+
+@pytest.mark.parametrize("change", ["stock", "kernel", "run", "deployment", "current"])
+def test_native_report_excludes_inconsistent_build_evidence(zebra, capsys, change):
+    [path] = (zebra / "collect").glob("*/metadata.json")
+    data = read(path)
+    if change == "stock":
+        data["nodes"]["leaf2"]["image_id"] = data["nodes"]["spine1"]["image_id"]
+    elif change == "kernel":
+        data["host"]["kernel"] = "another kernel"
+    elif change == "run":
+        data["run_id"] = "another"
+    elif change == "current":
+        data["input_hash_now"] = "another"
+    else:
+        data["input_hash"] = "another"
+    save(path, data)
+    code, out, rows = judge(capsys, str(zebra), "--strict", "--repetitions", "1")
+    assert code == 1 and "native stack" in out["incomplete"][0]
+    assert len(rows) == 3 and not any(row["counted"] for row in rows.values())
+    assert all(not group["metrics"] for group in out["summary"].values())
+
+
+def test_native_preflight_cannot_claim_the_stock_image_as_the_leaf_build(zebra, capsys):
+    shutil.rmtree(zebra / "collect")
+    path = zebra / "preflight.json"
+    data = read(path)
+    check(data, "preflight.image.FRR_MH_IMAGE")["observed"] = check(data, "preflight.image.FRR_IMAGE")["observed"]
+    save(path, data)
+    code, out, _ = judge(capsys, str(zebra), "--strict", "--repetitions", "1")
+    assert code == 1 and "native stack" in out["incomplete"][0]
+    assert all(group["n"] == 0 for group in out["summary"].values())
 
 
 @pytest.mark.parametrize("phase", ["pre", "post"])
@@ -261,7 +310,7 @@ def test_stock_verify_is_a_control_for_assisted_trials(stock, assisted, capsys):
     _, out, _ = judge(capsys, *paths)
     assert out["incomplete"] == alone["incomplete"] and out["summary"] == alone["summary"]
     assert out["runs"][1] == {
-        "run_id": "native1", "dataplane": "native", "attempts": 0, "counted": 0, "issues": [],
+        "run_id": "native1", "dataplane": "native", "attempts": 0, "counted": 0, "issues": [], "stack": None,
         "controls": ["verify 1 failed (l2.svd, mh.forwarding, mh.forwarding, mh.wire)"],
     }
     report.main(paths)
@@ -337,7 +386,7 @@ def test_dataplane_claim_must_match_the_deployed_manifest(tmp_path, archives, ca
     issue = "manifest.json differs from the inputs recorded at deployment"
     assert code == 1
     assert out["runs"] == [
-        {"run_id": "claimed", "dataplane": None, "attempts": 3, "counted": 0, "issues": [issue], "controls": []}]
+        {"run_id": "claimed", "dataplane": None, "attempts": 3, "counted": 0, "issues": [issue], "controls": [], "stack": None}]
     assert "claimed: " + issue in out["incomplete"]
     assert not any(row["counted"] for row in rows.values())
 

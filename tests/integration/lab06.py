@@ -7,12 +7,18 @@ from tests.integration import convergence_paths, convergence_states, lab05
 from tests.integration.convergence_states import read
 
 
+def image_ids(preflight: dict, manifest: dict) -> dict:
+    ids = {c["id"]: c["observed"] for c in preflight["checks"] if c["passed"]}
+    if manifest["multihoming"]["dataplane"] == "native":
+        assert isinstance(ids["preflight.image.FRR_MH_IMAGE"], str) and ids["preflight.image.FRR_MH_IMAGE"]
+        assert ids["preflight.image.FRR_MH_IMAGE"] != ids["preflight.image.FRR_IMAGE"]
+    return ids
+
+
 def check_images(path: Path, manifest: dict, metadata: dict) -> None:
     preflight = read(path / "preflight.json")
-    ids = {c["id"]: c["observed"] for c in preflight["checks"] if c["passed"]}
+    ids = image_ids(preflight, manifest)
     native = manifest["multihoming"]["dataplane"] == "native"
-    if native:
-        assert ids["preflight.image.FRR_MH_IMAGE"] != ids["preflight.image.FRR_IMAGE"]
     for name, node in manifest["nodes"].items():
         key = "HOST_IMAGE" if node["role"] == "host" else "FRR_IMAGE"
         if native and node["role"] == "leaf":
