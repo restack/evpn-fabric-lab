@@ -331,3 +331,11 @@ tar --mtime=@0 --owner=0 --group=0 --numeric-owner --sort=name \
     -cJf /tmp/native.tar.xz verify/20261218T214106608326Z
 python3 -m pytest -q tests/unit/test_mh_native.py
 ```
+
+
+`multihoming/proxy-route.json` is leaf1's unchanged EVPN detail from
+the second cold deployment `it0a9fa82cb0` at `b193730`. The original
+verification rejected the `ND:Proxy` community on leaf2's shared-segment
+MAC route. The parser now accepts that attribute only on a Type 2 route
+originated by one of the two attachment PEs. The original failed run is
+retained with the release evidence.

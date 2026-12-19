@@ -67,3 +67,11 @@ def test_native_captures_show_both_duplicate_delivery_and_reflection(recorded):
     with pytest.raises(ValueError):
         wire.replay(s, folder)
 
+
+def test_real_mac_proxy_advertisement_from_the_second_cold_deployment(tmp_path):
+    from tests.integration.convergence_states import read
+
+    s = Segment(manifest(tmp_path))
+    table = read(FIXTURES / "proxy-route.json")
+    assert routes.routes(s, "leaf1", table) == routes.expected_routes(s)
+
