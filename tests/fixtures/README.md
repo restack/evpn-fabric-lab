@@ -379,3 +379,17 @@ container ID with `worker-id`. Packet data, commands, routing output and
 timings are unchanged. Run
 `python3 -m pytest -q tests/unit/test_kube_recordings.py` for the replay
 and the tests that corrupt individual evidence files.
+
+## Lab 09 back-end outage
+
+`ai/backend-link-down.tar.xz` contains the 68 files under
+`faults/backend-link-down/` from run `ai6241524928`. It includes 36 probe
+logs and ten captures. Both HTTP flows crossed leaf1 eth1 in this run.
+The empty capture on eth2 has a listening banner and matching zero
+counters. Management answered all nine probes. The back-end flow lost
+probes 4 through 6 and recovered on probe 7.
+
+Run `python3 -m pytest -q tests/unit/test_ai_recordings.py` to replay the
+route snapshots, link transitions, probe results and packet timestamps.
+The tests also change individual records to check that an inconsistent
+capture or loss summary fails the replay.
