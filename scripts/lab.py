@@ -933,6 +933,9 @@ def observation(check: dict, lab: str, scenario: str | None) -> str | None:
             line = f"{node} lost {lost}/{count} {flow} {phase} ({duplicates} duplicates)"
             if (LABS[lab].case or LABS[lab].tenant_case) and check["id"] == "fault.probe.fault":
                 line += irb_outage(check["expected"], window)
+            if pending := window.get("replied_after_repair"):
+                answered = sum(last - first + 1 for first, last in pending)
+                line += f", {answered} answered within the deadline after repair began"
             if window.get("recovered") and window.get("recovery_s") is not None:
                 line += f", first sustained reply after {window['recovery_s']:.3f} s"
             return line

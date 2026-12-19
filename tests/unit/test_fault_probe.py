@@ -178,6 +178,36 @@ def test_outage_needs_silence_until_repair_then_recovery_measured_from_repair():
     assert not ok and observed["dark"]["replied"] == 1 and "late_before_repair" not in observed["dark"]
 
 
+@mark.parametrize("offset", [-0.0001, 0.0, 0.0001])
+def test_replies_to_outstanding_requests_only_disprove_silence_before_repair(offset):
+    at = marks(start=0.0, inject=2.95, injected=3.02, repair=7.95, stop=14.05)
+    probes = parse_ping(ping_log(140, lost=range(31, 77)), DST, 0.0)
+    for probe in probes[76:80]:
+        probe.rtt_s = at["repair"] + offset - probe.sent_monotonic
+    result = assess(probes, at, "outage")
+    passed, _, fault = result["fault"]
+    assert fault["replied"] == 4 and fault["lost_seqs"] == [[31, 76]]
+    if offset < 0:
+        assert not passed and fault["dark"]["replied"] == 4
+        return
+    assert passed and fault["dark"]["replied"] == 0
+    assert fault["dark"]["lost_seqs"] == [[42, 76]]
+    assert fault["replied_after_repair"] == [[77, 80]] and fault["recovered"] is None
+    ok, _, repair = result["repair"]
+    assert ok and repair["recovered"]["seq"] == 81
+    assert repair["recovery_s"] == approx(0.0506)
+    assert not assess(probes, at, "outage", source_capture=True)["fault"][0]
+
+
+def test_unresolved_requests_do_not_contribute_to_the_three_required_outage_losses():
+    at = marks(start=0.0, inject=2.95, injected=3.02, repair=4.35, stop=10.05)
+    probes = parse_ping(ping_log(100, lost=range(31, 44)), DST, 0.0)
+    probes[43].rtt_s = 0.2
+    ok, _, fault = assess(probes, at, "outage")["fault"]
+    assert not ok and fault["dark"]["lost"] == 2
+    assert fault["replied_after_repair"] == [[44, 44]]
+
+
 def test_outage_fails_on_a_late_reply_received_before_repair_but_not_after():
     at = marks(start=0.0, inject=2.95, injected=3.02, repair=7.95, stop=14.05)
 

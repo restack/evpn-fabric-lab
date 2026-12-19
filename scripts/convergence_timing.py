@@ -61,7 +61,8 @@ def assess(text: str, paths: list[dict], timing: dict, flow: Flow, scenario: str
         p.rtt_s = replies[0] - sent if replies else None
     if marks["stop"] - previous > ping.REPLY_DEADLINE_S:
         errors.append("no probes in the final reply interval")
-    result = ping.assess(probes, marks, flow.expect, recovery_bound_s=contract(flow, scenario)["fault_bound_s"])
+    result = ping.assess(probes, marks, flow.expect, source_capture=True,
+                         recovery_bound_s=contract(flow, scenario)["fault_bound_s"])
     for key, boundary in (("baseline", "inject"), ("fault", "repair"), ("repair", "stop")):
         passed, rule, seen = result[key]
         if "tail_streak_min" not in rule:

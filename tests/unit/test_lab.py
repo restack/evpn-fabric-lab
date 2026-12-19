@@ -925,6 +925,14 @@ def probe_window(flow, node, phase, count, lost):
             "observed": {"lost": lost, "probes": count, "duplicates": 0}}
 
 
+def test_outage_summary_separates_on_time_replies_received_after_repair():
+    check = probe_window("probe", "hosta", "fault", 77, 72)
+    check["observed"]["replied_after_repair"] = [[94, 97]]
+    assert lab.observation(check, "02-static-vxlan", "vni-mismatch") == (
+        "hosta lost 72/77 probes during the fault (0 duplicates), 4 answered within the deadline after repair began"
+    )
+
+
 @pytest.mark.parametrize(("lab_name", "scenario", "control"), [
     ("04-symmetric-irb", "l3vni-unbind", "leaf1 lost 0/41 VTEP"),
     ("04-symmetric-irb", "l3rt-mismatch", "leaf1 lost 0/41 VTEP"),

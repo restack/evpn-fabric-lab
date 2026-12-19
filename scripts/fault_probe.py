@@ -185,7 +185,7 @@ def _judge(win: dict, bound: float, lossless: bool) -> bool:
 
 
 def assess(probes: list[Probe], marks: Marks, expect: Outcome, *,
-           recovery_bound_s: float | None = None) -> dict[str, tuple[bool, dict, dict]]:
+           recovery_bound_s: float | None = None, source_capture: bool = False) -> dict[str, tuple[bool, dict, dict]]:
     if expect not in get_args(Outcome):
         raise ValueError(f"unknown outcome {expect!r}; expected one of: {', '.join(get_args(Outcome))}")
     start, stop = marks["start"], marks["stop"]
@@ -210,6 +210,12 @@ def assess(probes: list[Probe], marks: Marks, expect: Outcome, *,
     fault = window(done, marks["inject"], marks["repair"], start, measure_recovery=expect != "outage")
     if expect == "outage":
         lo = marks.get("injected", marks["repair"]) + SETTLE_S
+        if not source_capture:
+            deferred = [p.seq for p in done if p.ok and lo <= p.sent_monotonic < marks["repair"] <= p.sent_monotonic + p.rtt_s]
+            if deferred:
+                fault["replied_after_repair"] = _ranges(deferred)
+                fault["recovered"] = None
+                done = [p for p in done if p.seq not in deferred]
         dark = window(done, lo, marks["repair"], start)
         leaked = sum(lo <= p.sent_monotonic and p.rtt_s is not None and not p.ok and p.sent_monotonic + p.rtt_s < marks["repair"]
                      for p in done)
