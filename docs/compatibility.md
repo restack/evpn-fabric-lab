@@ -1,6 +1,6 @@
 # Compatibility and evidence
 
-These observations come from one x86-64 Linux host. They cover [Phase 0](../labs/00-compatibility/README.md), [Lab 01](../labs/01-l3-clos/README.md), [Lab 02](../labs/02-static-vxlan/README.md), [Lab 03](../labs/03-evpn-l2/README.md), the [three cases of Lab 04](../labs/04-symmetric-irb/README.md), [both cases of Lab 05](../labs/05-multi-tenancy/README.md), [experimental Lab 06](#experimental-multihoming), [Lab 07](../labs/07-failure-convergence/README.md) and [Lab 08](../labs/08-kubernetes-cilium/README.md). Other kernels and FRR releases remain untested.
+These observations come from one x86-64 Linux host. They cover [Phase 0](../labs/00-compatibility/README.md), [Lab 01](../labs/01-l3-clos/README.md), [Lab 02](../labs/02-static-vxlan/README.md), [Lab 03](../labs/03-evpn-l2/README.md), the [three cases of Lab 04](../labs/04-symmetric-irb/README.md), [both cases of Lab 05](../labs/05-multi-tenancy/README.md), [experimental Lab 06](#experimental-multihoming), [Lab 07](../labs/07-failure-convergence/README.md), [Lab 08](../labs/08-kubernetes-cilium/README.md) and [Lab 09](../labs/09-ai-datacenter-fabric/README.md). Other kernels and FRR releases remain untested.
 
 ## Tested stack
 
@@ -16,9 +16,9 @@ These observations come from one x86-64 Linux host. They cover [Phase 0](../labs
 
 [versions.env](../versions.env) pins both base image digests. The build copies the packet tools into the FRR image and normalizes timestamps. Docker can show the Unix epoch as the image creation date. Two uncached builds with this builder gave the same local image ID for each target. See `preflight.json` for the base pins and `collect/<timestamp>/metadata.json` for the running image IDs.
 
-Preflight checks network namespaces, IPv4 multipath and available kernel modules, including built-in support. Lab 02 uses an ordinary bridge and a fixed VNI. Phase 0 and Labs 03 through 08 use a VLAN-filtering bridge, a VXLAN device with `external vnifilter` and a bridge VLAN tunnel map. A known disabled `CONFIG_BRIDGE_VLAN_FILTERING` blocks these EVPN deployments. An unreadable kernel configuration produces a warning.
+Preflight checks network namespaces, IPv4 multipath and available kernel modules, including built-in support. Lab 02 uses an ordinary bridge and a fixed VNI. Phase 0 and Labs 03 through 09 use a VLAN-filtering bridge, a VXLAN device with `external vnifilter` and a bridge VLAN tunnel map. A known disabled `CONFIG_BRIDGE_VLAN_FILTERING` blocks these EVPN deployments. An unreadable kernel configuration produces a warning.
 
-Labs 03, 04, 05, 07 and 08 check for `8021q` before creating VLAN interfaces. Labs 04, 05, 07 and 08 also need `vrf` and `CONFIG_NET_L3_MASTER_DEV`. The stretched cases in Labs 04 and 05 require `macvlan` for the shared gateway. Lab 07 moves a host between two ports on a VLAN-filtering bridge. Its [MTU and silent-link faults](../labs/07-failure-convergence/README.md#change-the-fault) need additional Linux traffic control features. The runner checks the interfaces before it adds filters.
+Labs 03, 04, 05, 07, 08 and 09 check for `8021q` before creating VLAN interfaces. Labs 04, 05, 07, 08 and 09 also need `vrf` and `CONFIG_NET_L3_MASTER_DEV`. The stretched cases in Labs 04 and 05 require `macvlan` for the shared gateway. Lab 07 moves a host between two ports on a VLAN-filtering bridge. Its [MTU and silent-link faults](../labs/07-failure-convergence/README.md#change-the-fault) need additional Linux traffic control features. The runner checks the interfaces before it adds filters.
 
 ## Read one packet
 
@@ -267,6 +267,14 @@ In [the recorded withdrawal](../tests/fixtures/README.md#kubernetes), the extern
 The request and reply can take different spines. In a separate uplink trial on that deployment the request crossed spine2 and the reply crossed spine1. With leaf1's uplink to spine2 down, both directions crossed spine1. Each probe opens a new TCP connection. This experiment tests new connections during convergence. It cannot establish whether a long-lived connection would survive.
 
 The worker fault pauses userspace in the kind container. The namespace, kernel and attached interfaces remain present. The separate administrative session fault leaves the worker running. The [packet walkthrough](concepts/kubernetes-integration.md) explains the worker return routes and the per-tenant filters.
+
+## Can the API survive a back-end outage?
+
+In [Lab 09](../labs/09-ai-datacenter-fabric/README.md), the router lost its connected route to `10.9.0.2/31` while its port to B was down. In the [recorded outage](../tests/fixtures/README.md#lab-09-back-end-outage), the router returned ICMP network unreachable to A. Requests 4 through 6 never arrived at B. Reply 7 arrived 0.593 seconds after the repair command started. Replies 8 and 9 completed the required streak. The two HTTP services and the management path answered all nine probes each.
+
+Both HTTP exchanges traversed leaf1 eth1 on that run. Check the listening banner, packet counters and kernel drops before interpreting an empty capture on eth2. An earlier run failed because tcpdump reported 92 packets received and only 90 captured on one uplink, even though all tracked probes behaved as expected. The runner keeps all ten taps open through the final 500 ms probe window and requires every packet count to agree.
+
+All four paths share the same host. The [hardware discussion](concepts/ai-fabric.md#what-requires-hardware) covers the limits of this experiment.
 
 ## Find the raw results
 

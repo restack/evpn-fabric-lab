@@ -91,7 +91,7 @@ for file in "$trial"/wire/host{a,b}-eth{1,2,3}.pcap; do
 done
 ```
 
-Run `it79f1c8fdc5` produced these lines on A eth2. The router lost its connected route to B's /31. It returned a network error for probe 4. Probe 7 was the first of three replies after repair. The excerpt omits probes 5 and 6.
+[Run `ai6241524928`](../../tests/fixtures/README.md#lab-09-back-end-outage) produced these lines on A eth2. The router lost its connected route to B's /31. It returned a network error for probe 4. Probe 7 was the first of three replies after repair. The excerpt omits probes 5 and 6.
 
 ```text
 IP 10.9.0.0 > 10.9.0.2: ICMP echo request, id 1004, seq 1, length 64
@@ -105,9 +105,15 @@ On B eth2, IDs 1004 through 1006 must be absent. Neither eth1 nor eth3 may carry
 ## What the checks establish
 
 - The runner saves its plan in `hosta/ai.wire/plan.json` under each verification or fault directory. Each round runs the four interface-bound probes concurrently. The target interval is 600 ms. The command deadline is 500 ms, with 350 ms for curl and 250 ms for ping replies.
-- One continuous capture on each of ten interfaces spans all three phases. The verifier matches HTTP request and response payloads, both VTEPs, VNI, inner addresses and TTLs. It checks the ICMP identifiers on every tap. Duplicate, missing, misplaced or late packets fail the check, except for the planned back-end losses. The small HTTP messages must each fit in one TCP segment.
+- One continuous capture on each of ten interfaces spans all three phases and stays open through the last probe's deadline. The verifier matches HTTP request and response payloads, both VTEPs, VNI, inner addresses and TTLs. It checks the ICMP identifiers on every tap. Duplicate, missing, misplaced or late packets fail the check, except for the planned back-end losses. The small HTTP messages must each fit in one TCP segment.
 - The fault directory holds the command times and link and route snapshots under `actions/`. Each flow's `ai.wire/` directory contains numbered command logs. `checks.json` maps client capture timestamps to the host monotonic clock and rejects clock offset drift above 50 ms. Recovery runs from the start of repair to the first reply of three consecutive successes, with a two-second lab target.
 - The probes sample delivery. They cannot exclude a shorter outage between sends. The [AI fabric notes](../../docs/concepts/ai-fabric.md) explain which hardware experiments would answer different questions.
+
+Replay [the recorded outage](../../tests/unit/test_ai_recordings.py) with only the Python dependencies.
+
+```bash
+.venv/bin/python -m pytest -q tests/unit/test_ai_recordings.py
+```
 
 For the scoped integration test, run the following on an isolated host. It deploys twice, checks teardown and replays the evidence. The shared test checks for new host veths, so concurrent Docker activity can invalidate a run.
 
