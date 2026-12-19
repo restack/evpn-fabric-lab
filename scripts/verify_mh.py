@@ -64,14 +64,14 @@ def checks(session: Session) -> list[dict]:
                     results.append(verify_l2._vxlan_inventory(session, node))
             for node in lacp.BONDS:
                 results.append(_check(session, "mh.lacp", s, lacp, node))
+            results.append(_prime(session, s, "hosta", s.mh["bond"]))
+            results.append(_prime(session, s, "hostb", s.remote_link["b_if"]))
+            results.append(_check(session, "mh.control", s, routes))
             for leaf in LEAVES:
                 bond = s.mh["bond"] if leaf in PES else None
                 results.append(verify_l2._svd(session, leaf, bond=bond, flood=not bond or leaf == s.df))
                 results.append(verify_l2._local_vni(session, leaf))
                 results.append(verify_overlay._flood(session, leaf))
-            results.append(_prime(session, s, "hosta", s.mh["bond"]))
-            results.append(_prime(session, s, "hostb", s.remote_link["b_if"]))
-            results.append(_check(session, "mh.control", s, routes))
             for leaf in LEAVES:
                 results.append(_check(session, "mh.forwarding", s, fdb, leaf))
             results.append(verify_mh_wire.check(session, s))

@@ -117,3 +117,32 @@ def test_capture_loss_cannot_be_retried_into_a_pass(run, monkeypatch):
     assert len(attempts) == 1
     assert "hosta-eth2" in rows[-1]["error"]
     assert (run.path / rows[-1]["evidence"]).is_file()
+
+
+def test_non_df_flooding_cannot_consume_the_learning_window(run, monkeypatch):
+    run.manifest["multihoming"]["dataplane"] = "native"
+    run.replies["leaf2", ("ip", "-j", "-d", "link", "show")] = RECORDS[
+        "prefer2/leaf2/ip--j--d-link-show"
+    ]
+    now = 0
+
+    def wait(delay):
+        nonlocal now
+        now += delay
+
+    monkeypatch.setattr(verify, "time", SimpleNamespace(monotonic=lambda: now, sleep=wait))
+    execute = run.exec
+    cold = True
+
+    def before_reflection(node, *args, **kw):
+        nonlocal cold
+        if cold and args == ("vtysh", "-c", "show bgp l2vpn evpn route detail json"):
+            cold = False
+            return "{}"
+        return execute(node, *args, **kw)
+
+    run.exec = before_reflection
+    rows = verify.verify(run, timeout=3)
+    assert not cold
+    assert any(row["id"] == "l2.svd" and not row["passed"] for row in rows)
+    assert next(row for row in rows if row["id"] == "mh.control")["passed"] is True
