@@ -1,0 +1,12 @@
+diff --git a/zebra/rt_netlink.c b/zebra/rt_netlink.c
+--- a/zebra/rt_netlink.c
++++ b/zebra/rt_netlink.c
+@@ -4475,6 +4475,8 @@ netlink_macfdb_update_ctx
+ 	}
+ 
+ 	nhg_id = dplane_ctx_mac_get_nhg_id(ctx);
++	if (cmd == RTM_NEWNEIGH && nhg_id && (update_flags & DPLANE_MAC_REMOTE))
++		state |= NUD_NOARP;
+ 	vtep_ip = *(dplane_ctx_mac_get_vtep_ip(ctx));
+ 
+ 	if (IS_ZEBRA_DEBUG_KERNEL) {
