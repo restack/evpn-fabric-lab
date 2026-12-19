@@ -75,10 +75,12 @@ def _bridge(s: Segment, leaf: str, rows: list, es: list) -> None:
     tunnel = {"ifname": vxlan, "src_vni": vni}
     remote = {"ifname": vxlan, "flags": ["extern_learn"], "state": "", **master}
     if leaf == REMOTE:
+        native = s.mh["dataplane"] == "native"
         wanted = [
             {"mac": b, "ifname": s.remote_link["a_if"], "state": "", "flags": [], **master},
             {"mac": a, **remote},
-            {"mac": a, **tunnel, "flags": ["self"], "nhid": es[0]["nexthopGroup"], "state": "static"},
+            {"mac": a, **tunnel, "flags": ["extern_learn", "self"] if native else ["self"],
+             "nhid": es[0]["nexthopGroup"], "state": "" if native else "static"},
         ]
     else:
         local = leaf in s.active
