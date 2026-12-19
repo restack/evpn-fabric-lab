@@ -125,7 +125,7 @@ FRR computes the group, the DF and the split-horizon peers. The unassisted recor
 | Leaf2 is not the DF. | `bond0` on leaf2 kept flooding. | Hosta received each broadcast from hostb twice. |
 | Leaf1 and leaf2 are split-horizon peers. | Nothing filtered the peer's copy. | Each broadcast from hosta came back on its other link. |
 
-The first row has a visible cause. Zebra installs a remote MAC as an [externally learned, reachable entry](https://github.com/FRRouting/frr/blob/frr-10.7.1/zebra/rt_netlink.c#L4445-L4458). The `vxlan` module on the tested host rejects that state when the entry names a nexthop group. Mainline `vxlan_core.c` at v7.0 does not contain the message, so another kernel may accept the entry. That case is untested.
+The first row has a visible cause. Zebra installs a remote MAC as an [externally learned, reachable entry](https://github.com/FRRouting/frr/blob/frr-10.7.1/zebra/rt_netlink.c#L4445-L4458). The `vxlan` module on the tested host rejects that state when the entry names a nexthop group. It accepted the adapter's static entry for the same group. Mainline `vxlan_core.c` at v7.0 does not contain the message, so another kernel may accept the entry. That case is untested.
 
 The other two rows share one cause. Zebra sends the non-DF flag and the peer list to its dataplane as a [bridge port update](https://github.com/FRRouting/frr/blob/frr-10.7.1/zebra/zebra_evpn_mh.c#L1834-L1884). The netlink dataplane [returns success without sending anything](https://github.com/FRRouting/frr/blob/frr-10.7.1/zebra/kernel_netlink.c#L1473-L1478) for that update. FRR's [multihoming guide](https://docs.frrouting.org/en/stable-10.7/bgp.html#evpn-multihoming) describes these filters as dataplane features.
 
