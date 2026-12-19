@@ -211,6 +211,21 @@ LC_ALL=C XZ_OPT='-6 -T1' tar --sort=name --owner=0 --group=0 --numeric-owner --m
     faults/silent-link/20261218T180634Z-00reh8q3
 ```
 
+## Lab 07 reply on the wrong path
+
+[`convergence/vni-repair.tar.xz`](convergence/vni-repair.tar.xz) preserves both ping logs, their timing records and all 14 captures from `ite866fd1827` at `a700868`. The [replay test](../unit/test_convergence_recordings.py) checks why the path verdict failed even though forwarding recovered within the time limit.
+
+During repair, request 71 reached F on VNI 10210. Leaf2 sent the reply to `10.254.0.13`, the VTEP on border1. Check frame 101 on `leaf2-eth2` and frame 3 on both `border1-eth2` and `border1-eth4`. E received no reply. Sequence 72 returned through leaf1 and began a streak of 21 replies. All 92 control probes succeeded.
+
+Rebuild the archive from the repository root with GNU tar.
+
+```bash
+attempt=artifacts/07-failure-convergence/ite866fd1827/faults/vni-mismatch/20261219T042533Z-pq19dhfg
+LC_ALL=C XZ_OPT='-6 -T1' tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --mode='a-s,u=rwX,go=rX' \
+    -cJf tests/fixtures/convergence/vni-repair.tar.xz -C "$attempt" \
+    wire probe.json probe.log control.json control.log
+```
+
 ## Lab 07 convergence pilots
 
 [The replay tests](../unit/test_convergence_recordings.py) render Lab 07 offline and replay both ping streams for nine core faults plus `silent-link` and `bfd-link`. Run them with `.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/unit/test_convergence_recordings.py`.

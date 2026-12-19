@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from scripts import convergence, convergence_capture, convergence_mtu, convergence_paths, fault_probe, render, verify_capture
+from scripts import convergence, convergence_capture, convergence_mtu, convergence_paths, convergence_timing
+from scripts import fault_probe, render, verify_capture
 from scripts.runtime import CORE_CONVERGENCE, OPTIONAL_CONVERGENCE
 from scripts.verify_capture import decode_access
 from tests.integration import convergence_paths as path_evidence
@@ -127,6 +128,33 @@ def test_wire_paths_match_ping_sequences(manifest, pilots, scenario, name):
     for row, probe in zip(rows, probes, strict=True):
         if probe.rtt_s is not None:
             assert abs(row["replies_s"][0] - (probe.sent_monotonic + probe.rtt_s)) <= fault_probe.CLOCK_DRIFT_S
+
+
+@pytest.mark.parametrize("name", ["probe", "control"])
+def test_vni_repair_rejects_a_misdirected_reply_despite_timely_recovery(manifest, tmp_path, name):
+    with tarfile.open(FIXTURES / "vni-repair.tar.xz") as archive:
+        archive.extractall(tmp_path, filter="data")
+    wire = tmp_path / "wire"
+    taps = convergence_capture.status(wire, convergence_paths.taps(manifest))
+    assert len(taps) == 14 and all(tap["complete"] for tap in taps.values())
+    scenario = "vni-mismatch"
+    flow = convergence.flows(manifest, scenario)[name]
+    timing = json.loads((tmp_path / f"{name}.json").read_bytes())["timing"]
+    log = (tmp_path / f"{name}.log").read_text()
+    rows, errors = convergence_paths.replay(manifest, scenario, "spine1", wire, name, timing)
+    result, issues = convergence_timing.assess(log, rows, timing, flow, scenario)
+    assert len(rows) == 92 and not issues and all(passed for passed, _, _ in result.values())
+    if name == "control":
+        assert not errors and all(r["replies_s"] for r in rows)
+        return
+    missed, recovered = rows[70:72]
+    assert timing["marks"]["repair"] < missed["sent_s"] < timing["marks"]["repaired"]
+    assert missed["vni"] == 10210 and missed["delivered"] and not missed["replies_s"]
+    assert missed["reply"] == ["leaf2-eth5", "leaf2-eth2", "border1-eth2", "border1-eth4"]
+    assert errors and all(error.startswith("seq 71 ") for error in errors)
+    assert any("outer_dst" in error and "10.254.0.13" in error for error in errors)
+    assert recovered["reply"][-1] == "leaf1-eth5" and recovered["replies_s"]
+    assert result["repair"][2]["recovered"]["seq"] == 72
 
 
 def test_hostf_replies_follow_observed_mac_owners(manifest, pilots):
