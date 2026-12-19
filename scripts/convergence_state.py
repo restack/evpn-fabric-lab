@@ -83,8 +83,9 @@ def _observe(lab: fault.FaultRun, check_id: str, measure: Observation, history: 
         lab.save(check_id + ".json", history)
 
 
-def poll_many(lab: fault.FaultRun, checks: dict[str, Observation], *, since: float, deadline: float,
+def poll_many(lab: fault.FaultRun, checks: dict[str, Observation], *, since: float, timeout: float,
               repair: Repair | None = None) -> dict:
+    deadline = since + timeout
     history: dict[str, list] = {}
     for key in checks:
         (lab.dir / key).mkdir()
@@ -114,7 +115,7 @@ def poll_many(lab: fault.FaultRun, checks: dict[str, Observation], *, since: flo
     for key, samples in history.items():
         entry = samples[-1]
         routers = sorted({cmd["node"] for attempt in samples for cmd in attempt["commands"]})
-        rule = {"deadline_s": deadline - since, "view": entry.get("expected"), "mismatch": []}
+        rule = {"deadline_s": timeout, "view": entry.get("expected"), "mismatch": []}
         result = {"value": {k: entry[k] for k in ("view", "mismatch", "error") if k in entry},
                   "attempts": len(samples), "first_at_s": samples[0]["end_s"],
                   "at_s": entry["end_s"], "after_s": entry["end_s"] - (since - lab.origin)}
@@ -131,9 +132,9 @@ def poll_many(lab: fault.FaultRun, checks: dict[str, Observation], *, since: flo
     return completed
 
 
-def poll(lab: fault.FaultRun, check_id: str, measure: Observation, *, since: float, deadline: float,
+def poll(lab: fault.FaultRun, check_id: str, measure: Observation, *, since: float, timeout: float,
          repair: Repair | None = None) -> dict | None:
-    return poll_many(lab, {check_id: measure}, since=since, deadline=deadline, repair=repair).get(check_id)
+    return poll_many(lab, {check_id: measure}, since=since, timeout=timeout, repair=repair).get(check_id)
 
 
 def configs(lab: fault.FaultRun, phase: Literal["before", "restored"]) -> bool:

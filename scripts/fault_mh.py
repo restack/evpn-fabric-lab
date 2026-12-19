@@ -28,12 +28,12 @@ def _exercise(lab, s, action, primary):
     def phase(name, start):
         target = s if name == "during" else baseline
         return state.poll(lab, "fault.state." + name, lambda session: verify_mh.state(session, target),
-                          since=start, deadline=start + state.STATE_TIMEOUT_S)
+                          since=start, timeout=state.STATE_TIMEOUT_S)
 
     def during():
         start = primary.marks["inject"]
         goals = {"fault.detect." + name: read for name, read in mh_plan.observations(s).items()}
-        state.poll_many(lab, goals, since=start, deadline=start + fault.EVPN_WITHDRAW_DEADLINE_S)
+        state.poll_many(lab, goals, since=start, timeout=fault.EVPN_WITHDRAW_DEADLINE_S)
         if phase("during", start):
             wire.send(lab.run, s, directory)
 

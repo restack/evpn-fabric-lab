@@ -94,14 +94,13 @@ def prepare(lab: fault.FaultRun, tc: Harness, spine: str, flow: Flow, stream: pi
     def check(phase, start):
         sample = partial(measure, scenario=scenario, spine=spine, phase=phase, before=before, tc=tc)
         repair = prune if phase == "after" and scenario == "mac-move" else None
-        return state.poll(lab, "fault.state." + phase, sample, since=start,
-                          deadline=start + state.STATE_TIMEOUT_S, repair=repair)
+        return state.poll(lab, "fault.state." + phase, sample, since=start, timeout=state.STATE_TIMEOUT_S, repair=repair)
 
     def during():
         start = stream.marks["inject"]
         samples = {"fault.detect." + k: partial(detection.sample, scenario=scenario, spine=spine, goal=k)
                    for k in detection.goals(m, scenario, spine)}
-        state.poll_many(lab, samples, since=start, deadline=start + fault.EVPN_WITHDRAW_DEADLINE_S)
+        state.poll_many(lab, samples, since=start, timeout=fault.EVPN_WITHDRAW_DEADLINE_S)
         check("during", start)
 
     before = check("before", time.monotonic())
@@ -109,7 +108,7 @@ def prepare(lab: fault.FaultRun, tc: Harness, spine: str, flow: Flow, stream: pi
         return None
     def wait_for_macs():
         start = stream.marks["repair"]
-        return state.poll(lab, "fault.state.relearn", access.relearn, since=start, deadline=start + state.STATE_TIMEOUT_S)
+        return state.poll(lab, "fault.state.relearn", access.relearn, since=start, timeout=state.STATE_TIMEOUT_S)
 
     guard = fault.RepairGuard(access.hold_source(m), wait_for_macs) if scenario == "vni-mismatch" else None
     return fault.Plan(flow.expect, actions, during, lambda: check("after", stream.marks["repair"]), cleanup, guard)

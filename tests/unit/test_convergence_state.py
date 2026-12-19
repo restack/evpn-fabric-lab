@@ -31,7 +31,7 @@ def test_poll_preserves_individual_command_replies_and_last_timing(lab):
 
     lab.run.exec = query
     view = state.poll(lab, "fault.state.during", lambda s: ({"good": True}, s.vtysh("leaf1", "show test json")),
-                      since=10.0, deadline=12.0)
+                      since=10.0, timeout=2.0)
     assert view["good"] is True
     check, = lab.checks
     assert check["passed"] and check["observed"]["attempts"] == 4
@@ -61,7 +61,7 @@ def test_deadline_error_keeps_latest_completed_mismatch(lab):
     lab.run.exec = query
     assert state.poll(lab, "fault.state.before",
                       lambda s: ({"routes": True, "fdb": True}, s.vtysh("leaf1", "show test json")),
-                      since=10.0, deadline=10.75) is None
+                      since=10.0, timeout=0.75) is None
     check, = lab.checks
     result = check["observed"]
     assert not check["passed"] and result["attempts"] == 4
@@ -72,6 +72,17 @@ def test_deadline_error_keeps_latest_completed_mismatch(lab):
     assert json.loads((lab.run.path / previous["expected"]).read_text()) == {"routes": True, "fdb": True}
 
 
+@pytest.mark.parametrize("timeout", [state.STATE_TIMEOUT_S, fault.EVPN_WITHDRAW_DEADLINE_S])
+def test_saved_timeout_stays_exact_across_a_monotonic_clock_power_of_two(lab, timeout):
+    start = state.time.now = lab.origin = 2047.145972253
+    assert (start + timeout) - start != timeout
+    lab.run.exec = lambda *args, **kwargs: '{"ok":true}'
+    assert state.poll(lab, "fault.state.before", lambda s: ({"ok": True}, s.vtysh("leaf1", "show test json")),
+                      since=start, timeout=timeout)
+    check, = lab.checks
+    assert check["expected"]["deadline_s"] == timeout
+
+
 def test_a_late_positive_sample_does_not_extend_the_deadline(lab):
     def slow(node, *args, timeout):
         assert 0 < timeout <= 0.5
@@ -80,7 +91,7 @@ def test_a_late_positive_sample_does_not_extend_the_deadline(lab):
 
     lab.run.exec = slow
     assert state.poll(lab, "fault.state.after", lambda s: ({"ok": True}, s.vtysh("leaf1", "show test json")),
-                      since=10.0, deadline=10.5) is None
+                      since=10.0, timeout=0.5) is None
     check, = lab.checks
     assert not check["passed"] and check["observed"]["attempts"] == 1
     assert check["observed"]["after_s"] > check["expected"]["deadline_s"]
@@ -99,7 +110,7 @@ def test_record_a_failed_prune_and_never_retry_the_mutation(lab):
 
     lab.act = execute
     assert state.poll(lab, "fault.state.after", lambda s: ({"ok": True}, s.vtysh("leaf2", "show test json")),
-                      since=10.0, deadline=11.0, repair=prune) is None
+                      since=10.0, timeout=1.0, repair=prune) is None
     assert attempts == [{"ok": False}]
     assert "cannot delete" in json.dumps(lab.checks)
 
@@ -139,7 +150,7 @@ def test_route_detection_does_not_wait_for_an_unrelated_slow_peer(lab):
 
     lab.run.exec = query
     checks = {goal: (lambda s, name=goal: ({"down": True}, s.vtysh("leaf1", name))) for goal in ("peer", "route")}
-    result = state.poll_many(lab, checks, since=10.0, deadline=11.0)
+    result = state.poll_many(lab, checks, since=10.0, timeout=1.0)
     assert reads == ["peer", "route", "peer", "peer"]
     assert result == {"peer": {"down": True}, "route": {"down": True}}
     durations = {c["id"]: c["observed"]["after_s"] for c in lab.checks}
