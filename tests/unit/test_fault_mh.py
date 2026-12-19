@@ -13,6 +13,7 @@ from tests.unit.mh_samples import manifest
 def run(tmp_path, monkeypatch):
     trial = SimpleNamespace(manifest=manifest(tmp_path), path=tmp_path, edits=[], events=[], streams=[], baseline=True,
                             crash=None, change_error=None, restore_error=None, drift=False, record_drop=False)
+    trial.lab = trial.manifest["lab"]
 
     def execute(node, *cmd, **kwargs):
         if cmd == ("vtysh", "-c", "show running-config"):
@@ -203,9 +204,6 @@ def test_reject_before_any_command(run, scenario):
 
 @pytest.mark.parametrize("missing", ["fault.restore", "fault.state.after", "fault.config.restored"])
 def test_next_attempt_blocked_if_an_old_change_is_unconfirmed(run, missing):
-    from scripts import lab
-
-    run.lab = run.manifest["lab"]
     step = {"command": "fault", "scenario": MH_FAULTS[0], "passed": True, "attempt": "first"}
     checks = [{"id": key, "passed": True}
               for key in ("fault.inject", "fault.restore", "fault.state.after", "fault.config.restored") if key != missing]
