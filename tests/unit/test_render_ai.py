@@ -19,6 +19,9 @@ def test_ai_reuses_routed_tenants_and_keeps_every_link_inside_the_lab(tmp_path):
     for router in ("leaf1", "leaf2", "spine1", "spine2"):
         for file in ("frr.conf", "bootstrap.sh"):
             assert (tmp_path / router / file).read_bytes() == (tmp_path / "base" / router / file).read_bytes()
+    for host in ("hosta", "hostb", "hostc", "hostd"):
+        front = (tmp_path / "base" / host / "bootstrap.sh").read_bytes()
+        assert (tmp_path / host / "bootstrap.sh").read_bytes().startswith(front)
     topo = yaml.safe_load((tmp_path / "topology.clab.yml").read_text())["topology"]
     assert topo["defaults"]["network-mode"] == "none"
     assert topo["links"][-3:] == [
