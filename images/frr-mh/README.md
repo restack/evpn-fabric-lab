@@ -1,15 +1,18 @@
 # Lab 06 Zebra build
 
 Run `make build-images LAB=06-evpn-multihoming` at the repository root. BuildKit
-downloads the [FRR 10.7.1 source](https://github.com/FRRouting/frr/tree/frr-10.7.1)
-and verifies its SHA-256 against [versions.env](../../versions.env). The build
+downloads [FRR 10.7.1](https://github.com/FRRouting/frr/tree/frr-10.7.1)
+and [iproute2 7.3.0](https://www.kernel.org/pub/linux/utils/net/iproute2/).
+It checks both SHA-256 digests against [versions.env](../../versions.env). The build
 stage needs Alpine packages from the network. The ordinary FRR and host images
 still build offline when their base images are cached.
 
-The last stage replaces only `/usr/lib/frr/zebra` in the lab's regular FRR
-image. The shared library still reports `10.7.1_git`. Identify a deployment
-by its leaf image ID and keep the source revision with the run. The image
-label `org.evpn-fabric-lab.zebra.source-sha256` identifies the upstream tarball.
+The final stage replaces `/usr/lib/frr/zebra` and adds `/usr/local/sbin/ip`
+to the regular router image. It keeps the original bgpd, FRR libraries,
+`bridge` and `tc`. Both Zebra binaries report `10.7.1_git`. Identify a run by
+its leaf image ID and keep the source revision with it. The image labels
+`org.evpn-fabric-lab.zebra.source-sha256` and
+`org.evpn-fabric-lab.iproute2.source-sha256` identify the source archives.
 The Alpine package repositories can change between builds.
 
 ## Remote MACs on leaf3
@@ -60,6 +63,15 @@ alongside `show zebra dplane` and the Zebra log. A later ES event can
 reapply the policy. There is no automatic retry.
 
 ## Member repair
+
+The original `ip` in the router image lacks the
+[`lacp_strict` bonding option](https://www.kernel.org/doc/html/latest/networking/bonding.html).
+The new binary sets `min_links 1 lacp_strict on` on leaf1 and leaf2.
+The kernel can then hold carrier down while the member negotiates LACP.
+Zebra uses carrier to decide when the attachment can rejoin the segment.
+The verifier reads both settings back from Linux. Use a host kernel with
+this option. Even when local carrier is up, the partner may still be
+negotiating, so check delivery at both ends after each repair.
 
 With `redirect-off`, Zebra temporarily points the failed PE's synchronized
 MAC at a group containing just its peer. [The repair patch](03-withdraw-self.patch)

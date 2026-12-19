@@ -15,6 +15,24 @@ def inputs(phase="steady", node="hosta"):
     return sample(phase, node, "ip--j--d-link-show"), RECORDS[f"{phase}/{node}/cat-_proc_net_bonding_bond0"]
 
 
+@pytest.mark.parametrize("node", ["leaf1", "leaf2"])
+def test_native_bond_readiness_requires_the_kernel_settings(tmp_path, node):
+    segment = Segment(manifest(tmp_path, dataplane="native"))
+    links, status = inputs(node=node)
+    config = next(row for row in links if row["ifname"] == "bond0")["linkinfo"]["info_data"]
+    settings = {"min_links": 1, "lacp_strict": True}
+    config.update(settings)
+    assert matches(lacp.expected(segment, node), lacp.bond(segment, node, links, status))
+    for key, value in settings.items():
+        config[key] = not value if type(value) is bool else 0
+        with pytest.raises(ValueError, match=key):
+            lacp.bond(segment, node, links, status)
+        del config[key]
+        with pytest.raises((ValueError, KeyError), match=key):
+            lacp.bond(segment, node, links, status)
+        config[key] = value
+
+
 @pytest.mark.parametrize("phase", SCENARIOS)
 @pytest.mark.parametrize("node", ["hosta", "leaf1", "leaf2"])
 def test_active_aggregator_and_peer_ids_on_both_ends(fabric, phase, node):

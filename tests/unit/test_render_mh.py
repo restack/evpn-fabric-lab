@@ -22,6 +22,7 @@ def test_expand_uses_the_reserved_leaf_and_both_spines():
     fabric, mh = expand(data)
     assert mh == {
         "dataplane": "native",
+        "lacp_strict": True,
         "control_ip": "192.168.10.24",
         "system_mac": "02:00:00:00:06:aa",
         "es_id": 10,
@@ -198,6 +199,8 @@ def test_render_lacp_esi_and_rr_peers(tmp_path, monkeypatch):
         assert "tc filter" not in shell and "mh_sync" not in shell and "bridge fdb" not in shell
         assert "bridge link set dev bond0 flood" not in shell
         access = script.parent.name in ("leaf1", "leaf2")
+        assert ("min_links 1 lacp_strict on" in shell) == access
+        assert "coupled_control off" not in shell
         for dev in ("vx0", "bond0"):
             assert (f"tc qdisc add dev {dev} clsact" in shell) == access
     assert not list(out.glob("*/mh_sync.py"))
@@ -236,6 +239,10 @@ def test_linux_assistance_is_local_to_each_leaf_and_bound_to_the_segment(tmp_pat
     data["nodes"]["leaf2"]["vtep"] = "10.254.6.22"
     m, out = generate(tmp_path, monkeypatch, data)
     assert m["multihoming"]["dataplane"] == "linux-assist"
+    assert not m["multihoming"].get("lacp_strict")
+    for script in out.glob("*/bootstrap.sh"):
+        assert "lacp_strict" not in script.read_text()
+        assert "coupled_control" not in script.read_text()
     topo = yaml.safe_load((out / "topology.clab.yml").read_text())
     for name in m["multihoming"]["attachments"]:
         assert topo["topology"]["nodes"][name]["image"] == render.read_versions()["FRR_IMAGE"]

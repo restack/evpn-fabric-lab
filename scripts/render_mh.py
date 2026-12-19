@@ -64,6 +64,8 @@ def plan(data: dict, fabric: Fabric) -> tuple[Fabric, dict]:
         "esi": f"03:{system}:{es_id.to_bytes(3, 'big').hex(':')}",
         "lower_preference": lower, "attachments": attachments,
     }
+    if spec["dataplane"] == "native":
+        mh["lacp_strict"] = True
     if "control_ip" in spec:
         source = _ip(spec["control_ip"], "multihoming.control_ip")
         subnet = fabric.subnet

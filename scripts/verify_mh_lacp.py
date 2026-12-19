@@ -89,6 +89,10 @@ def bond(s: Segment, node: str, links: list, text: str) -> dict:
         raise ValueError(f"{node} expected {name} up with MAC {mac}")
     if node in PES:
         _check(node, config, {"ad_actor_system": system})
+        if s.mh.get("lacp_strict"):
+            if "lacp_strict" not in config:
+                raise ValueError(f"{node} requires kernel and ip support for lacp_strict")
+            _check(node, config, {"min_links": 1, "lacp_strict": True})
     aggregate = config.get("ad_info", {})
     _check(node, fields, {
         "Bonding Mode": "IEEE 802.3ad Dynamic link aggregation", "LACP rate": "fast", "LACP active": "on",
