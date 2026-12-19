@@ -311,3 +311,23 @@ tar --mtime=@0 --owner=0 --group=0 --numeric-owner --sort=name \
 
 Run `python3 -m pytest -q tests/unit/test_lab06_evidence.py` from the
 repository root to replay the recordings against a fresh render.
+
+
+### Unassisted multihoming
+
+`multihoming/native.tar.xz` preserves the second verification from
+`mh5ece8274` at `c12d185`, with `dataplane: native`. Its FRR
+control check passed. Linux kept flooding on the non-DF bond and lacked
+the remote MAC binding to the FDB nexthop group. The three numbered
+broadcasts from B each appeared twice on A's bond. Each of A's twelve
+broadcasts appeared there twice as well, demonstrating reflection.
+
+`native-zebra.log` is the original matching error line from leaf3's
+`/tmp/frr.log`. It records the kernel's rejection of a dynamic FDB
+entry using a nexthop group. The archive was built from the run root with
+
+```bash
+tar --mtime=@0 --owner=0 --group=0 --numeric-owner --sort=name \
+    -cJf /tmp/native.tar.xz verify/20261218T214106608326Z
+python3 -m pytest -q tests/unit/test_mh_native.py
+```
