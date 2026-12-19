@@ -1,0 +1,10 @@
+{
+  "command": "docker exec clab-efl-k8-try02-client curl --silent --show-error --interface eth1 --noproxy '*' --connect-timeout 1 --max-time 2 --write-out '\\n%{response_code} %{exitcode} %{local_port} %{local_ip}' 'http://172.30.80.10:8080/?efl=4dc6b4b9044e'",
+  "exit": 0,
+  "error": "",
+  "status": 200,
+  "src_port": 60676,
+  "src": "203.0.113.2",
+  "body": "efl-k8-try02-worker",
+  "nonce": "4dc6b4b9044e"
+}

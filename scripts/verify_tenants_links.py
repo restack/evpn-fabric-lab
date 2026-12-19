@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 def checks(session: Session, leaf: str) -> Iterator[dict]:
     m = session.manifest
     tenants = m["tenancy"]["tenants"]
-    if m.get("convergence") and leaf == m["irb"]["external"]["border"]:
+    if m.get("irb", {}).get("external") and leaf == m["irb"]["external"]["border"]:
         irb = m["irb"]
         (handoff,) = (link for link in m["links"] if link["a"] == leaf and link["b"] == irb["external"]["ce"])
         tenants = [{**irb, "l3rds": {leaf: m["nodes"][leaf]["l3rd"]}, "handoff": handoff}]

@@ -14,12 +14,15 @@ _COUNTER = re.compile(r"^(\d+) packets? (captured|received by filter|dropped by 
 
 class Capture:
     def __init__(self, container: str, iface: str, seconds: int, *, bpf: str = f"udp port {VXLAN_PORT}",
-                 own_process_group: bool = False) -> None:
+                 own_process_group: bool = False, image: str | None = None, snaplen: int = SNAPLEN) -> None:
         self.iface = iface
         self.seconds = seconds
+        prefix = ["docker", "exec", container] if not image else [
+            "docker", "run", "--rm", "--network", f"container:{container}", image,
+        ]
         self.proc = subprocess.Popen(
-            ["docker", "exec", container, "timeout", "-s", "INT", str(seconds),
-             "tcpdump", "-i", iface, "-nn", "-U", "--immediate-mode", "-s", str(SNAPLEN), "-w", "-", *bpf.split()],
+            [*prefix, "timeout", "-s", "INT", str(seconds),
+             "tcpdump", "-i", iface, "-nn", "-U", "--immediate-mode", "-s", str(snaplen), "-w", "-", *bpf.split()],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -218,6 +221,13 @@ def _payload(ethertype: int, body: bytes, with_ttl: bool, with_payload: bool) ->
         src, dst, length = struct.unpack_from("!HHH", ip.payload)
         if 8 <= length <= len(ip.payload) and length == ip.length - (body[0] & 0x0F) * 4:
             packet.update(udp_src=src, udp_dst=dst, udp_payload=ip.payload[8:length].hex())
+    if with_payload and ip.proto == 6 and not ip.fragmented and len(ip.payload) >= 20:
+        src, dst, seq, ack = struct.unpack_from("!HHII", ip.payload)
+        length = ip.length - (body[0] & 0x0F) * 4
+        offset = (ip.payload[12] >> 4) * 4
+        if 20 <= offset <= length <= len(ip.payload):
+            packet.update(tcp_src=src, tcp_dst=dst, tcp_seq=seq, tcp_ack=ack,
+                          tcp_flags=ip.payload[13], tcp_payload=ip.payload[offset:length].hex())
     if ip.proto == 1 and len(ip.payload) >= 8 and not ip.fragmented:
         kind, code, _, identifier, seq = struct.unpack_from("!BBHHH", ip.payload)
         if code == 0 and kind in (0, 8):

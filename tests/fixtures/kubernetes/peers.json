@@ -1,0 +1,51 @@
+{
+ "efl-k8-try02-control-plane": [],
+ "efl-k8-try02-worker": [
+  {
+   "applied-hold-time-seconds": 9,
+   "applied-keep-alive-time-seconds": 3,
+   "configured-hold-time-seconds": 9,
+   "configured-keep-alive-time-seconds": 3,
+   "connect-retry-time-seconds": 3,
+   "ebgp-multihop-ttl": 1,
+   "families": [
+    {
+     "advertised": 2,
+     "afi": "ipv4",
+     "safi": "unicast"
+    }
+   ],
+   "graceful-restart": {},
+   "local-asn": 65300,
+   "peer-address": "192.168.10.1",
+   "peer-asn": 65101,
+   "peer-port": 179,
+   "session-state": "established",
+   "uptime-nanoseconds": 190376124629
+  }
+ ],
+ "efl-k8-try02-worker2": [
+  {
+   "applied-hold-time-seconds": 9,
+   "applied-keep-alive-time-seconds": 3,
+   "configured-hold-time-seconds": 9,
+   "configured-keep-alive-time-seconds": 3,
+   "connect-retry-time-seconds": 3,
+   "ebgp-multihop-ttl": 1,
+   "families": [
+    {
+     "advertised": 1,
+     "afi": "ipv4",
+     "safi": "unicast"
+    }
+   ],
+   "graceful-restart": {},
+   "local-asn": 65300,
+   "peer-address": "192.168.20.1",
+   "peer-asn": 65102,
+   "peer-port": 179,
+   "session-state": "established",
+   "uptime-nanoseconds": 190377500122
+  }
+ ]
+}

@@ -859,6 +859,12 @@ def multihoming_line(check: dict) -> str | None:
 
 
 def observation(check: dict, lab: str, scenario: str | None) -> str | None:
+    if check["id"] == "kube.wire":
+        seen = check["observed"]
+        return (f"VIP via {seen['request_spine']} and {seen['ingress']} in VNI {seen['vni']}, "
+                f"HTTP 200 from {seen['backend']} ({seen['pod']}), reply via {seen['reply_spine']}")
+    if check["id"] == "kube.advertised":
+        return "Cilium advertised " + ", ".join(f"{node} {', '.join(prefixes)}" for node, prefixes in check["observed"].items())
     node = check["node"]
     mh = LABS[lab].multihoming
     if mh and (line := multihoming_line(check)):

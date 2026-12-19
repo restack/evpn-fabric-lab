@@ -129,6 +129,10 @@ def _record(session: Session, checks: list[dict]) -> None:
 def _checks(session: Session, learn: bool) -> list[dict]:
     manifest = session.manifest
     spec = LABS[manifest["lab"]]
+    if spec.kubernetes:
+        from scripts import verify_kube
+
+        return verify_kube.checks(session)
     if spec.multihoming:
         return verify_mh.checks(session)
     if spec.tenant_case:

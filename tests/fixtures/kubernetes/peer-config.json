@@ -1,0 +1,49 @@
+{
+    "apiVersion": "cilium.io/v2",
+    "kind": "CiliumBGPPeerConfig",
+    "metadata": {
+        "annotations": {
+            "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"cilium.io/v2\",\"kind\":\"CiliumBGPPeerConfig\",\"metadata\":{\"annotations\":{},\"name\":\"fabric\"},\"spec\":{\"families\":[{\"advertisements\":{\"matchLabels\":{\"export\":\"fabric\"}},\"afi\":\"ipv4\",\"safi\":\"unicast\"}],\"gracefulRestart\":{\"enabled\":false},\"timers\":{\"connectRetryTimeSeconds\":3,\"holdTimeSeconds\":9,\"keepAliveTimeSeconds\":3}}}\n"
+        },
+        "creationTimestamp": "2026-12-19T02:56:30Z",
+        "generation": 1,
+        "name": "fabric",
+        "resourceVersion": "865",
+        "uid": "56bd98d4-2b57-40a2-aa70-66f17b746474"
+    },
+    "spec": {
+        "ebgpMultihop": 1,
+        "families": [
+            {
+                "advertisements": {
+                    "matchLabels": {
+                        "export": "fabric"
+                    }
+                },
+                "afi": "ipv4",
+                "safi": "unicast"
+            }
+        ],
+        "gracefulRestart": {
+            "enabled": false,
+            "restartTimeSeconds": 120
+        },
+        "timers": {
+            "connectRetryTimeSeconds": 3,
+            "holdTimeSeconds": 9,
+            "keepAliveTimeSeconds": 3
+        }
+    },
+    "status": {
+        "conditions": [
+            {
+                "lastTransitionTime": "2026-12-19T02:56:30Z",
+                "message": "Auth Secret is not configured",
+                "observedGeneration": 1,
+                "reason": "AuthSecretNotConfigured",
+                "status": "False",
+                "type": "cilium.io/MissingAuthSecret"
+            }
+        ]
+    }
+}

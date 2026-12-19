@@ -33,11 +33,18 @@ Prepare the [core images](../../README.md#prepare-the-host) first. This lab also
 export LAB=08-kubernetes-cilium
 make preflight
 make up
+make verify
 make collect
 ```
 
 The cluster has one control plane and two workers. The run creates its own Docker network using kind's experimental network override. A privileged helper creates veth pairs between the lab namespaces. The CLI uses a temporary kubeconfig. It leaves your current context alone.
 
 Look under `artifacts/$LAB/<run-id>/collect/<timestamp>/kubernetes/`. Compare `advertised.json` with `../leaf1/worker-received.json` and `../leaf1/worker-accepted.json`. The denied VIP should appear only before the import filter.
+
+## Trace a request
+
+`make verify` checks the Service UID and ready Pod against the assigned worker subnet. It compares Cilium's advertisements with the routes received and accepted by FRR, the EVPN Type 5 paths, each tenant's forwarding table and the CE route. It tests the denied VIP from the client and the approved VIP from the other tenant. The client must still reach the border and hosts C and D must reach each other.
+
+Open `verify/<timestamp>/wire/kube.wire/` in the run directory. Find the same HTTP query and TCP sequence numbers at the CE handoff, inside VNI 50001 on a border uplink, on the access port and at the worker. The response body names the backend's node. Both workers' management captures must stay empty for this flow. The [recorded requests](../../tests/fixtures/README.md#kubernetes) include an example with a remote backend.
 
 Run `make down` when you finish. It removes the run's kind nodes, control network and Containerlab topology. To select one of several runs, append `RUN_ID=<run-id>` to each command.

@@ -1,0 +1,67 @@
+{
+    "apiVersion": "v1",
+    "items": [
+        {
+            "addressType": "IPv4",
+            "apiVersion": "discovery.k8s.io/v1",
+            "endpoints": [
+                {
+                    "addresses": [
+                        "10.240.1.212"
+                    ],
+                    "conditions": {
+                        "ready": true,
+                        "serving": true,
+                        "terminating": false
+                    },
+                    "nodeName": "efl-k8-try02-worker",
+                    "targetRef": {
+                        "kind": "Pod",
+                        "name": "backend-leaf1-77494cf6f-sfg5j",
+                        "namespace": "default",
+                        "uid": "360a2727-5dae-4fd8-91f6-680a55544ada"
+                    }
+                }
+            ],
+            "kind": "EndpointSlice",
+            "metadata": {
+                "annotations": {
+                    "endpoints.kubernetes.io/last-change-trigger-time": "2026-12-19T02:56:34Z"
+                },
+                "creationTimestamp": "2026-12-19T02:56:30Z",
+                "generateName": "api-",
+                "generation": 3,
+                "labels": {
+                    "advertise": "fabric",
+                    "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+                    "kubernetes.io/service-name": "api"
+                },
+                "name": "api-vzjx6",
+                "namespace": "default",
+                "ownerReferences": [
+                    {
+                        "apiVersion": "v1",
+                        "blockOwnerDeletion": true,
+                        "controller": true,
+                        "kind": "Service",
+                        "name": "api",
+                        "uid": "1e328b74-791f-42f4-8e10-e62fde4c589e"
+                    }
+                ],
+                "resourceVersion": "934",
+                "uid": "d4f8db62-bdac-4408-978c-8555dd6e220d"
+            },
+            "ports": [
+                {
+                    "name": "",
+                    "port": 8080,
+                    "protocol": "TCP"
+                }
+            ]
+        }
+    ],
+    "kind": "List",
+    "metadata": {
+        "resourceVersion": ""
+    }
+}

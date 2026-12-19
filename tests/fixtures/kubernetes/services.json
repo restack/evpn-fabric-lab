@@ -1,0 +1,136 @@
+{
+    "apiVersion": "v1",
+    "items": [
+        {
+            "apiVersion": "v1",
+            "kind": "Service",
+            "metadata": {
+                "annotations": {
+                    "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"annotations\":{\"lbipam.cilium.io/ips\":\"172.30.80.10\"},\"labels\":{\"advertise\":\"fabric\"},\"name\":\"api\",\"namespace\":\"default\"},\"spec\":{\"externalTrafficPolicy\":\"Local\",\"ports\":[{\"port\":8080,\"targetPort\":8080}],\"selector\":{\"app\":\"backend\"},\"type\":\"LoadBalancer\"}}\n",
+                    "lbipam.cilium.io/ips": "172.30.80.10"
+                },
+                "creationTimestamp": "2026-12-19T02:56:30Z",
+                "labels": {
+                    "advertise": "fabric"
+                },
+                "name": "api",
+                "namespace": "default",
+                "resourceVersion": "906",
+                "uid": "1e328b74-791f-42f4-8e10-e62fde4c589e"
+            },
+            "spec": {
+                "allocateLoadBalancerNodePorts": true,
+                "clusterIP": "10.96.199.54",
+                "clusterIPs": [
+                    "10.96.199.54"
+                ],
+                "externalTrafficPolicy": "Local",
+                "healthCheckNodePort": 31100,
+                "internalTrafficPolicy": "Cluster",
+                "ipFamilies": [
+                    "IPv4"
+                ],
+                "ipFamilyPolicy": "SingleStack",
+                "ports": [
+                    {
+                        "nodePort": 31175,
+                        "port": 8080,
+                        "protocol": "TCP",
+                        "targetPort": 8080
+                    }
+                ],
+                "selector": {
+                    "app": "backend"
+                },
+                "sessionAffinity": "None",
+                "type": "LoadBalancer"
+            },
+            "status": {
+                "conditions": [
+                    {
+                        "lastTransitionTime": "2026-12-19T02:56:30Z",
+                        "message": "",
+                        "reason": "satisfied",
+                        "status": "True",
+                        "type": "cilium.io/IPAMRequestSatisfied"
+                    }
+                ],
+                "loadBalancer": {
+                    "ingress": [
+                        {
+                            "ip": "172.30.80.10",
+                            "ipMode": "VIP"
+                        }
+                    ]
+                }
+            }
+        },
+        {
+            "apiVersion": "v1",
+            "kind": "Service",
+            "metadata": {
+                "annotations": {
+                    "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"annotations\":{\"lbipam.cilium.io/ips\":\"172.30.80.11\"},\"labels\":{\"advertise\":\"fabric\"},\"name\":\"denied\",\"namespace\":\"default\"},\"spec\":{\"externalTrafficPolicy\":\"Cluster\",\"ports\":[{\"port\":8080,\"targetPort\":8080}],\"selector\":{\"app\":\"backend\"},\"type\":\"LoadBalancer\"}}\n",
+                    "lbipam.cilium.io/ips": "172.30.80.11"
+                },
+                "creationTimestamp": "2026-12-19T02:56:30Z",
+                "labels": {
+                    "advertise": "fabric"
+                },
+                "name": "denied",
+                "namespace": "default",
+                "resourceVersion": "907",
+                "uid": "191192f6-917a-47ed-ac44-0925f3dec91e"
+            },
+            "spec": {
+                "allocateLoadBalancerNodePorts": true,
+                "clusterIP": "10.96.37.181",
+                "clusterIPs": [
+                    "10.96.37.181"
+                ],
+                "externalTrafficPolicy": "Cluster",
+                "internalTrafficPolicy": "Cluster",
+                "ipFamilies": [
+                    "IPv4"
+                ],
+                "ipFamilyPolicy": "SingleStack",
+                "ports": [
+                    {
+                        "nodePort": 32424,
+                        "port": 8080,
+                        "protocol": "TCP",
+                        "targetPort": 8080
+                    }
+                ],
+                "selector": {
+                    "app": "backend"
+                },
+                "sessionAffinity": "None",
+                "type": "LoadBalancer"
+            },
+            "status": {
+                "conditions": [
+                    {
+                        "lastTransitionTime": "2026-12-19T02:56:30Z",
+                        "message": "",
+                        "reason": "satisfied",
+                        "status": "True",
+                        "type": "cilium.io/IPAMRequestSatisfied"
+                    }
+                ],
+                "loadBalancer": {
+                    "ingress": [
+                        {
+                            "ip": "172.30.80.11",
+                            "ipMode": "VIP"
+                        }
+                    ]
+                }
+            }
+        }
+    ],
+    "kind": "List",
+    "metadata": {
+        "resourceVersion": ""
+    }
+}

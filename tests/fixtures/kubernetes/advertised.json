@@ -1,0 +1,91 @@
+{
+ "efl-k8-try02-control-plane": [],
+ "efl-k8-try02-worker": [
+  {
+   "neighbor": "192.168.10.1",
+   "paths": [
+    {
+     "age-nanoseconds": 191466863700,
+     "family": {
+      "afi": "ipv4",
+      "safi": "unicast"
+     },
+     "nlri": {
+      "base64": "IKweUAs="
+     },
+     "path-attributes": [
+      {
+       "base64": "QAEBAA=="
+      },
+      {
+       "base64": "QAIGAgEAAP8U"
+      },
+      {
+       "base64": "QAMEwKgKCw=="
+      }
+     ]
+    }
+   ],
+   "prefix": "172.30.80.11/32",
+   "router-asn": 65300
+  },
+  {
+   "neighbor": "192.168.10.1",
+   "paths": [
+    {
+     "age-nanoseconds": 187466867748,
+     "family": {
+      "afi": "ipv4",
+      "safi": "unicast"
+     },
+     "nlri": {
+      "base64": "IKweUAo="
+     },
+     "path-attributes": [
+      {
+       "base64": "QAEBAA=="
+      },
+      {
+       "base64": "QAIGAgEAAP8U"
+      },
+      {
+       "base64": "QAMEwKgKCw=="
+      }
+     ]
+    }
+   ],
+   "prefix": "172.30.80.10/32",
+   "router-asn": 65300
+  }
+ ],
+ "efl-k8-try02-worker2": [
+  {
+   "neighbor": "192.168.20.1",
+   "paths": [
+    {
+     "age-nanoseconds": 191465472166,
+     "family": {
+      "afi": "ipv4",
+      "safi": "unicast"
+     },
+     "nlri": {
+      "base64": "IKweUAs="
+     },
+     "path-attributes": [
+      {
+       "base64": "QAEBAA=="
+      },
+      {
+       "base64": "QAIGAgEAAP8U"
+      },
+      {
+       "base64": "QAMEwKgUDA=="
+      }
+     ]
+    }
+   ],
+   "prefix": "172.30.80.11/32",
+   "router-asn": 65300
+  }
+ ]
+}

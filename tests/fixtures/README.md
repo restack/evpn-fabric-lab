@@ -357,3 +357,15 @@ verification rejected the `ND:Proxy` community on leaf2's shared-segment
 MAC route. The parser now accepts that attribute only on a Type 2 route
 originated by one of the two attachment PEs. The original failed run is
 retained with the release evidence.
+
+## Kubernetes
+
+`kubernetes/` records Lab 08 run `try02` on Cilium 1.20.6. The JSON files
+show the two LoadBalancer Services, the ready EndpointSlice, BGP state and
+the client response. The baseline pcaps follow one request from the CE
+handoff to the worker on leaf1. The `remote/` sample uses Cluster policy.
+Leaf1 received the request and forwarded it over `pod0` to the Pod on
+leaf2. Both samples include only nonempty captures for that exchange.
+The live test also checks the tcpdump counters for every empty capture.
+
+Run `python3 -m pytest -q tests/unit/test_verify_kube.py` to replay them.
