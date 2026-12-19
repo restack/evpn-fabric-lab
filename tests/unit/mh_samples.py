@@ -13,6 +13,7 @@ SCENARIOS = {"steady": None, "down1": "member1-down", "down2": "member2-down", "
 def manifest(tmp_path, run_id="dual", dataplane="linux-assist"):
     data = render.load_inventory()
     data["multihoming"]["dataplane"] = dataplane
+    data["multihoming"].pop("control_ip", None)
     with patch.object(render, "load_inventory", return_value=data):
         return render.render(LAB, run_id, tmp_path)
 

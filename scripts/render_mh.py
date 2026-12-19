@@ -1,6 +1,6 @@
 from dataclasses import replace
 
-from scripts.render import Fabric, _fields, _int, _links, _list
+from scripts.render import Fabric, _fields, _int, _ip, _links, _list
 from scripts.render_irb import _mac, _reserved
 
 ATTACHMENTS = ("leaf1", "leaf2")
@@ -30,7 +30,8 @@ def _fabric(data: dict, fabric: Fabric, extra: list) -> Fabric:
 
 def settings(data: dict) -> dict:
     spec = _fields(data.get("multihoming"), "multihoming",
-                   ("dataplane", "system_mac", "es_id", "lower_preference", "attachments", "links"))
+                   ("dataplane", "system_mac", "es_id", "lower_preference", "attachments", "links"),
+                   ("control_ip",))
     if spec["dataplane"] not in ("linux-assist", "native"):
         raise ValueError("multihoming.dataplane: expected linux-assist or native")
     return spec
@@ -58,8 +59,17 @@ def plan(data: dict, fabric: Fabric) -> tuple[Fabric, dict]:
     macs = [system, *(p["mac"] for p in attachments.values()), *(n.mac for n in fabric.nodes.values() if n.role == "host")]
     if len(set(macs)) != len(macs):
         raise ValueError("multihoming: host, system and bond MACs must be distinct")
-    return fabric, {
+    mh = {
         "dataplane": spec["dataplane"], "bond": "bond0", "system_mac": system, "es_id": es_id,
         "esi": f"03:{system}:{es_id.to_bytes(3, 'big').hex(':')}",
         "lower_preference": lower, "attachments": attachments,
     }
+    if "control_ip" in spec:
+        source = _ip(spec["control_ip"], "multihoming.control_ip")
+        subnet = fabric.subnet
+        if (source not in subnet or source in (subnet.network_address, subnet.broadcast_address)
+                or source in (fabric.nodes["hosta"].ip, fabric.nodes["hostb"].ip)
+                or source.is_multicast or source.is_loopback or source.is_reserved or source.is_link_local):
+            raise ValueError(f"multihoming.control_ip: expected a distinct host address in {subnet}")
+        mh["control_ip"] = str(source)
+    return fabric, mh

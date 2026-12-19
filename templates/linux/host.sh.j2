@@ -5,6 +5,9 @@ sysctl -w net.ipv6.conf.{{ port }}.disable_ipv6=1
 {% if address %}
 ip link set {{ port }} address {{ mac }}
 ip address add {{ address }} dev {{ port }}
+{% if control_ip is defined and control_ip %}
+ip address add {{ control_ip }}/32 dev {{ port }}
+{% endif %}
 {% endif %}
 ip link set {{ port }} up
 {% if gateway %}

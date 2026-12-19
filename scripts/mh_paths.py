@@ -15,27 +15,40 @@ IDENTIFIERS = dict(zip(("probe", "control"), STREAM_IDS, strict=True))
 
 def flows(s: Segment) -> dict[str, Flow]:
     outcome = "uninterrupted" if s.scenario == "df-preference" else "recover"
+    primary = s.nodes["hostb"]["ip"]
+    control = s.mh.get("control_ip", primary)
     return {
-        name: Flow("hostb", s.nodes["hostb"]["ip"], "hosta", s.nodes["hosta"]["ip"], pattern, outcome,
-                   launch_delay_s=delay)
-        for name, pattern, delay in (("probe", "a6", 0.0), ("control", "b6", fault_probe.INTERVAL_S / 2))
+        name: Flow("hostb", src, "hosta", s.nodes["hosta"]["ip"], pattern, outcome, launch_delay_s=delay)
+        for name, src, pattern, delay in (("probe", primary, "a6", 0.0), ("control", control, "b6", fault_probe.INTERVAL_S / 2))
     }
 
 
+def _directions(s: Segment) -> tuple[str, ...]:
+    return ("request", "reply") if "control_ip" in s.mh else ("reply",)
+
+
+def coverage_rule(s: Segment) -> str:
+    traffic = "requests and replies" if "control_ip" in s.mh else "replies"
+    return f"active members carry {traffic} in every phase"
+
+
 def selection(s: Segment, directory: Path) -> dict:
-    members = {}
+    members = {leg: {} for leg in _directions(s)}
     for name, flow in flows(s).items():
-        seen = []
+        seen = {leg: [] for leg in members}
         for pe in PES:
             tap = Tap("hosta", s.ports[pe]["member"])
             for echo in _echoes(directory, tap, live=True):
                 p = echo.packet
-                if p["icmp_id"] == IDENTIFIERS[name] and p["kind"] == "icmp-echo-reply" and _matches(flow, p):
-                    seen.append((p["icmp_seq"], tap.iface))
-        members[name] = _stable(sorted(seen))
-    if len(set(members.values())) != len(PES):
-        raise ValueError(f"both baseline streams chose the same member: {members}")
-    return members
+                leg = p["kind"].removeprefix("icmp-echo-")
+                if p["icmp_id"] == IDENTIFIERS[name] and leg in seen and _matches(flow, p):
+                    seen[leg].append((p["icmp_seq"], tap.iface))
+        for leg in members:
+            members[leg][name] = _stable(sorted(seen[leg]))
+    for leg, paths in members.items():
+        if len(set(paths.values())) != len(PES):
+            raise ValueError(f"both baseline {leg} paths use the same member {paths}. Check multihoming.control_ip")
+    return members["reply"]
 
 
 def _stable(seqs: list[tuple[int, str]]) -> str:
@@ -118,15 +131,16 @@ def coverage(s: Segment, rows: dict, timing: dict) -> dict:
     observed = {}
     for phase, start, end in (("before", "start", "inject"), ("during", "injected", "repair"),
                               ("after", "repaired", "stop")):
-        members = set()
-        for name in IDENTIFIERS:
-            pairs = [
-                (i, row["reply"]) for i, row in enumerate(rows[name])
-                if marks[start] <= row["sent_s"] and row["replies_s"] and row["replies_s"][0] < marks[end]
-            ]
-            members.add(_stable(pairs))
         expected = sorted(s.ports[pe]["member"] for pe in (s.active if phase == "during" else PES))
-        if sorted(members) != expected:
-            raise ValueError(f"{phase} expected replies via {expected}, got {members}")
+        for leg in _directions(s):
+            members = set()
+            for name in IDENTIFIERS:
+                pairs = [
+                    (i, row[leg]) for i, row in enumerate(rows[name])
+                    if marks[start] <= row["sent_s"] and row["replies_s"] and row["replies_s"][0] < marks[end]
+                ]
+                members.add(_stable(pairs))
+            if sorted(members) != expected:
+                raise ValueError(f"{phase} expected {leg} paths via {expected}, got {members}")
         observed[phase] = expected
     return observed

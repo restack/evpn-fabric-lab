@@ -18,10 +18,10 @@ def timing():
     }
 
 
-def trace(n, at, pe, reply=None, skip=(), ident=1110):
+def trace(n, at, pe, reply=None, skip=(), ident=1110, remote=B):
     data = bytes([n]) * 16 + bytes.fromhex("a6" if ident == 1110 else "b6") * 104
     packets = []
-    for src, dst, kind, member in [(B, A, 8, pe), (A, B, 0, reply or pe)]:
+    for src, dst, kind, member in [(remote, A, 8, pe), (A, remote, 0, reply or pe)]:
         request = kind == 8
         raw = bytearray(echo(src, dst, kind, seq=n, data=data))
         raw[38:40] = ident.to_bytes(2, "big")
@@ -98,6 +98,44 @@ def test_unequal_member_selection_before_and_after_change(segment):
     rows["control"] = path("eth1")
     with pytest.raises(ValueError):
         mh_paths.coverage(segment, rows, timing())
+
+
+@pytest.fixture
+def two_sources(segment):
+    fabric = segment.manifest
+    mh = {**fabric["multihoming"], "control_ip": "192.168.10.24", "dataplane": "native"}
+    return Segment({**fabric, "multihoming": mh}, "member1-down")
+
+
+@pytest.mark.parametrize("request_member", [1, 2])
+def test_confirm_both_directions_before_injection(two_sources, tmp_path, monkeypatch, request_member):
+    packets = []
+    remote = {**B, "ip": "192.168.10.24"}
+    assert mh_paths.flows(two_sources)["control"].src == remote["ip"]
+    for seq in (1, 2, 3):
+        packets.extend(trace(seq, seq / 10, 1))
+        packets.extend(trace(seq, seq / 10, request_member, 2, ident=1112, remote=remote))
+    monkeypatch.setattr(convergence_capture, "records",
+                        lambda p, live: [event for n, event in packets if n == p.stem])
+    if request_member == 1:
+        with pytest.raises(ValueError, match="request"):
+            mh_paths.selection(two_sources, tmp_path)
+    else:
+        assert mh_paths.selection(two_sources, tmp_path) == {"probe": "eth1", "control": "eth2"}
+
+
+@pytest.mark.parametrize("phase", ["before", "during", "after"])
+def test_replay_checks_request_members_even_with_healthy_replies(two_sources, phase):
+    def path(member):
+        return [{"sent_s": start + t, "replies_s": [start + t + .001], "reply": port, "request": port}
+                for start, port in [(0, member), (5, "eth2"), (9, member)] for t in (.1, .2, .3)]
+    rows = {"probe": path("eth1"), "control": path("eth2")}
+    assert mh_paths.coverage(two_sources, rows, timing())["during"] == ["eth2"]
+    index = {"before": 0, "during": 3, "after": 6}[phase]
+    for row in rows["control"][index:index + 3]:
+        row["request"] = "eth1"
+    with pytest.raises(ValueError, match="request"):
+        mh_paths.coverage(two_sources, rows, timing())
 
 
 @pytest.mark.parametrize("bad", [None, "wrong member", "repeated sequence", "payload"])

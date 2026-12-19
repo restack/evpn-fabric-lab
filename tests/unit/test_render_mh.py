@@ -22,6 +22,7 @@ def test_expand_uses_the_reserved_leaf_and_both_spines():
     fabric, mh = expand(data)
     assert mh == {
         "dataplane": "native",
+        "control_ip": "192.168.10.24",
         "system_mac": "02:00:00:00:06:aa",
         "es_id": 10,
         "esi": "03:02:00:00:00:06:aa:00:00:0a",
@@ -73,6 +74,13 @@ def test_discriminator_and_access_ports_are_inventory_values():
     ("system_mac", "00:00:00:00:00:00"),
     ("system_mac", "02:00:00:00:06:01"),
     ("es_id", True),
+    ("control_ip", "192.168.10.11"),
+    ("control_ip", "192.168.10.12"),
+    ("control_ip", "192.168.10.0"),
+    ("control_ip", "192.168.10.255"),
+    ("control_ip", "192.168.20.24"),
+    ("control_ip", "192.168.10.24/32"),
+    ("control_ip", 24),
     ("es_id", 0),
     ("es_id", 0x1000000),
     ("attachments.leaf1.preference", 65536),
@@ -178,6 +186,7 @@ def test_render_lacp_esi_and_rr_peers(tmp_path, monkeypatch):
             assert "route-target import 65530:10010" in frr
     assert "ip link set eth3 master br0" in (out / "leaf3/bootstrap.sh").read_text()
     assert "bond0" not in (out / "hostb/bootstrap.sh").read_text()
+    assert "ip address add 192.168.10.24/32 dev eth1" in (out / "hostb/bootstrap.sh").read_text()
     host = (out / "hosta/bootstrap.sh").read_text()
     assert "ip address add 192.168.10.11/24 dev bond0" in host
     assert "address 02:00:00:00:10:11" in host
@@ -200,6 +209,8 @@ def test_alternate_bond_ports_mtu_and_vni(tmp_path, monkeypatch):
     data["segment"].update(vlan=117, vni=5027)
     data["links"][4].update(a_if="eth6", b_if="eth7")
     data["multihoming"]["links"][2].update(a_if="eth8", b_if="eth9")
+    data["multihoming"]["links"][3].update(b_if="eth6")
+    data["multihoming"]["control_ip"] = "192.168.10.57"
     data["multihoming"]["attachments"]["leaf2"].update(mac="0a:00:00:00:00:bb", preference=80)
     m, out = generate(tmp_path, monkeypatch, data)
     assert [link["mtu"] for link in m["links"] if link["b"].startswith("host")] == [9000] * 3
@@ -213,6 +224,7 @@ def test_alternate_bond_ports_mtu_and_vni(tmp_path, monkeypatch):
     assert "0a:00:00:00:00:bb" in (out / "leaf2/bootstrap.sh").read_text()
     assert "evpn mh es-df-pref 80" in (out / "leaf2/frr.conf").read_text()
     assert "rd 10.255.0.14:5027" in (out / "leaf3/frr.conf").read_text()
+    assert "ip address add 192.168.10.57/32 dev eth6" in (out / "hostb/bootstrap.sh").read_text()
 
 
 def test_linux_assistance_is_local_to_each_leaf_and_bound_to_the_segment(tmp_path, monkeypatch):

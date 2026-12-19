@@ -65,7 +65,7 @@ def _record(lab, s, cap, streams):
     if paths.keys() == flows.keys():
         try:
             observed = mh_paths.coverage(s, paths, {"marks": streams["probe"].marks})
-            lab.add("fault.members", True, "hosta", "active members carry replies in every phase", observed)
+            lab.add("fault.members", True, "hosta", mh_paths.coverage_rule(s), observed)
         except Exception as exc:
             lab.error(exc, "fault.members")
     if set(fault.PHASES).issubset(phases):

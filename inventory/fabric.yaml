@@ -67,6 +67,7 @@ tenancy:
 
 multihoming:
   dataplane: native
+  control_ip: 192.168.10.24
   system_mac: "02:00:00:00:06:aa"
   es_id: 10
   lower_preference: 50

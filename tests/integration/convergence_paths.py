@@ -117,7 +117,7 @@ def check_paths(path: Path, manifest: dict, event: dict, *, segment: Segment | N
         used = {name: [r["reply"] for r in rows if r["replies_s"] and r["replies_s"][0] < marks["inject"]][-1]
                 for name, rows in paths.items()}
         check("fault.path-confirmation", "hosta", {"members": members["before"]}, used)
-        check("fault.members", "hosta", "active members carry replies in every phase", members)
+        check("fault.members", "hosta", mh_paths.coverage_rule(segment), members)
         interval = (marks["injected"] + offset, marks["repair"] + offset)
         observed = verify_mh_wire.replay(segment, wire, interval=interval)
         check("fault.wire", "hosta,hostb", verify_mh_wire.expected(segment), observed)
