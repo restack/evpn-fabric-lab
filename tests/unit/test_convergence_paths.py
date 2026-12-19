@@ -45,8 +45,9 @@ def exchange(seq, forward=1, backward=2, *, tenant_b=False):
 def capture(m, directory, exchanges):
     pcaps = defaultdict(lambda: bytearray(header()))
     for t, packets in enumerate(exchanges, 1):
-        for i, (tap, data) in enumerate(packets):
-            pcaps[tap] += struct.pack("<IIII", 1000 + t, 100 * i, len(data), len(data)) + data
+        for i, (tap, data, *slot) in enumerate(packets):
+            usec = 100 * (slot[0] if slot else i)
+            pcaps[tap] += struct.pack("<IIII", 1000 + t, usec, len(data), len(data)) + data
     for node, iface in paths.taps(m):
         name = f"{node}-{iface}"
         (directory / f"{name}.pcap").write_bytes(pcaps[name])
@@ -160,6 +161,66 @@ def test_reject_additional_copies_and_crossed_paths(manifest, tmp_path, bad):
     else:
         packets[1].append(("leaf2-eth4", packets[1][3][1]))
     assert replay(manifest, tmp_path, packets)[1]
+
+
+def tie(trace, index):
+    trace[index] = *trace[index], index - 1
+
+
+@pytest.mark.parametrize("index", range(1, 8))
+def test_a_stamp_shared_by_distinct_taps_follows_the_expected_path_on_both_legs(manifest, tmp_path, index):
+    packets = trial()
+    tie(packets[0], index)
+    rows, errors = replay(manifest, tmp_path, packets)
+    assert errors == []
+    assert rows[0]["request"] == [SOURCE, "leaf1-eth1", "leaf2-eth1", TARGET]
+    assert rows[0]["reply"] == [TARGET, "leaf2-eth2", "leaf1-eth2", SOURCE]
+
+
+@pytest.mark.parametrize("index", range(1, 8))
+def test_a_stamp_shared_by_distinct_taps_follows_the_moved_path(manifest, tmp_path, index):
+    packets = [stretched(1), stretched(2)[:4], stretched(3, moved=True), stretched(4)]
+    tie(packets[2], index)
+    rows, errors = replay(manifest, tmp_path, packets, "mac-move")
+    assert errors == []
+    assert rows[2]["request"] == ["leaf1-eth5", "leaf1-eth1", "border1-eth1", "border1-eth4"]
+    assert rows[2]["reply"] == ["border1-eth4", "border1-eth1", "leaf1-eth1", "leaf1-eth5"]
+
+
+def flipped(entry, offset):
+    tap, frame, *slot = entry
+    bad = bytearray(frame)
+    bad[offset] ^= 1
+    return tap, bytes(bad), *slot
+
+
+@pytest.mark.parametrize("bad,error", [
+    ("reversed", "leaf1-eth2 frame 1 expected reply on ['leaf2-eth1', 'leaf2-eth2']"),
+    ("split-spine", "leaf1-eth1 frame 2 reply crossed different spines"),
+    ("field", "leaf1-eth2 frame 1 unexpected reply fields {'vni': 50000}"),
+    ("identity", "leaf1-eth2 frame 1 echo identifier or payload differs from access request"),
+    ("duplicate", "extra copies on"),
+    ("frame-order", "leaf2-eth3 frame 1 unexpected request fields"),
+])
+def test_a_shared_stamp_never_excuses_a_wrong_order_field_identity_copy_or_spine(manifest, tmp_path, bad, error):
+    packets = trial()
+    trace = packets[0]
+    if bad == "reversed":
+        trace[5], trace[6] = (*trace[5], 6), (*trace[6], 5)
+    elif bad == "split-spine":
+        trace[6] = "leaf1-eth1", trace[6][1]
+        tie(trace, 6)
+    elif bad == "duplicate":
+        tie(trace, 6)
+        trace.insert(7, trace[6])
+    elif bad == "frame-order":
+        trace[3], trace[4] = trace[4], trace[3]
+        tie(trace, 4)
+    else:
+        tie(trace, 6)
+        trace[6] = flipped(trace[6], 48 if bad == "field" else -120)
+    errors = replay(manifest, tmp_path, packets)[1]
+    assert any(e.startswith(f"seq 1 {error}") for e in errors), errors
 
 
 @pytest.mark.parametrize("scenario", ["active-uplink-down", "spine-down", "silent-link", "bfd-link"])

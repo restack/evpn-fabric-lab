@@ -1,4 +1,5 @@
 from collections import defaultdict
+from itertools import groupby
 from pathlib import Path
 from typing import NamedTuple
 
@@ -122,8 +123,25 @@ def active(m: dict, directory: Path, flow: Flow) -> str:
     raise ValueError(f"no stable forward VXLAN path for {flow.node} to {flow.dst}")
 
 
+def _steps(route: irb.Flow) -> list[tuple[str, Hop]]:
+    return [("request", hop) for hop in route.hops] + [("reply", hop) for hop in reversed(route.hops)]
+
+
+def _order_ties(route: irb.Flow, events: list[Echo]) -> list[Echo]:
+    """Order copies that share one capture stamp on distinct taps by their unique step on the expected path."""
+    step = {(irb.LEGS[leg], tap): i for i, (leg, hop) in enumerate(_steps(route)) for tap in hop.taps}
+    ordered = []
+    for _, tied in groupby(events, key=lambda e: e.time):
+        tied = list(tied)
+        steps = {step.get((e.packet["kind"], e.tap)) for e in tied}
+        if None not in steps and len(steps) == len({e.tap for e in tied}) == len(tied):
+            tied.sort(key=lambda e: step[e.packet["kind"], e.tap])
+        ordered += tied
+    return ordered
+
+
 def _check_trace(route: irb.Flow, send: Echo, events: list[Echo], uplinks: dict[Tap, str]) -> list[str]:
-    steps = [("request", hop) for hop in route.hops] + [("reply", hop) for hop in reversed(route.hops)]
+    steps = _steps(route)
     errors = []
     if len(events) > len(steps):
         errors.append(f"extra copies on {[_key(e.tap) for e in events]}")
@@ -245,6 +263,7 @@ def replay(m: dict, scenario: str, spine: str, directory: Path, name: str, timin
                 route = _route(m, flow, bad_vni=True)
                 if len(events) > 3:
                     errors.append(f"seq {seq} wrong VNI reached access")
+        events = _order_ties(route, events)
         errors.extend(f"seq {seq} {issue}" for issue in _check_trace(route, send, events, uplinks))
         rows.append(_row(route, send, events, uplinks, offset))
 
