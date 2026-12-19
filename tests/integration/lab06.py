@@ -111,6 +111,8 @@ def check_fault(path: Path, manifest: dict, event: dict) -> None:
               "restore", "state.after", "config.restored", "capture", "members", "wire")
     detections = ("df",) if segment.scenario == "df-preference" else ("carrier", "ead", "group")
     wanted = {*states, *("detect." + name for name in detections)}
+    if segment.mh.get("control_alternates"):
+        wanted.add("source-selection")
     for flow in ("probe", "control"):
         wanted.add("paths." + flow)
         wanted.update(flow + "." + name for name in ("clock", "baseline", "fault", "repair"))

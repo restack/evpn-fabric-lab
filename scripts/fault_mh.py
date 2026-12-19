@@ -5,7 +5,7 @@ import time
 from scripts import convergence_capture as capture
 from scripts import convergence_state as state
 from scripts import convergence_timing as timing
-from scripts import fault, mh_paths, mh_plan, verify_mh
+from scripts import fault, mh_paths, mh_plan, mh_sources, verify_mh
 from scripts import fault_convergence as runner
 from scripts import verify_mh_wire as wire
 from scripts.multihoming import PES, Segment
@@ -84,12 +84,16 @@ def run(client: Run, scenario: str) -> list[dict]:
     action = mh_plan.change(s)
     lab = fault.FaultRun(client, scenario)
     streams, cap = {}, None
-    lab.save("contract.json", contract(s, lab.origin))
     try:
         with handle_termination():
             try:
                 if not state.configs(lab, "before"):
                     return lab.checks
+                if s.mh.get("control_alternates"):
+                    mh_sources.capture(client, s, lab.dir / "sources")
+                    s, selection = mh_sources.replay(s, lab.dir / "sources")
+                    lab.add("fault.source-selection", True, "hosta", mh_sources.RULE, selection)
+                lab.save("contract.json", contract(s, lab.origin))
                 cap = capture.Capture(client, lab.dir / "wire", wire.taps(s), udp_port=wire.DEST_PORT)
                 with cap:
                     try:

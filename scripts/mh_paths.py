@@ -16,7 +16,7 @@ IDENTIFIERS = dict(zip(("probe", "control"), STREAM_IDS, strict=True))
 def flows(s: Segment) -> dict[str, Flow]:
     outcome = "uninterrupted" if s.scenario == "df-preference" else "recover"
     primary = s.nodes["hostb"]["ip"]
-    control = s.mh.get("control_ip", primary)
+    control = s.control_source or s.mh.get("control_ip", primary)
     return {
         name: Flow("hostb", src, "hosta", s.nodes["hosta"]["ip"], pattern, outcome, launch_delay_s=delay)
         for name, src, pattern, delay in (("probe", primary, "a6", 0.0), ("control", control, "b6", fault_probe.INTERVAL_S / 2))
@@ -72,15 +72,20 @@ def _path(s: Segment, pe: str, reply: bool) -> list[tuple]:
     return path[::-1] if reply else path
 
 
+def check_echo(s: Segment, flow: Flow, echo: Echo, reply: bool) -> None:
+    src, dst = ("hosta", "hostb") if reply else ("hostb", "hosta")
+    p = echo.packet
+    if (not _matches(flow, p) or p["inner_ttl"] != 64 or p["inner_vlan"] is not None
+            or p["inner_src_mac"] != s.nodes[src]["mac"] or p["inner_dst_mac"] != s.nodes[dst]["mac"]
+            or p["inner_len"] != flow.payload + 28):
+        raise ValueError(f"wrong echo at {echo.tap.name} frame {echo.frame}")
+
+
 def _leg(s: Segment, flow: Flow, events: list[Echo], reply: bool) -> str | None:
     hops = []
-    src, dst = ("hosta", "hostb") if reply else ("hostb", "hosta")
     for e in events:
         tap, p = e.tap, e.packet
-        if (not _matches(flow, p) or p["inner_ttl"] != 64 or p["inner_vlan"] is not None
-                or p["inner_src_mac"] != s.nodes[src]["mac"] or p["inner_dst_mac"] != s.nodes[dst]["mac"]
-                or p["inner_len"] != flow.payload + 28):
-            raise ValueError(f"wrong echo at {tap.name} frame {e.frame}")
+        check_echo(s, flow, e, reply)
         if tap.node in PES or tap.node == REMOTE:
             if p.get("vni") != s.evpn["vni"] or p["outer_len"] != p["inner_len"] + 50:
                 raise ValueError(f"wrong VXLAN at {tap.name} frame {e.frame}")

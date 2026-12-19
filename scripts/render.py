@@ -425,7 +425,7 @@ def _build(
                 "linux/move-host.sh.j2" if tenant and "move_bridge" in tenant else "linux/host.sh.j2",
                 port=ports[0].name,
                 mac=node.mac,
-                control_ip=mh.get("control_ip") if mh else None,
+                control_ips=(mh["control_ip"], *mh.get("control_alternates", ())) if mh and "control_ip" in mh else (),
                 **(tenant or {"address": f"{node.ip}/{fabric.subnet.prefixlen}" if addressed else None, "gateway": None}),
             )
         topology_nodes[node.name] = {

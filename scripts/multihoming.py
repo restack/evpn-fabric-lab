@@ -13,12 +13,21 @@ MEMBER_LOSS = {"member1-down": "leaf1", "member2-down": "leaf2"}
 class Segment:
     manifest: dict
     scenario: str | None = None
+    control_source: str | None = None
 
     def __post_init__(self):
         if self.scenario is not None and self.scenario not in MH_FAULTS:
             raise ValueError(f"unknown multihoming scenario {self.scenario!r}")
         if self.manifest["lab"] != "06-evpn-multihoming" or set(self.ports) != set(PES):
             raise ValueError("expected the two attachment leaves of Lab 06")
+        if self.control_source is not None and self.control_source not in self.control_addresses:
+            raise ValueError(f"unconfigured control source {self.control_source}")
+
+    @property
+    def control_addresses(self) -> tuple[str, ...]:
+        if "control_ip" not in self.mh:
+            return ()
+        return (self.mh["control_ip"], *self.mh.get("control_alternates", ()))
 
     @property
     def mh(self) -> dict:

@@ -25,6 +25,7 @@ def test_expand_uses_the_reserved_leaf_and_both_spines():
         "lacp_strict": True,
         "queue_hold_ms": 0,
         "control_ip": "192.168.10.24",
+        "control_alternates": data["multihoming"]["control_alternates"],
         "system_mac": "02:00:00:00:06:aa",
         "es_id": 10,
         "esi": "03:02:00:00:00:06:aa:00:00:0a",
@@ -83,6 +84,14 @@ def test_discriminator_and_access_ports_are_inventory_values():
     ("control_ip", "192.168.20.24"),
     ("control_ip", "192.168.10.24/32"),
     ("control_ip", 24),
+    ("control_alternates", "192.168.10.25"),
+    ("control_alternates", ["192.168.10.24"]),
+    ("control_alternates", ["192.168.10.25", "192.168.10.25"]),
+    ("control_alternates", ["192.168.10.12"]),
+    ("control_alternates", ["192.168.10.11"]),
+    ("control_alternates", ["192.168.20.25"]),
+    ("control_alternates", ["192.168.10.255"]),
+    ("control_alternates", ["192.168.10.25; exit"]),
     ("es_id", 0),
     ("es_id", 0x1000000),
     ("attachments.leaf1.preference", 65536),
@@ -207,6 +216,25 @@ def test_render_lacp_esi_and_rr_peers(tmp_path, monkeypatch):
         for dev in ("vx0", "bond0"):
             assert (f"tc qdisc add dev {dev} clsact" in shell) == access
     assert not list(out.glob("*/mh_sync.py"))
+
+
+def test_only_hostb_has_the_control_sources_in_the_configured_order(tmp_path, monkeypatch):
+    data = inventory()
+    data["multihoming"]["control_alternates"] = ["192.168.10.48", "192.168.10.26"]
+    m, out = generate(tmp_path, monkeypatch, data)
+    assert m["multihoming"]["control_alternates"] == ["192.168.10.48", "192.168.10.26"]
+    lines = (out / "hostb/bootstrap.sh").read_text().splitlines()
+    assert [line for line in lines if line.startswith("ip address add ")] == [
+        f"ip address add 192.168.10.{addr} dev eth1" for addr in ("12/24", "24/32", "48/32", "26/32")
+    ]
+    assert all("192.168.10.48" not in p.read_text() for p in out.glob("*/bootstrap.sh") if p.parent.name != "hostb")
+
+
+def test_alternates_need_a_control_address():
+    data = inventory()
+    del data["multihoming"]["control_ip"]
+    with pytest.raises(ValueError, match="control_ip"):
+        expand(data)
 
 
 def test_alternate_bond_ports_mtu_and_vni(tmp_path, monkeypatch):

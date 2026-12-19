@@ -1,10 +1,12 @@
 import json
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
-from scripts import convergence_capture, convergence_state, convergence_timing, fault, fault_probe, lab, mh_paths, verify_mh_wire
+from scripts import convergence_capture, convergence_state, convergence_timing, fault, fault_probe, lab
+from scripts import mh_paths, mh_sources, verify_mh_wire
 from scripts.runtime import Interrupted, MH_FAULTS
 from tests.unit.mh_samples import manifest
 
@@ -31,6 +33,7 @@ def run(tmp_path, monkeypatch):
     class Stream:
         def __init__(self, client, node, src, dst, path, payload, pmtu, pattern, *, identifier):
             self.node, self.log = node, path
+            self.src = src
             self.log.write_text("test")
             self.proc = SimpleNamespace(poll=lambda: None)
             self.marks = {"start": time.monotonic()}
@@ -158,6 +161,40 @@ def test_no_change_on_an_incomplete_before_view(run):
     run.baseline = False
     assert not all(r["passed"] for r in fault.fault(run, MH_FAULTS[0]))
     assert not run.edits and all(s.closed for s in run.streams)
+
+
+def test_selected_source_is_bound_to_both_the_contract_and_the_live_stream(run, monkeypatch):
+    selected = "192.168.10.25"
+    run.manifest["multihoming"].update(control_ip="192.168.10.24", control_alternates=[selected])
+
+    def replay(segment, directory):
+        assert run.events == ["prepare"] and directory.name == "sources"
+        return replace(segment, control_source=selected), {"control_ip": selected}
+
+    monkeypatch.setattr(mh_sources, "capture", lambda *args: run.events.append("prepare"))
+    monkeypatch.setattr(mh_sources, "replay", replay)
+    assert all(r["passed"] for r in fault.fault(run, "member1-down"))
+    directory, checks = attempt(run, "member1-down")
+    assert checks["fault.source-selection"]["observed"] == {"control_ip": selected}
+    assert json.loads((directory / "contract.json").read_text())["flows"]["control"]["src"] == selected
+    assert [s.src for s in run.streams] == ["192.168.10.12", selected]
+    assert run.manifest["multihoming"]["control_ip"] == "192.168.10.24"
+
+
+def test_no_timed_probes_or_change_when_no_source_covers_both_members(run, monkeypatch):
+    run.manifest["multihoming"].update(control_ip="192.168.10.24", control_alternates=["192.168.10.25"])
+
+    def collision(*args):
+        raise ValueError("no disjoint source")
+
+    monkeypatch.setattr(mh_sources, "capture", lambda *args: None)
+    monkeypatch.setattr(mh_sources, "replay", collision)
+    results = fault.fault(run, "member1-down")
+    assert any(not r["passed"] and "no disjoint source" in r["observed"] for r in results)
+    directory, checks = attempt(run, "member1-down")
+    assert checks["fault.config.restored"]["passed"]
+    assert not run.edits and not run.streams and not run.events
+    assert json.loads((directory / "events.json").read_text()) == []
 
 
 def test_no_change_if_the_two_ping_ids_cannot_cover_both_members(run, monkeypatch):

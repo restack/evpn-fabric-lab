@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 from scripts import convergence, convergence_capture, convergence_mtu, convergence_paths, convergence_state
-from scripts import convergence_timing, fault, fault_probe, mh_paths, verify_mh_wire
+from scripts import convergence_timing, fault, fault_probe, mh_paths, mh_sources, verify_mh_wire
 from scripts.convergence import matches
 from scripts.multihoming import Segment
 
@@ -39,7 +39,6 @@ def _ping(log: Path, flow: convergence.Flow) -> str:
 
 def check_paths(path: Path, manifest: dict, event: dict, *, segment: Segment | None = None) -> None:
     scenario = event["scenario"]
-    flows = mh_paths.flows(segment) if segment else convergence.flows(manifest, scenario)
     checks = {c["id"]: c for c in event["checks"]}
     assert len(checks) == len(event["checks"])
     attempt = Path(checks["fault.capture"]["evidence"]).parent
@@ -56,6 +55,10 @@ def check_paths(path: Path, manifest: dict, event: dict, *, segment: Segment | N
         assert matches(checks[key], {**result, "id": key, "node": node, "passed": True,
                                      "evidence": str(attempt / filename)}), key
 
+    if segment and segment.mh.get("control_alternates"):
+        segment, selection = mh_sources.replay(segment, folder / "sources")
+        check("fault.source-selection", "hosta", mh_sources.RULE, selection)
+    flows = mh_paths.flows(segment) if segment else convergence.flows(manifest, scenario)
     contract = _read(folder / "contract.json")
     origin = contract["origin_monotonic_s"]
     expected = {

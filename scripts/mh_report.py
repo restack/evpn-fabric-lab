@@ -7,7 +7,7 @@ import traceback
 from collections import Counter
 from pathlib import Path
 
-from scripts import convergence_report as report, mh_paths
+from scripts import convergence_report as report, mh_paths, mh_sources
 from scripts.lab import multihoming_state
 from scripts.multihoming import LEAVES, Segment
 from scripts.runtime import MH_FAULTS
@@ -59,7 +59,10 @@ def usage(path, manifest, event, flow):
     timing = load(directory / f"{flow}.json")["timing"]
     marks = timing["marks"]
     counts = {name: {"requests": Counter(), "replies": Counter()} for name in WINDOWS}
-    for row in mh_paths.replay(Segment(manifest, event["scenario"]), directory / "wire", flow, timing):
+    segment = Segment(manifest, event["scenario"])
+    if segment.mh.get("control_alternates"):
+        segment, _ = mh_sources.replay(segment, directory / "sources")
+    for row in mh_paths.replay(segment, directory / "wire", flow, timing):
         sent = row["sent_s"]
         name = "baseline" if sent < marks["inject"] else "fault" if sent < marks["repair"] else "repair"
         counts[name]["requests"][row["request"] or "none"] += 1

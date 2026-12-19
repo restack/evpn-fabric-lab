@@ -20,7 +20,7 @@ Keep the same shell and skip to [Check the bond and the segment](#check-the-bond
 
 For a live run, [prepare an isolated Linux host](../../README.md#prepare-the-host). Use the default inventory and a dedicated Bash shell. The shell exits on error.
 
-Host A (`hosta`) bonds `eth1` to leaf1 and `eth2` to leaf2. Host B (`hostb`) connects to leaf3. All three access ports use VLAN 10 and VNI 10010. Host B has two source addresses, `192.168.10.12` and `192.168.10.24`, on the same interface. Leaf1 offers DF preference 500 and leaf2 offers 100.
+Host A (`hosta`) bonds `eth1` to leaf1 and `eth2` to leaf2. Host B (`hostb`) connects to leaf3. All three access ports use VLAN 10 and VNI 10010. B uses `192.168.10.12` for the probe and a [second address](#choose-the-control-address) for the control. Leaf1 offers DF preference 500 and leaf2 offers 100.
 
 ```mermaid
 flowchart TB
@@ -32,7 +32,7 @@ flowchart TB
     S2 --- L3
     L1 ---|"eth3 to eth1"| A["A · bond0 · 192.168.10.11"]
     L2 ---|"eth3 to eth2"| A
-    L3 ---|"eth3 to eth1"| B["B · 192.168.10.12 and .24"]
+    L3 ---|"eth3 to eth1"| B["B · 192.168.10.12 + control"]
 ```
 
 The build downloads the [pinned sources](../../versions.env) and Alpine packages. Check [kernel requirements](../../docs/compatibility.md#experimental-multihoming) before deploying.
@@ -290,7 +290,7 @@ done
 jq -c '.observed' "$fault/fault.wire.json"
 ```
 
-B sends two continuous pings to A. Each sends once every 100 ms. The probe uses `192.168.10.12` and ID 1110. The control uses `192.168.10.24` and ID 1112. On this host the probe took `eth1` and the control took `eth2` in both directions before the cut.
+B sends two continuous pings to A. Each sends once every 100 ms. In the recording, the probe used `192.168.10.12` and ID 1110. The control used `192.168.10.24` and ID 1112. The probe took `eth1` and the control took `eth2` in both directions before the cut.
 
 | Flow | Lost during fault | First sustained reply | Lost after repair | First sustained reply |
 | --- | --- | --- | --- | --- |
@@ -308,7 +308,23 @@ jq -c '.[] | select(.reply != null and .replies_s == []) | {seq, request, reply,
 
 In the recording, requests 96 and 97 arrived through `eth1`. A sent both replies on the returning `eth2`. B saw neither reply. Your run may have different losses or none at all. Compare [all nine attempts](measurements.md#loss-and-recovery).
 
-The hash can differ on another system. Before injecting a fault, the runner requires both members to carry stable requests and replies. If the flows select the same member, the runner stops before the cut. Inspect `probe.paths.json` and `control.paths.json` when available. Pick a different unused `multihoming.control_ip` on the same subnet and redeploy. Keep both flows in the measurement.
+## Choose the control address
+
+The same pair of addresses can use both links on one host and share a link on another. In Lab 06 the [inventory](../../inventory/fabric.yaml) reserves `multihoming.control_ip` (`192.168.10.24`) and eleven `control_alternates` as /32 addresses on B's `eth1`. Only two pings run during the measured fault.
+
+Before each attempt, the [runner](../../scripts/mh_sources.py) sends three echoes per source using the IDs and payload patterns of the timed streams. Captures on A's members must show all three requests and matching replies on a stable link in each direction. The runner picks the first address in inventory order whose requests take the other link from the probe's requests **and** whose replies take the other link from the probe's replies. One flow can use different links in the two directions.
+
+For example, these paths came from a fresh VM. The preferred address shared the probe's request path, so the runner chose `.25`.
+
+| Source on B | Request entering A | Reply leaving A |
+| --- | --- | --- |
+| `.12` probe | `eth2` | `eth1` |
+| `.24` preferred | `eth2` | `eth2` |
+| `.25` selected | `eth1` | `eth2` |
+
+For a live attempt, read `$fault/fault.source-selection.json` and compare `observed.control_ip` with `flows.control.src` in `$fault/contract.json`. The offline report repeats the selection from the packet captures and tcpdump logs in `$fault/sources/`. The earlier recording uses a fixed control address and has no selection step.
+
+The timed baseline must independently cover both members in each direction. If either check fails, the runner stops before the cut. If no candidate splits both paths, add unused addresses from the same subnet to `control_alternates` and redeploy.
 
 ## Change the designated forwarder
 

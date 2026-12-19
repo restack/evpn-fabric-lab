@@ -31,7 +31,9 @@ def _fabric(data: dict, fabric: Fabric, extra: list) -> Fabric:
 def settings(data: dict) -> dict:
     spec = _fields(data.get("multihoming"), "multihoming",
                    ("dataplane", "system_mac", "es_id", "lower_preference", "attachments", "links"),
-                   ("control_ip",))
+                   ("control_ip", "control_alternates"))
+    if "control_alternates" in spec and "control_ip" not in spec:
+        raise ValueError("multihoming.control_alternates requires control_ip")
     if spec["dataplane"] not in ("linux-assist", "native"):
         raise ValueError("multihoming.dataplane: expected linux-assist or native")
     return spec
@@ -68,11 +70,19 @@ def plan(data: dict, fabric: Fabric) -> tuple[Fabric, dict]:
         mh["lacp_strict"] = True
         mh["queue_hold_ms"] = 0
     if "control_ip" in spec:
-        source = _ip(spec["control_ip"], "multihoming.control_ip")
         subnet = fabric.subnet
-        if (source not in subnet or source in (subnet.network_address, subnet.broadcast_address)
-                or source in (fabric.nodes["hosta"].ip, fabric.nodes["hostb"].ip)
-                or source.is_multicast or source.is_loopback or source.is_reserved or source.is_link_local):
-            raise ValueError(f"multihoming.control_ip: expected a distinct host address in {subnet}")
-        mh["control_ip"] = str(source)
+        used = {subnet.network_address, subnet.broadcast_address, fabric.nodes["hosta"].ip, fabric.nodes["hostb"].ip}
+
+        def reserve(value: str, where: str) -> str:
+            source = _ip(value, where)
+            if (source not in subnet or source in used or source.is_multicast or source.is_loopback
+                    or source.is_reserved or source.is_link_local):
+                raise ValueError(f"{where}: expected a distinct host address in {subnet}")
+            used.add(source)
+            return str(source)
+
+        mh["control_ip"] = reserve(spec["control_ip"], "multihoming.control_ip")
+        alternates = _list(spec.get("control_alternates", []), "multihoming.control_alternates")
+        if alternates:
+            mh["control_alternates"] = [reserve(ip, f"multihoming.control_alternates[{i}]") for i, ip in enumerate(alternates)]
     return fabric, mh
