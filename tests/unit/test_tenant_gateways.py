@@ -35,12 +35,16 @@ def network(monkeypatch, tmp_path):
             self.listening = True
 
         def finish(self):
+            listening.remove(self.key)
             records = captures[self.key]
             return pcap(records), tcpdump_log(self.key[1], len(records))
 
     class Run(FakeRun):
         def exec(self, node, *argv, timeout=10):
-            assert listening == set(captures)
+            if argv[:3] == ("ip", "neigh", "flush"):
+                assert not listening
+            else:
+                assert listening == set(captures)
             return super().exec(node, *argv, timeout=timeout)
 
     monkeypatch.setattr(verify_irb_wire, "Capture", Capture)
@@ -61,7 +65,7 @@ def test_each_broadcast_gets_one_gateway_answer_on_the_same_access_port(network)
 
 
 @pytest.mark.parametrize("fault", ["foreign", "extra", "foreign-nud", "tagged", "order", "malformed", "unicast-only",
-                                   "no-arp", "no-delivery"])
+                                   "extra-refresh", "no-arp", "no-delivery"])
 def test_missing_ambiguous_or_foreign_resolution_fails(network, fault):
     session, taps = network
     frames = taps["leaf2", "eth6"]
@@ -79,6 +83,8 @@ def test_missing_ambiguous_or_foreign_resolution_fails(network, fault):
         frames.append(frames[1][:8])
     elif fault == "unicast-only":
         frames[0] = frames[1][6:12] + frames[0][6:]
+    elif fault == "extra-refresh":
+        frames[:0] = [frames[1][6:12] + frames[0][6:], frames[1]]
     elif fault == "no-arp":
         frames.clear()
     else:

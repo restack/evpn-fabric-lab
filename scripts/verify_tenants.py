@@ -97,11 +97,12 @@ def gateways(session: Session) -> dict:
         results = {}
         for row in ports.values():
             host, gateway = row["host"], row["gateway"]
-            session.exec(host, "ip", "neigh", "flush", "to", gateway, "dev", row["host_if"])
             _, results[host] = verify_underlay.ping(session, host, m["nodes"][host]["ip"], gateway)
         return results
 
     def probe():
+        for row in ports.values():
+            session.exec(row["host"], "ip", "neigh", "flush", "to", row["gateway"], "dev", row["host_if"])
         seen, observed = verify_irb_wire._capture(session, tuple(ports), stimulate)
         observed["resolution"] = {row["host"]: gateway_frames(seen.get(tap, []), addresses) for tap, row in ports.items()}
         if stray := wire.stray_arp(m, seen):
