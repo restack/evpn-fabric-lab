@@ -48,6 +48,10 @@ def checks(session: Session) -> list[dict]:
                 results.extend(wire.checks(session))
                 if combined:
                     results.extend(verify_convergence.captures(session))
+                if LABS[session.manifest["lab"]].ai:
+                    from scripts import verify_ai
+
+                    results.extend(verify_ai.verify(session))
     except KeyboardInterrupt as exc:
         raise Interrupted(results + getattr(exc, "checks", [])) from exc
     return results

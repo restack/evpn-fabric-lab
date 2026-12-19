@@ -902,6 +902,11 @@ def observation(check: dict, lab: str, scenario: str | None) -> str | None:
                 f"{node} paired {len(paired)} echoes from {src} to {dst} in VNI {vni} on UDP {outer['dport']}, "
                 f"{size}-byte payloads in unfragmented {outer['outer_len']}-byte outer IPv4 packets (requests/replies {legs})"
             )
+        case "ai.wire", _, {"flows": {"backend": {"lost": lost, "probes": count} as backend}}:
+            detail = f"Back end lost {len(lost)}/{count} probes. Both HTTP tenants and management answered every probe."
+            if "recovery_s" in backend:
+                detail += f" First sustained reply {backend['recovery_s']:.3f} s after repair began."
+            return detail
         case "fault.uplink.in-use", _, {"carrier": dev}:
             return f"{node} sent requests on {dev} before injection"
         case "fault.uplink.survivor", _, {"carrier": dev}:
@@ -1169,7 +1174,7 @@ def require_repaired(run: Run) -> None:
         if event["phase"] != "inject" or attempt not in pending:
             continue
         checks = {c["id"]: c["passed"] for c in event["checks"] if isinstance(c, dict) and "id" in c and "passed" in c}
-        required = {"fault.config.restored"}
+        required = {"fault.restore", "fault.state.after"} if LABS[run.lab].ai else {"fault.config.restored"}
         if "fault.inject" in checks or "fault.restore" in checks or checks.get("fault.path-confirmation") is True:
             required.update(("fault.restore", "fault.state.after"))
         if checks.get("fault.tc.preflight"):
@@ -1184,7 +1189,7 @@ def require_repaired(run: Run) -> None:
 
 def fault(run: Run, scenario: str, timeout: float) -> bool:
     spec = LABS[run.lab]
-    if spec.convergence or spec.multihoming or spec.kubernetes:
+    if spec.convergence or spec.multihoming or spec.kubernetes or spec.ai:
         require_repaired(run)
     step = {"command": "fault", "scenario": scenario, "attempt": stamp()}
     options = {"learn": False} if LABS[run.lab].svi else {}

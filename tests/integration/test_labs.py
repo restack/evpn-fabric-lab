@@ -17,7 +17,8 @@ from scripts.lab import (
 from scripts.runtime import CORE_CONVERGENCE, LABS, MH_FAULTS, OPTIONAL_CONVERGENCE
 from scripts.verify_capture import frames
 from tests.integration import (
-    convergence_paths, convergence_states, fault_states, irb_export, lab03, lab04, lab05, lab06, lab07, lab08, tenant_import,
+    convergence_paths, convergence_states, fault_states, irb_export, lab03, lab04, lab05, lab06, lab07, lab08, lab09,
+    tenant_import,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -354,6 +355,8 @@ def check_evidence(path, scenarios, verify_count):
                 assert selected == checks["fault.path-confirmation"]["expected"]
                 convergence_paths.check_paths(path, manifest, event)
                 convergence_states.check_states(path, manifest, event)
+            elif spec.ai:
+                lab09.check_fault(path, manifest, event)
             elif spec.tenant_case:
                 replay_streams(path, checks, fault_states.check_tenants(path, manifest, event))
             elif spec.multihoming:
@@ -366,6 +369,8 @@ def check_evidence(path, scenarios, verify_count):
             lab04.check_verify(path, manifest, event)
         elif spec.convergence:
             lab07.check_verify(path, manifest, event)
+        elif spec.ai:
+            lab09.check_verify(path, manifest, event)
         elif spec.tenant_case:
             lab05.check_verify(path, manifest, event)
         elif spec.multihoming:

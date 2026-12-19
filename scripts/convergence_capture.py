@@ -112,8 +112,11 @@ wait "$pid"
 
 
 class Capture:
-    def __init__(self, run: Run, directory: Path, taps: Taps, *, udp_port: int | None = None):
+    def __init__(self, run: Run, directory: Path, taps: Taps, *, udp_port: int | None = None,
+                 tcp_port: int | None = None):
         self.bpf = _BPF if udp_port is None else f"{_BPF} or udp port {udp_port}"
+        if tcp_port is not None:
+            self.bpf += f" or tcp port {tcp_port}"
         self.run, self.directory, self.taps = run, directory, taps
         self.status: dict[str, dict] = {}
         self._procs: dict[str, subprocess.Popen] = {}

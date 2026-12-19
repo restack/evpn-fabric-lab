@@ -673,6 +673,10 @@ def fault(run: Run, scenario: str) -> list[dict]:
         from scripts import fault_kube
 
         return fault_kube.run(run, scenario)
+    if spec and spec.ai:
+        from scripts import verify_ai
+
+        return verify_ai.fault(run, scenario)
     if spec and spec.multihoming:
         from scripts import fault_mh
 

@@ -154,7 +154,7 @@ def layout(manifest):
     tenants = pair(manifest)
     wanted = {(wire.CHECK_ID, LEAVES[0]), ("tenants.gateway-arp", ",".join(LEAVES))}
     wanted.update(("tenants.link-mtu", node) for node in nodes(manifest, "spine"))
-    wanted.update(("tenants.gateway", host) for host in nodes(manifest, "host"))
+    wanted.update(("tenants.gateway", row["host"]) for tenant in tenants for row in tenant["access"].values())
     for node in nodes(manifest, "spine", "leaf"):
         wanted.update((kind, node) for kind in ("underlay.bgp-sessions", "underlay.bgp-routes",
                                                 "underlay.kernel-routes", "overlay.evpn-sessions"))

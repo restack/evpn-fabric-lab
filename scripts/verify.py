@@ -35,6 +35,9 @@ class Session:
             path.write_bytes(data)
         else:
             path.write_text(data)
+        return self.evidence(path)
+
+    def evidence(self, path: Path) -> str:
         rel = path.relative_to(self.run.path).as_posix()
         if rel not in self._evidence:
             self._evidence.append(rel)
