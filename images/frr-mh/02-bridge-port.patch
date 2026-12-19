@@ -28,7 +28,7 @@ diff --git a/zebra/kernel_netlink.c b/zebra/kernel_netlink.c
  
  #include "linklist.h"
  #include "if.h"
-@@ -1422,6 +1426,186 @@ enum netlink_msg_status netlink_batch_ad
+@@ -1422,6 +1426,187 @@ enum netlink_msg_status netlink_batch_ad
  	return FRR_NETLINK_QUEUED;
  }
  
@@ -192,9 +192,8 @@ diff --git a/zebra/kernel_netlink.c b/zebra/kernel_netlink.c
 +	if (!df)
 +		ok = mh_flood(ctx, false);
 +	if (!count) {
-+		if (vx->ifindex)
-+			ok &= mh_filter_update(ctx, MH_MARK_PEER, false);
-+		ok &= mh_filter_update(ctx, MH_DROP_MARKED, false) &&
++		ok &= (!vx->ifindex || mh_filter_update(ctx, MH_MARK_PEER, false)) &&
++		      mh_filter_update(ctx, MH_DROP_MARKED, false) &&
 +		      mh_filter_update(ctx, MH_PASS_KNOWN, false);
 +	} else {
 +		ok &= vx->ifindex && count == 1 && IS_IPADDR_V4(dplane_ctx_get_br_port_sph_filters(ctx)) &&
@@ -205,6 +204,8 @@ diff --git a/zebra/kernel_netlink.c b/zebra/kernel_netlink.c
 +	if (df && ok)
 +		ok = mh_flood(ctx, true);
 +	if (!ok) {
++		if (df)
++			mh_flood(ctx, false);
 +		zlog_err("EVPN MH bridge port update failed on %s (VNI %u, peers %u)",
 +			 dplane_ctx_get_ifname(ctx), vx->vni, count);
 +		return FRR_NETLINK_ERROR;
@@ -215,7 +216,7 @@ diff --git a/zebra/kernel_netlink.c b/zebra/kernel_netlink.c
  static enum netlink_msg_status nl_put_msg(struct nl_batch *bth,
  					  struct zebra_dplane_ctx *ctx)
  {
-@@ -1474,9 +1658,13 @@ static enum netlink_msg_status nl_put_ms
+@@ -1474,9 +1659,12 @@ static enum netlink_msg_status nl_put_ms
  	case DPLANE_OP_SYS_ROUTE_DELETE:
  	case DPLANE_OP_ROUTE_NOTIFY:
  	case DPLANE_OP_LSP_NOTIFY:
@@ -223,7 +224,6 @@ diff --git a/zebra/kernel_netlink.c b/zebra/kernel_netlink.c
  		return FRR_NETLINK_SUCCESS;
  
 +	case DPLANE_OP_BR_PORT_UPDATE:
-+		/* Several acknowledgements share this context's sequence number. */
 +		nl_batch_send(bth);
 +		return netlink_br_port_update(ctx);
 +
@@ -373,24 +373,25 @@ diff --git a/zebra/zebra_evpn_mh.c b/zebra/zebra_evpn_mh.c
  	}
  }
  
-@@ -1806,19 +1814,25 @@ static void zebra_evpn_es_vtep_local_cle
+@@ -1805,20 +1813,26 @@ static void zebra_evpn_es_vtep_local_cle
+ 		zebra_evpn_mh_vtep_free(mh_vtep);
  }
  
- /* flush all the dataplane br-port info associated with the ES */
--static bool zebra_evpn_es_br_port_dplane_clear(struct zebra_evpn_es *es)
 +static const struct zebra_evpn *zebra_evpn_es_single_vni(const struct zebra_evpn_es *es)
- {
--	struct ipaddr sph_filters[ES_VTEP_MAX_CNT];
++{
 +	struct zebra_evpn_es_evi *evi;
- 
++
 +	if (listcount(es->es_evi_list) != 1)
 +		return NULL;
 +	evi = listnode_head(es->es_evi_list);
 +	return evi->zevpn;
 +}
 +
-+static bool zebra_evpn_es_br_port_dplane_clear(struct zebra_evpn_es *es)
-+{
+ /* flush all the dataplane br-port info associated with the ES */
+ static bool zebra_evpn_es_br_port_dplane_clear(struct zebra_evpn_es *es)
+ {
+-	struct ipaddr sph_filters[ES_VTEP_MAX_CNT];
+-
  	if (!(es->flags & ZEBRA_EVPNES_BR_PORT))
  		return false;
  

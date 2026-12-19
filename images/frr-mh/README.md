@@ -44,16 +44,20 @@ filters in reverse path order so the egress policy is ready before marking.
 The bridge strips tunnel metadata before bond egress. Marking before the
 VLAN lookup preserves the peer identity. Checking the group bit also
 excludes broadcasts from the known-unicast exception. With no active peer,
-Zebra removes the three handles. If removal of the drop rule fails, it
-retains the known-unicast exception.
+Zebra removes the three handles in order. If the peer mark cannot be
+removed, both egress filters stay in place. If removal of the drop rule
+fails, Zebra retains the known-unicast exception.
 
 Use only with Lab 06's single ES, one VNI, one access bond per PE, one
 IPv4 peer and `redirect-off`. Reserve bit 30, initially clear, and the three
 filter priorities. Flood flags affect the whole bond. The tests cover
 unregistered multicast and use the receiving bridge's FDB to classify
 unknown unicast. Registered multicast, multiple segments and IRB on this
-ES are outside the experiment. Updates are sequential. A rejected request
-is logged and counted. A later event can reapply the policy.
+ES are outside the experiment. Updates are sequential. On a failed update
+the DF asks Linux to disable all three flood flags. That request can also
+fail, leaving the previous state in place. Check the flags and filters
+alongside `show zebra dplane` and the Zebra log. A later ES event can
+reapply the policy. There is no automatic retry.
 
 ## Member repair
 
@@ -63,9 +67,15 @@ records that group's ID on the local MAC. After queuing the move of the
 bridge master back to the bond, Zebra queues a self-only delete on the
 VXLAN device for that MAC and source VNI. It checks that the local ES is
 up and the group ID still matches. [Linux selects the row by MAC and
-source VNI](https://github.com/torvalds/linux/blob/v7.0/drivers/net/vxlan/vxlan_core.c#L1192-L1249).
+source VNI](https://github.com/torvalds/linux/blob/v7.0/drivers/net/vxlan/vxlan_core.c#L1273-L1327).
 Only Zebra should write these entries. The verifier requires the one-peer
 group during the cut and rejects a leftover self entry on either active PE.
+
+The master move and self deletion are separate kernel requests. If only
+one succeeds, the fallback can disappear too early or persist after repair.
+The marker tracks queueing and is lost on restart. Zebra counts errors
+but does not retry the deletion. Check both FDB rows before relying on
+recovery and redeploy the lab if they disagree.
 
 Apply the patches in lexical order to the pinned source. They follow
 [FRR's license](https://github.com/FRRouting/frr/blob/frr-10.7.1/COPYING).
