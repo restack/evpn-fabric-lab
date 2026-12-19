@@ -261,7 +261,7 @@ directories are steady state, leaf1 eth3 down (`down1`), leaf2 eth3 down
 a restored fabric. The partner port numbers are real. Aggregator and
 nexthop IDs can differ on a fresh deployment.
 
-To collect equivalent files, run the commands below in each leaf at each
+To collect equivalent files, select `linux-assist` and run the commands below in each leaf at each
 settled phase of the [walkthrough](../../labs/06-evpn-multihoming/README.md).
 Also run the last two on hosta and omit the bond read on leaf3. Store
 stdout as `<phase>/<node>/<command>`, dropping the vtysh wrapper, changing
@@ -348,7 +348,7 @@ Docker, extract the archive to a directory and pass that directory to
 
 ### Native Zebra forwarding
 
-`multihoming/zebra-report.tar.xz` preserves deployment `ita4a8eff1c0` on
+`multihoming/zebra-report.tar.xz` preserves the first single-source deployment `ita4a8eff1c0` on
 the [Lab 06 Zebra build](../../images/frr-mh/README.md). The three patches
 match `b48ba9d`. The leaf image ID starts with `9bad7c5fbd2a`. The
 baseline and three pre/inject/post sequences passed 679 checks. Both timed
@@ -366,6 +366,67 @@ run=$(mktemp -d)
 tar -xJf tests/fixtures/multihoming/zebra-report.tar.xz -C "$run"
 python3 -m scripts.mh_report --dataplane native --strict --repetitions 1 "$run"
 ```
+
+### Two-source native trials
+
+The [native walkthrough](../../labs/06-evpn-multihoming/README.md) uses
+the first pair of deployments at `fb137d5`. All five routers ran the
+local FRR image `ef8b6e1602b7`. Both archives include collection metadata,
+the command index, five work queue dumps and the three leaves' Zebra
+dataplane counters. They use the same path and preflight redactions as
+the earlier single-source archive.
+
+- `multihoming/zebra-dual.tar.xz` contains 1,638 files from `it2bb575c041`.
+  The baseline must use both members for requests and replies. Each of
+  the three faults has a fresh precheck, ten timed captures, probe logs,
+  state polls and a postcheck. The replay checks the deployment identity,
+  kernel, router settings and Zebra counters.
+- `multihoming/zebra-peer.tar.xz` contains 336 files from the next
+  clean deployment, `it226cc34880`. The four captures between two
+  verifications show 16 frames at VXLAN ingress and seven deliveries to
+  hosta. The [peer test](../unit/test_mh_peer.py) verifies the exact
+  bytes, counts and capture statistics.
+
+```bash
+run=$(mktemp -d)
+tar -xJf tests/fixtures/multihoming/zebra-dual.tar.xz -C "$run"
+.venv/bin/python -m scripts.mh_report --dataplane native --strict --repetitions 1 "$run"
+.venv/bin/python -m pytest -q tests/unit/test_mh_peer.py tests/unit/test_mh_report.py
+```
+
+### Broadcasts during a change
+
+[The transition test](../unit/test_mh_transitions.py) reads
+`multihoming/transitions.tar.xz` without privileges. It checks all ten
+deployments behind the [broadcast comparison](../../labs/06-evpn-multihoming/measurements.md#broadcasts-during-a-change).
+
+```bash
+.venv/bin/python -m pytest -q tests/unit/test_mh_transitions.py
+```
+
+The archive groups fresh runs by queue configuration. `original` used
+`f1d3ef6` and `events` used `d82fcc3`. Each directory contains the
+deployment manifest and three changes in order, `member1-down`,
+`member2-down` and `df-preference`. Each change retains four access
+captures with their tcpdump logs, three ping logs, two leaf Netlink
+notification logs and the timestamps around the change and its reversal.
+The 430 files retain their original bytes. The archive omits the separate
+uplink captures used to time Type 4 propagation.
+
+For each change, hosta sent IDs 1100 and 1102 on the bond while hostb
+sent 1104 on its access port. Each sender used
+`ping -n -b -I "$device" -e "$id" -c 750 -W 1 -i 0.020 255.255.255.255`.
+The collector started all three processes, waited two seconds, applied
+[the fault action](../../scripts/mh_plan.py), waited 4.5 seconds and
+applied its inverse. Capture continued until the senders finished.
+The ping output reports no echo replies. Delivery is visible in the
+destination captures.
+
+Each leaf listened to the link and traffic-control groups of
+`NETLINK_ROUTE`. Timestamps mark userspace receipt. A `flood` array
+records the unknown-unicast, multicast and broadcast flags on the bond.
+The test checks both changes in those flags when the DF moves. It
+counts arrivals on each member and on the bond separately.
 
 ### Unassisted multihoming
 

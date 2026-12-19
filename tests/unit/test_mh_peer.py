@@ -1,10 +1,26 @@
+import json
 import struct
+import tarfile
 
 import pytest
 
 from scripts.multihoming import Segment
-from tests.integration import mh_peer
-from tests.unit.mh_samples import manifest
+from tests.integration import lab06, mh_peer
+from tests.unit.mh_samples import FIXTURES, manifest
+
+
+def test_peer_probes_between_two_recorded_verifications(tmp_path):
+    with tarfile.open(FIXTURES / "zebra-peer.tar.xz") as archive:
+        archive.extractall(tmp_path, filter="data")
+    fabric = json.loads((tmp_path / "manifest.json").read_bytes())
+    [metadata] = (tmp_path / "collect").glob("*/metadata.json")
+    lab06.check_images(tmp_path, fabric, json.loads(metadata.read_bytes()))
+    lab06.check_updates(metadata.parent)
+    lab06.check_queues(metadata.parent, fabric)
+    before, after = json.loads((tmp_path / "results.json").read_bytes())["events"]
+    lab06.check_verify(tmp_path, fabric, before)
+    mh_peer.replay(Segment(fabric), tmp_path / "mh-peer")
+    lab06.check_verify(tmp_path, fabric, after)
 
 
 @pytest.fixture

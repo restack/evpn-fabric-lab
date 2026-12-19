@@ -130,6 +130,78 @@ def test_partial_collection_cannot_pass_as_an_older_native_recording(zebra, caps
     assert all(not row["counted"] for row in rows.values())
 
 
+@pytest.fixture
+def dual(zebra):
+    current = zebra / "dual"
+    with tarfile.open(FIXTURES / "zebra-dual.tar.xz") as archive:
+        archive.extractall(current, filter="data")
+    return current
+
+
+def test_two_source_report_checks_each_direction_and_separates_prior_builds(zebra, dual, capsys):
+    code, out, rows = judge(capsys, str(dual), "--strict", "--repetitions", "1")
+    assert code == 0 and out["complete"]
+    for trial in rows.values():
+        for direction in ("requests", "replies"):
+            for flow, member in (("probe", "eth1"), ("control", "eth2")):
+                baseline = trial[flow]["baseline"]
+                assert baseline[direction] == {member: baseline["probes"]}
+    code, out, _ = judge(capsys, str(zebra), str(dual), "--strict", "--repetitions", "2")
+    assert code == 1 and "leaf_image_id" in out["incomplete"][0] and "multihoming" in out["incomplete"][0]
+    assert len(out["attempts"]) == 6 and all(row["passed"] and not row["counted"] for row in out["attempts"])
+    assert all(group == {"n": 0, "excluded": 2, "metrics": {}} for group in out["summary"].values())
+
+
+def assert_no_native_trials(run, capsys):
+    code, result, rows = judge(capsys, str(run), "--strict", "--repetitions", "1")
+    assert code == 1 and "native stack" in result["incomplete"][0]
+    assert len(rows) == 3 and not any(row["counted"] for row in rows.values())
+
+
+@pytest.mark.parametrize("damage", ["missing", "misdirected", "duplicate"])
+def test_router_queue_commands_must_cover_every_router_once(dual, capsys, damage):
+    [snapshot] = (dual / "collect").iterdir()
+    index = read(snapshot / "index.json")
+    [command] = [c for c in index if c["file"] == "spine1/work-queues.txt"]
+    if damage == "missing":
+        index.remove(command)
+        (snapshot / command["file"]).unlink()
+    elif damage == "misdirected":
+        command["argv"][2] = command["argv"][2].replace("spine1", "leaf1")
+    else:
+        index.append(command)
+    save(snapshot / "index.json", index)
+    assert_no_native_trials(dual, capsys)
+
+
+@pytest.mark.parametrize("damage", ["absent", "stopped", "stock"])
+def test_queue_profile_requires_a_running_collection_with_the_patched_spines(dual, capsys, damage):
+    [snapshot] = (dual / "collect").iterdir()
+    if damage == "absent":
+        shutil.rmtree(snapshot)
+    else:
+        metadata = read(snapshot / "metadata.json")
+        if damage == "stopped":
+            metadata["not_running"] = ["spine1"]
+        else:
+            preflight = read(dual / "preflight.json")
+            metadata["nodes"]["spine1"]["image_id"] = check(preflight, "preflight.image.FRR_IMAGE")["observed"]
+            metadata["nodes"]["spine1"]["image"] = preflight["pins"]["FRR_IMAGE"]
+        save(snapshot / "metadata.json", metadata)
+    assert_no_native_trials(dual, capsys)
+
+
+def test_unchanged_pin_cannot_hide_a_default_bgp_hold(dual, capsys):
+    [path] = (dual / "collect").glob("*/spine1/work-queues.txt")
+    rows = path.read_text().splitlines()
+    [row] = [line for line in rows if "process_queue" in line]
+    cells = row.split()
+    cells[1] = "50"
+    rows[rows.index(row)] = " ".join(cells)
+    path.write_text("\n".join(rows))
+    assert_no_native_trials(dual, capsys)
+
+
 @pytest.mark.parametrize("change", ["stock", "kernel", "run", "deployment", "current"])
 def test_native_report_excludes_inconsistent_build_evidence(zebra, capsys, change):
     [path] = (zebra / "collect").glob("*/metadata.json")
