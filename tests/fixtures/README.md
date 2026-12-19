@@ -312,6 +312,24 @@ tar --mtime=@0 --owner=0 --group=0 --numeric-owner --sort=name \
 Run `python3 -m pytest -q tests/unit/test_lab06_evidence.py` from the
 repository root to replay the recordings against a fresh render.
 
+`multihoming/report.tar.xz` extends that same original run to all six
+pre/post verifications, three injections, and the unchanged `run.json`,
+`manifest.json` and `results.json`. Its 1,453 files let
+`tests/unit/test_mh_report.py` exercise a complete strict report in CI.
+File contents are byte-identical to the run; only archive headers are
+normalized. It is development evidence at `ada8456`, not the final release
+population. Recreate the same file set from that run directory with
+
+```bash
+tar --mtime=@0 --owner=0 --group=0 --numeric-owner --sort=name \
+    -cJf /tmp/report.tar.xz manifest.json run.json results.json verify faults
+```
+
+The Python tar writer used for the committed archive can produce different
+archive headers from GNU tar. Compare extracted files. To replay without
+Docker, extract the archive to a directory and pass that directory to
+`python3 -m scripts.mh_report --strict --repetitions 1`.
+
 
 ### Unassisted multihoming
 

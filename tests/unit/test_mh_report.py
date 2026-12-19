@@ -45,13 +45,46 @@ def step(scenario, phase, checks, **fields):
 
 
 def recorded(run):
-    """The archive supports one pre-verification and three injections, and no post-verification."""
     [pre] = (run / "verify").iterdir()
     events = [step("member1-down", "pre", read(pre / "checks.json"))]
     for scenario in MH_FAULTS:
         [folder] = (run / "faults" / scenario).iterdir()
         events.append(step(scenario, "inject", read(folder / "checks.json")))
     return events
+
+
+@pytest.fixture
+def complete(tmp_path):
+    run = tmp_path / "mhda66c086"
+    with tarfile.open(FIXTURES / "report.tar.xz") as archive:
+        archive.extractall(run, filter="data")
+    return run
+
+
+def test_complete_recording_satisfies_strict_report_and_preserves_measurements(complete, capsys):
+    code, out, rows = judge(capsys, str(complete), "--strict", "--repetitions", "1")
+    assert code == 0 and out["complete"] and not out["incomplete"]
+    assert all(row["counted"] and all(row["restoration"].values()) for row in rows.values())
+    for scenario, group in out["summary"].items():
+        assert (group["n"], group["excluded"]) == (1, 0)
+        for flow in ("probe", "control"):
+            for window in ("fault", "repair"):
+                observed = rows[scenario][flow][window]
+                key = f"{flow}.{window}.lost"
+                assert group["metrics"][key] == dict(n=1, median=observed["lost"], min=observed["lost"], max=observed["lost"])
+    assert report.main([str(complete), "--strict", "--repetitions", "1"]) == 0
+    assert "Complete. Every scenario has at least 1 counted passes" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("phase", ["pre", "post"])
+def test_a_complete_trial_loses_its_count_without_either_verification(complete, capsys, phase):
+    doc = read(complete / "results.json")
+    doc["events"] = [e for e in doc["events"] if not (e["scenario"] == "member1-down" and e["phase"] == phase)]
+    save(complete / "results.json", doc)
+    code, out, rows = judge(capsys, str(complete), "--strict", "--repetitions", "1")
+    assert code == 1 and not out["complete"]
+    assert not rows["member1-down"]["counted"] and f"{phase} missing" in rows["member1-down"]["failures"]
+    assert rows["member2-down"]["counted"] and rows["df-preference"]["counted"]
 
 
 def publish(run, events):
