@@ -40,6 +40,7 @@ TEMPLATES = jinja2.Environment(
 
 SHAPE = {"spine1": "spine", "spine2": "spine", "leaf1": "leaf", "leaf2": "leaf", "hosta": "host", "hostb": "host"}
 ACCESS = [("leaf1", "hosta"), ("leaf2", "hostb")]
+NON_ROUTABLE = tuple(map(IPv4Network, ("0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3")))
 BRIDGE, VXLAN = "br0", "vx0"
 UNDERLAY = ("spine", "leaf")
 
@@ -109,6 +110,14 @@ class Fabric:
                 prefixlen = link.subnet.prefixlen if link.subnet else None
                 ports.append(Port(name, link.ip(node), prefixlen, peer, link.ip(peer)))
         return ports
+
+    def claimed_subnets(self, reserved: dict) -> list[IPv4Network]:
+        networks = [self.subnet]
+        networks.extend(link.subnet for link in self.links if link.subnet)
+        networks.extend(map(IPv4Network, reserved["subnets"]))
+        networks.extend(IPv4Network(ip) for node in self.nodes.values() if isinstance(node, Router) for ip in node.loopbacks)
+        networks.extend(IPv4Network(node[key]) for node in reserved["nodes"].values() for key in ("router_id", "vtep") if key in node)
+        return networks
 
 
 def _mapping(value: Any, where: str) -> dict:

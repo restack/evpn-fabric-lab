@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass, fields, replace
 from ipaddress import IPv4Address, IPv4Network
 
 from scripts import render_irb, render_tenants
-from scripts.render import ACCESS, IFACE, Fabric, Host, Link, _fields, _int, _ip, _text
+from scripts.render import ACCESS, IFACE, NON_ROUTABLE, Fabric, Host, Link, _fields, _int, _ip, _text
 from scripts.render_irb import Irb, Plan, _mac
 from scripts.render_tenants import Tenancy
 
@@ -49,12 +49,8 @@ def parse(data: dict, fabric: Fabric, irb: Irb) -> Kubernetes:
     if not 12 <= config.service_cidr.prefixlen <= 28:
         raise ValueError("kubernetes.service_cidr: expected a /12 to /28 Service range")
 
-    taken = [fabric.subnet, irb.segment.subnet, irb.approved, irb.rejected]
-    taken.extend(link.subnet for link in fabric.links if link.subnet)
-    taken.extend(IPv4Network(prefix) for prefix in data["reserved"]["subnets"])
-    taken.extend(IPv4Network(ip) for node in fabric.nodes.values() if node.role != "host" for ip in node.loopbacks)
-    taken.extend(IPv4Network(spec[key]) for spec in data["reserved"]["nodes"].values() for key in ("router_id", "vtep") if key in spec)
-    taken.extend(IPv4Network(prefix) for prefix in ("0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3"))
+    taken = fabric.claimed_subnets(data["reserved"])
+    taken.extend((irb.segment.subnet, irb.approved, irb.rejected, *NON_ROUTABLE))
     for key in ("pod_cidr", "service_cidr", "interconnect", "vip", "rejected_vip"):
         network = IPv4Network(getattr(config, key))
         for other in taken:

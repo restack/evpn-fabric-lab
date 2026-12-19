@@ -54,6 +54,9 @@ def test_ai_accepts_other_ports_subnets_and_routing_tables(tmp_path, monkeypatch
 @pytest.mark.parametrize("path,value", [
     ("backend.hosta.subnet", "10.9.0.2/31"), ("management.subnet", "192.168.20.20/31"),
     ("backend.hosta.subnet", "10.9.0.0/30"), ("management.subnet", "10.254.0.10/31"),
+    ("backend.hostb.subnet", "10.254.0.14/31"), ("management.subnet", "10.255.0.20/31"),
+    ("backend.hosta.subnet", "0.0.0.0/31"), ("management.subnet", "169.254.42.0/31"),
+    ("backend.hostb.subnet", "127.0.0.2/31"), ("management.subnet", "224.0.0.0/31"),
     ("backend.hostb.host_if", "eth1"), ("management.hosta", "eth2"), ("backend.hosta.router_if", "eth2"),
     ("api_port", True), ("management.table", 2001), ("backend.table", 254), ("management.hostb", "eth0"),
 ])

@@ -44,11 +44,8 @@ def _segment(top: dict, subnet: IPv4Network, fabric: Fabric, irb: Irb, tenancy: 
 
 def _subnet(top: dict, reserved: dict, fabric: Fabric, irb: Irb) -> IPv4Network:
     subnet = _prefix(top["subnet"], "convergence.subnet")
-    taken = [fabric.subnet, irb.segment.subnet, irb.approved, irb.rejected]
-    taken.extend(link.subnet for link in fabric.links if link.subnet)
-    taken.extend(IPv4Network(prefix) for prefix in reserved["subnets"])
-    taken.extend(IPv4Network(ip) for node in fabric.nodes.values() if node.role != "host" for ip in node.loopbacks)
-    taken.extend(IPv4Network(spec[key]) for spec in reserved["nodes"].values() for key in ("router_id", "vtep") if key in spec)
+    taken = fabric.claimed_subnets(reserved)
+    taken.extend((irb.segment.subnet, irb.approved, irb.rejected))
     for network in taken:
         if subnet.overlaps(network):
             raise ValueError(f"convergence.subnet: {subnet} overlaps {network}")

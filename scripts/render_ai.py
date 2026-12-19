@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from ipaddress import IPv4Network
 
 from scripts import render_tenants
-from scripts.render import IFACE, Fabric, Host, Link, _fields, _int, _ip, _text
+from scripts.render import IFACE, NON_ROUTABLE, Fabric, Host, Link, _fields, _int, _ip, _text
 from scripts.render_irb import Plan, _mac
 
 
@@ -32,10 +32,8 @@ def parse(data: dict, fabric: Fabric) -> Networks:
     if "backend" in data["reserved"]["nodes"]:
         raise ValueError("ai: backend is already reserved")
     used = {(node.name, port.name) for node in fabric.nodes.values() for port in fabric.ports(node.name)}
-    networks = [fabric.subnet, IPv4Network(data["irb"]["segment"]["subnet"]), IPv4Network("127.0.0.0/8")]
-    networks.extend(link.subnet for link in fabric.links if link.subnet)
-    networks.extend(IPv4Network(ip) for node in fabric.nodes.values() if node.role != "host" for ip in node.loopbacks)
-    networks.extend(map(IPv4Network, data["reserved"]["subnets"]))
+    networks = fabric.claimed_subnets(data["reserved"])
+    networks.extend((IPv4Network(data["irb"]["segment"]["subnet"]), *NON_ROUTABLE))
 
     def link(where: str, a: str, a_if: str, b: str, b_if: str, prefix: str) -> Link:
         for node, name in ((a, a_if), (b, b_if)):
@@ -44,7 +42,7 @@ def parse(data: dict, fabric: Fabric) -> Networks:
                 raise ValueError(f"{where}: {node} {name} is used twice")
             used.add(port)
         subnet = _ip(prefix, where, IPv4Network)
-        if subnet.prefixlen != 31 or subnet.is_multicast or subnet.is_reserved:
+        if subnet.prefixlen != 31:
             raise ValueError(f"{where}: expected a unicast /31")
         for network in networks:
             if subnet.overlaps(network):
