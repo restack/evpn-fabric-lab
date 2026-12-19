@@ -859,12 +859,24 @@ def multihoming_line(check: dict) -> str | None:
 
 
 def observation(check: dict, lab: str, scenario: str | None) -> str | None:
+    if check["id"].startswith("kube.http."):
+        return ", ".join(
+            f"{row['name']} lost {len(row['lost'])}/{row['requests']} requests"
+            for row in check["observed"] if row["name"] != "baseline"
+        )
+    if check["id"] == "kube.cluster-steady":
+        return "Both worker sessions stayed up with no BGP updates during the Cluster move"
+    if check["id"] == "kube.control.fault":
+        seen = check["observed"]
+        return f"Client to border lost {seen['lost']}/{seen['probes']} control probes"
     if check["id"] == "kube.wire":
         seen = check["observed"]
         return (f"VIP via {seen['request_spine']} and {seen['ingress']} in VNI {seen['vni']}, "
                 f"HTTP 200 from {seen['backend']} ({seen['pod']}), reply via {seen['reply_spine']}")
     if check["id"] == "kube.advertised":
-        return "Cilium advertised " + ", ".join(f"{node} {', '.join(prefixes)}" for node, prefixes in check["observed"].items())
+        stage = f"{check['stage']} " if "stage" in check else ""
+        paths = ", ".join(f"{node} {', '.join(prefixes)}" for node, prefixes in check["observed"].items())
+        return f"{stage}Cilium advertised {paths}"
     node = check["node"]
     mh = LABS[lab].multihoming
     if mh and (line := multihoming_line(check)):
@@ -1171,7 +1183,8 @@ def require_repaired(run: Run) -> None:
 
 
 def fault(run: Run, scenario: str, timeout: float) -> bool:
-    if LABS[run.lab].convergence or LABS[run.lab].multihoming:
+    spec = LABS[run.lab]
+    if spec.convergence or spec.multihoming or spec.kubernetes:
         require_repaired(run)
     step = {"command": "fault", "scenario": scenario, "attempt": stamp()}
     options = {"learn": False} if LABS[run.lab].svi else {}

@@ -223,7 +223,7 @@ def test_http_identity_and_tunnel_headers_are_part_of_the_proof(run, packets, ch
 
 
 @pytest.mark.parametrize("code,output,passed", [
-    (7, "\n000 7 -1 ", True), (28, "\n000 28 35820 203.0.113.2", True),
+    (7, "\n000 7 -1 ", True), (28, "\n000 28 -1 ", True), (28, "\n000 28 35820 203.0.113.2", False),
     (0, "error\n404 0 35820 203.0.113.2", False), (1, "", False), (125, "\n000 7 -1 ", False),
 ])
 def test_docker_or_curl_failure_cannot_substitute_for_isolation(run, monkeypatch, code, output, passed):

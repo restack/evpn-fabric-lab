@@ -157,11 +157,11 @@ def _prefix(dst: str) -> str:
     return dst if "/" in dst else f"{dst}/32"
 
 
-def _ecmp(session: Session, leaf: str, remote: str) -> Iterator[dict]:
+def _ecmp(session: Session, leaf: str, remote: str, *, exclude_spine: str | None = None) -> Iterator[dict]:
     manifest = session.manifest
     source, target = manifest["nodes"][leaf]["vtep"], manifest["nodes"][remote]["vtep"]
     prefix = f"{target}/32"
-    links = fabric_links(manifest, leaf)
+    links = [link for link in fabric_links(manifest, leaf) if link.peer != exclude_spine]
     uplinks = sorted([link.peer_ip, link.interface] for link in links)
     remote_asn = manifest["nodes"][remote]["asn"]
     as_paths = sorted([link.peer_ip, f"{manifest['nodes'][link.peer]['asn']} {remote_asn}"] for link in links)

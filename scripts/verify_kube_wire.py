@@ -49,7 +49,9 @@ def blocked(session: Session, node: str, ip: str) -> dict:
     def probe():
         result = request(session.run, node, ip, secrets.token_hex(6))
         session.save(node, "curl.json", json.dumps(result, indent=2))
-        return result["exit"] in (7, 28) and result["status"] == 0 and not result["body"], result
+        blocked = (result["exit"] in (7, 28) and result["status"] == 0 and not result["body"]
+                   and result["src"] is None and result["src_port"] <= 0)
+        return blocked, result
 
     return session.check(f"kube.blocked.{ip}", node, {"destination": ip, "connected": False}, probe, retry=False)
 

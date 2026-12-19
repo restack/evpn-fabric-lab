@@ -669,6 +669,10 @@ def _record(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan | None) 
 
 def fault(run: Run, scenario: str) -> list[dict]:
     spec = LABS.get(run.manifest.get("lab"))
+    if spec and spec.kubernetes:
+        from scripts import fault_kube
+
+        return fault_kube.run(run, scenario)
     if spec and spec.multihoming:
         from scripts import fault_mh
 

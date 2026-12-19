@@ -27,7 +27,7 @@ The border sends only the approved VIP to `ce1`. The CE offers two external pref
 
 ## Start a private cluster
 
-Prepare the [core images](../../README.md#prepare-the-host) first. This lab also uses [kind](https://kind.sigs.k8s.io/) 0.32.0, kubectl, Helm 3 and the Cilium CLI 0.18.6. The [version file](../../versions.env) pins the Kubernetes node, the Cilium 1.20.6 chart and the BusyBox HTTP image. Allow access to the image registries and the Cilium Helm repository.
+Prepare the [core images](../../README.md#prepare-the-host) first. This lab also uses [kind](https://kind.sigs.k8s.io/) 0.32.0, kubectl, Helm 3 and the Cilium CLI 0.18.6. Use kubectl 1.36 or [within one minor release](https://kubernetes.io/releases/version-skew-policy/#kubectl) of the 1.36 API server. The [version file](../../versions.env) pins the Kubernetes node, the Cilium 1.20.6 chart and the BusyBox HTTP image. Allow access to the image registries and the Cilium Helm repository.
 
 ```bash
 export LAB=08-kubernetes-cilium
@@ -47,4 +47,46 @@ Look under `artifacts/$LAB/<run-id>/collect/<timestamp>/kubernetes/`. Compare `a
 
 Open `verify/<timestamp>/wire/kube.wire/` in the run directory. Find the same HTTP query and TCP sequence numbers at the CE handoff, inside VNI 50001 on a border uplink, on the access port and at the worker. The response body names the backend's node. Both workers' management captures must stay empty for this flow. The [recorded requests](../../tests/fixtures/README.md#kubernetes) include an example with a remote backend.
 
-Run `make down` when you finish. It removes the run's kind nodes, control network and Containerlab topology. To select one of several runs, append `RUN_ID=<run-id>` to each command.
+## Move the backend and withdraw the VIP
+
+```bash
+make fault SCENARIO=service-withdraw
+```
+
+The runner scales Deployments and patches the existing Service. The UID and VIP must stay the same. Follow `kube.service`, `kube.advertised`, `kube.type5` and `kube.wire` in `results.json`.
+
+| Stage | Ready backend | VIP origins | External client |
+| --- | --- | --- | --- |
+| Local baseline | worker 1 | leaf1 | HTTP 200 from worker 1 |
+| `local-leaf2` | worker 2 | leaf2 | HTTP 200 from worker 2 |
+| `local-zero` | none | none | No /32 on the CE. Connection fails. |
+| `local-return` | worker 1 | leaf1 | HTTP 200 from worker 1 |
+| `cluster-leaf1` | worker 1 | leaf1 and leaf2 | HTTP 200 from worker 1 |
+| `cluster-leaf2` | worker 2 | leaf1 and leaf2 | HTTP 200 from worker 2 |
+| `after` | worker 1 | leaf1 | Local policy restored |
+
+During the Cluster move, both FRR peers must keep the same session start, connection counts and received UPDATE counts. A withdrawal followed by a new advertisement would change the counters. A request can enter either worker under Cluster policy. Compare the ingress leaf with the node named in the response.
+
+## Isolate each failure
+
+```bash
+make fault SCENARIO=pod-cidr
+make fault SCENARIO=session-down
+make fault SCENARIO=worker-down
+make fault SCENARIO=active-uplink-down
+make collect
+make down
+```
+
+| Scenario | What changes | What must still work |
+| --- | --- | --- |
+| `pod-cidr` | Each worker offers its assigned /24 as well. The leaf rejects the /24. | All sampled VIP requests reach worker 1. |
+| `session-down` | FRR shuts down its worker peer in leaf1's tenant VRF. The VIP disappears. | The backend stays ready. The external client reaches the border. |
+| `worker-down` | Docker pauses worker 1's processes until FRR loses the peer and the client loses the VIP. | Worker 2 keeps its session. The client still reaches the border. |
+| `active-uplink-down` | Cut leaf1's uplink to the spine seen in the preceding request. | A fresh request and reply traverse the remaining spine. Both ECMP paths return after repair. |
+
+Under `faults/<scenario>/<attempt>/`, compare `contract.json`, `commands.json`, `*-http.json` and the phase directories. Each change starts with three successful requests. For deliberate outages, sampling continues through withdrawal and repair. A separate ICMP stream probes the border every 100 ms.
+
+HTTP requests use new connections at least 500 ms apart. A slow request delays the next one. curl allows one second to connect and two seconds in total. The lab requires three consecutive expected outcomes within 45 seconds of the change. The timer for recovery from an outage starts at repair. The recorded times include Docker and client overhead. They describe this run on this host.
+
+The runner compares the restored Service, replica counts and running router configurations with the originals. If it cannot confirm cleanup, collect the failed run, take it down and start a new run. `make down` removes the run's kind nodes, control network and Containerlab topology. To select one of several runs, append `RUN_ID=<run-id>` to each command.
