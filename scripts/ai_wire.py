@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -64,16 +64,60 @@ def decode(frame: bytes, tap: Tap) -> dict | None:
     return decode_access(frame, with_ttl=True, with_payload=True)
 
 
-def _match(p: dict, flow: Flow, seq: int, reply: bool) -> bool:
-    if flow.port:
-        marker = flow.marker(seq)
-        payload = bytes.fromhex(p.get("tcp_payload", ""))
-        if reply:
-            return (p.get("tcp_src") == flow.port and payload.startswith(b"HTTP/1.0 200 OK\r\n")
-                    and payload.endswith(f"\r\n\r\n{flow.server.node} {marker}\n".encode()))
-        return p.get("tcp_dst") == flow.port and payload.startswith(f"GET {marker} HTTP/1.1\r\n".encode())
-    kind = "icmp-echo-reply" if reply else "icmp-echo-request"
-    return p.get("kind") == kind and p.get("icmp_id") == flow.identifier(seq) and p.get("icmp_seq") == 1
+def _hop(tap: Tap, p: dict) -> tuple:
+    outer = (p["outer_src"], p["outer_dst"], p["vni"]) if tap.uplink else None
+    return ("vxlan" if tap.uplink else tap.name, p["inner_src"], p["inner_dst"], p["inner_ttl"], outer)
+
+
+def _matches(seen: dict[Tap, list], flow: Flow, seq: int, reply: bool) -> list[tuple[Tap, dict]]:
+    if not flow.port:
+        kind = "icmp-echo-reply" if reply else "icmp-echo-request"
+        return [(tap, p) for tap, packets in seen.items() for p in packets
+                if p.get("kind") == kind and p.get("icmp_id") == flow.identifier(seq) and p.get("icmp_seq") == 1]
+
+    get = f"GET {flow.marker(seq)} HTTP/1.1\r\n".encode()
+    requests = [(tap, p) for tap, packets in seen.items() for p in packets
+                if p.get("tcp_dst") == flow.port and bytes.fromhex(p["tcp_payload"]).startswith(get)]
+    if not reply:
+        return requests
+    ports = {p["tcp_src"] for _, p in requests}
+    if len(ports) != 1:
+        return []
+    return _responses(seen, flow, seq, ports.pop())
+
+
+def _responses(seen: dict[Tap, list], flow: Flow, seq: int, client_port: int) -> list[tuple[Tap, dict]]:
+    streams = defaultdict(list)
+    for tap, packets in seen.items():
+        for p in packets:
+            if p.get("tcp_src") == flow.port and p["tcp_payload"]:
+                streams[tap, _hop(tap, p), p["tcp_dst"]].append(p)
+
+    marker = f"{flow.marker(seq)}\n".encode()
+    expected_body = flow.server.node.encode() + b" " + marker
+    reference = None
+    replies = []
+    for (tap, _, port), parts in streams.items():
+        first = parts[0]
+        payload = bytearray()
+        contiguous = True
+        for p in parts:
+            contiguous &= p["tcp_seq"] == (first["tcp_seq"] + len(payload)) % (1 << 32)
+            contiguous &= p["tcp_ack"] == first["tcp_ack"]
+            payload.extend(bytes.fromhex(p["tcp_payload"]))
+        tenant = tap in (flow.client, flow.server) or (flow.tunnel and first.get("vni") == flow.tunnel[2])
+        if marker not in payload and not (tenant and port == client_port):
+            continue
+        body = payload.partition(b"\r\n\r\n")[2]
+        if (not contiguous or port != client_port or not payload.startswith(b"HTTP/1.0 200 OK\r\n")
+                or body != expected_body):
+            return []
+        stream = first["tcp_seq"], first["tcp_ack"], payload
+        if reference is not None and reference != stream:
+            return []
+        reference = stream
+        replies.append((tap, parts[-1]))
+    return replies
 
 
 def read(directory: Path, taps: tuple[Tap, ...], offset: float) -> dict[Tap, list]:
@@ -90,12 +134,13 @@ def read(directory: Path, taps: tuple[Tap, ...], offset: float) -> dict[Tap, lis
 
 
 def timeline(flow: Flow, seen: dict[Tap, list], rows: list[dict]) -> list[dict]:
+    client = {flow.client: seen[flow.client]}
     result = []
     for row in rows:
         sample = {"seq": row["seq"]}
         for reply, key in ((False, "send"), (True, "reply")):
-            times = [p["time"] for p in seen[flow.client] if _match(p, flow, row["seq"], reply)]
-            sample[key] = times[0] if times else None
+            matches = _matches(client, flow, row["seq"], reply)
+            sample[key] = matches[0][1]["time"] if matches else None
         result.append(sample)
     return result
 
@@ -119,14 +164,7 @@ def _expected(flow: Flow, reply: bool, outage: bool) -> Counter:
 
 
 def _observed(seen: dict[Tap, list], flow: Flow, seq: int, reply: bool) -> Counter:
-    actual = Counter()
-    for tap, packets in seen.items():
-        for p in packets:
-            if _match(p, flow, seq, reply):
-                outer = (p["outer_src"], p["outer_dst"], p["vni"]) if tap.uplink else None
-                name = "vxlan" if tap.uplink else tap.name
-                actual[name, p["inner_src"], p["inner_dst"], p["inner_ttl"], outer] += 1
-    return actual
+    return Counter(_hop(tap, p) for tap, p in _matches(seen, flow, seq, reply))
 
 
 def trace(paths: tuple[Flow, ...], seen: dict[Tap, list], rounds: dict[int, str]) -> list[dict]:
