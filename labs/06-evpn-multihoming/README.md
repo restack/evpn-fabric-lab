@@ -367,6 +367,8 @@ EFL_INTEGRATION=1 .venv/bin/python -m pytest -q -s tests/integration/test_labs.p
 
 To replay the recorded trials without a deployment, run `python3 -m pytest -q tests/unit/test_lab06_evidence.py`. Compare your attempts with the [measured results](./measurements.md).
 
-To compare three complete runs, pass their artifact directories to `.venv/bin/python -m scripts.mh_report RUN1 RUN2 RUN3 --strict`. Add `--format json` for machine-readable output. The report replays the raw evidence, lists each attempt and prints medians and ranges. Strict mode requires three passing attempts per scenario. Failed attempts stay visible; native and interrupted runs are uncounted controls.
+To compare three complete runs, pass their artifact directories to `.venv/bin/python -m scripts.mh_report RUN1 RUN2 RUN3 --strict`. Add `--format json` for machine-readable output. The report replays the raw evidence, lists each attempt and prints medians and ranges. Strict mode requires three passing attempts per scenario.
+
+Select one dataplane with `--dataplane native` or `--dataplane linux-assist`. With no selection the report uses native when all deployments are native or a native fault trial ran. Otherwise it uses the assisted trials. A failed verification or fault on the selected dataplane prevents a complete report. Interrupted trials and the other dataplane appear as controls.
 
 Use the project's Python environment with `requirements.txt` installed. The raw replay imports the verification modules and their Jinja2 and PyYAML dependencies, so this command does not work with site packages disabled.

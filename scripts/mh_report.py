@@ -13,6 +13,7 @@ from scripts.runtime import MH_FAULTS
 from tests.integration import lab06
 
 LAB = "06-evpn-multihoming"
+NATIVE = "native"
 ASSIST = "linux-assist"
 PHASES = report.PHASES
 FLOWS = report.FLOWS
@@ -107,18 +108,17 @@ def attempt(run, stamp, events, positions):
         members = {}
     polls = {label: report.observed(checks[key]) for label, key in POLLS.items()
              if checks.get(key, {}).get("passed") is True}
-    dataplane = run["dataplane"]
     interrupted = any(event.get("error") == "interrupted" for event in events.values())
-    kind = dataplane if dataplane not in (ASSIST, None) else "interrupted" if interrupted else "repetition"
     row = dict(
-        run_id=run["run_id"], attempt=stamp, scenario=next(iter(events.values()))["scenario"], kind=kind,
+        run_id=run["run_id"], attempt=stamp, scenario=next(iter(events.values()))["scenario"],
+        kind="interrupted" if interrupted else "repetition",
         phases=phases, members=report.observed(checks.get("path-confirmation", {})),
         polls_s={label: seen.get("after_s") for label, seen in polls.items()},
         poll_number={label: seen.get("attempts") for label, seen in polls.items()},
         restoration={"undo": checks.get("restore", {}).get("passed") is True, "state": "restored" in polls,
                      "config": checks.get("config.restored", {}).get("passed") is True,
                      "post": phases["post"] == "pass"},
-        failures=failures, passed=not failures, counted=not failures and dataplane == ASSIST,
+        failures=failures, passed=not failures,
     )
     for flow in FLOWS:
         row[flow] = stream(flow, checks, members.get(flow, {}))
@@ -142,9 +142,12 @@ def read_run(path, runs, claims):
         deployed = (state.get("inputs") or {}).get("manifest.json")
         if deployed == hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest():
             dataplane = manifest["multihoming"]["dataplane"]
+            if dataplane not in (NATIVE, ASSIST):
+                raise ValueError(f"{path} has unknown dataplane {dataplane}")
         else:
             issues.append("manifest.json differs from the inputs recorded at deployment")
-    run = dict(run_id=run_id, path=path, manifest=manifest, dataplane=dataplane, issues=issues, controls=[])
+    run = dict(run_id=run_id, path=path, manifest=manifest, dataplane=dataplane,
+               issues=issues, controls=[], failed_verifies=[])
     grouped, positions, verifications = {}, {}, 0
     for index, event in enumerate((results or {}).get("events", [])):
         directory = folder(event)
@@ -155,9 +158,9 @@ def read_run(path, runs, claims):
             issue = report.verification_issue(event)
             if issue is None and (issue := rejected(path, manifest, event)):
                 issue = "replay rejected: " + issue
-            control = dataplane not in (ASSIST, None) or event.get("error") == "interrupted"
+            control = event.get("error") == "interrupted"
             if issue:
-                run["controls" if control else "issues"].append(f"verify {verifications} failed ({issue})")
+                run["controls" if control else "failed_verifies"].append(f"verify {verifications} failed ({issue})")
         elif event["command"] == "fault":
             phases = grouped.setdefault(event["attempt"], {})
             if event["scenario"] not in MH_FAULTS or event["phase"] not in PHASES:
@@ -170,28 +173,42 @@ def read_run(path, runs, claims):
     return run
 
 
-def judge(paths, repetitions):
+def judge(paths, repetitions, dataplane=None):
     runs, claims = {}, {}
     for path in paths:
         run = read_run(path, runs, claims)
         runs[run["run_id"]] = run
-    rows = [row for run in runs.values() for row in run["rows"]]
+    if dataplane is None:
+        planes = {run["dataplane"] for run in runs.values() if run["dataplane"]}
+        experiments = {run["dataplane"] for run in runs.values() for row in run["rows"] if row["kind"] == "repetition"}
+        dataplane = NATIVE if NATIVE in experiments or planes == {NATIVE} else ASSIST
+
+    rows = []
+    for run in runs.values():
+        plane = run["dataplane"]
+        control = plane is not None and plane != dataplane
+        run["controls" if control else "issues"].extend(run["failed_verifies"])
+        for row in run["rows"]:
+            if control:
+                row["kind"] = plane
+            row["counted"] = plane == dataplane and row["kind"] == "repetition" and row["passed"]
+            rows.append(row)
     trials = [row for row in rows if row["kind"] == "repetition"]
     reasons = [f"{run['run_id']}: {issue}" for run in runs.values() for issue in run["issues"]]
     reasons += [f"{row['run_id']} {row['attempt']} {row['scenario']}: " + "; ".join(row["failures"])
                 for row in trials if not row["passed"]]
-    assisted = [run for run in runs.values() if any(row["counted"] for row in run["rows"])]
-    for run in assisted[1:]:
-        first, other = assisted[0]["manifest"], run["manifest"]
+    counted_runs = [run for run in runs.values() if any(row["counted"] for row in run["rows"])]
+    for run in counted_runs[1:]:
+        first, other = counted_runs[0]["manifest"], run["manifest"]
         changed = sorted(k for k in first.keys() | other.keys() if k not in IDENTITY and first.get(k) != other.get(k))
         if changed:
-            reasons.append(f"{run['run_id']}: manifest {', '.join(changed)} differ from {assisted[0]['run_id']}")
+            reasons.append(f"{run['run_id']}: manifest {', '.join(changed)} differ from {counted_runs[0]['run_id']}")
     summary = {scenario: report.summarize([dict(row, passed=row["counted"]) for row in trials
                                            if row["scenario"] == scenario]) for scenario in MH_FAULTS}
     reasons += [f"{scenario}: {group['n']} of {repetitions} required passes"
                 for scenario, group in summary.items() if group["n"] < repetitions]
     return {
-        "lab": LAB, "status": "experimental", "dataplane": ASSIST, "repetitions": repetitions,
+        "lab": LAB, "status": "experimental", "dataplane": dataplane, "repetitions": repetitions,
         "complete": not reasons, "incomplete": reasons, "coverage": COVERAGE,
         "runs": [dict(run_id=run["run_id"], dataplane=run["dataplane"], attempts=len(run["rows"]),
                       counted=sum(row["counted"] for row in run["rows"]), issues=run["issues"],
@@ -254,18 +271,18 @@ def ranges(group):
 
 def markdown(result):
     print("# Lab 06 multihoming faults")
-    print(f"\nExperimental. Only attempts on the `{ASSIST}` dataplane count. An attempt counts when its")
+    print(f"\nExperimental. Only attempts on the `{result['dataplane']}` dataplane count. An attempt counts when its")
     print("pre-verification, injection and post-verification passed and the saved captures, ping logs and")
     print("router replies reproduce each recorded pass. Poll times are upper bounds, taken when the first")
     print("matching poll completed. They start at injection, and `restored` starts at repair. Recovery shows")
     print("elapsed / bound from injection or repair, with the last success → first reply of the recovery")
     print("streak. `req` and `reply` count the bond members that carried each echo in the captures.")
-    print("A dash means no measurement or no member. All times are in seconds. Native deployments and")
+    print("A dash means no measurement or no member. All times are in seconds. Other dataplanes and")
     print("interrupted commands are supporting controls. They never count, and their failures do not block")
     print("completeness.")
     need = result["repetitions"]
     if result["complete"]:
-        print(f"\nComplete. Every scenario has at least {need} counted passes and no attempt is excluded.")
+        print(f"\nComplete. Every scenario has at least {need} counted passes and no repetition is excluded.")
     else:
         print(f"\nIncomplete against {need} counted passes per scenario.\n")
         for reason in result["incomplete"]:
@@ -299,6 +316,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runs", nargs="+", type=Path, metavar="PATH", help="run directory with results.json")
     parser.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    parser.add_argument("--dataplane", choices=(NATIVE, ASSIST),
+                        help="count native by default for native-only runs or native fault attempts, otherwise linux-assist")
     parser.add_argument("--strict", action="store_true",
                         help="exit 1 unless every scenario has the required passes and nothing is excluded")
     parser.add_argument("--repetitions", type=int, default=3, help="counted passes required per scenario")
@@ -306,7 +325,7 @@ def main(argv=None):
     if args.repetitions < 1:
         parser.error("--repetitions must be at least 1")
     try:
-        result = judge(args.runs, args.repetitions)
+        result = judge(args.runs, args.repetitions, args.dataplane)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.error(str(exc))
     if args.format == "json":

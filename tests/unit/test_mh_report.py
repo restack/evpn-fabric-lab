@@ -228,12 +228,17 @@ def test_scenario_without_attempts_is_named_as_incomplete(assisted, capsys):
     assert "| df-preference | 0 | 3 | 0 |" in capsys.readouterr().out
 
 
-def test_native_deployment_is_listed_apart_and_never_blocks_or_counts(tmp_path, archives, assisted, capsys):
+@pytest.fixture
+def stock(tmp_path, archives):
     native = deploy(tmp_path / "native1", archives / "native", "native")
     [folder] = (native / "verify").iterdir()
     failed = {"command": "verify", "phase": "baseline", "passed": False, "error": None,
               "checks": read(folder / "checks.json")}
-    paths = [publish(assisted, recorded(assisted)), publish(native, [failed])]
+    return publish(native, [failed])
+
+
+def test_stock_verify_is_a_control_for_assisted_trials(stock, assisted, capsys):
+    paths = [publish(assisted, recorded(assisted)), stock]
     alone = judge(capsys, paths[0])[1]
     _, out, _ = judge(capsys, *paths)
     assert out["incomplete"] == alone["incomplete"] and out["summary"] == alone["summary"]
@@ -244,6 +249,47 @@ def test_native_deployment_is_listed_apart_and_never_blocks_or_counts(tmp_path, 
     report.main(paths)
     text = capsys.readouterr().out
     assert text.index("## Attempts") < text.index("## Supporting controls, not counted") < text.index("mh.forwarding")
+
+
+def test_native_verification_failure_blocks_selected_report(stock, complete, capsys):
+    for args in ([stock], [stock, str(complete), "--dataplane", "native"]):
+        code, out, rows = judge(capsys, *args, "--strict", "--repetitions", "1")
+        assert code == 1 and out["dataplane"] == "native"
+        assert out["runs"][0]["controls"] == []
+        assert any(reason.startswith("native1: verify 1 failed (l2.svd") for reason in out["incomplete"])
+        assert all(row["kind"] == "linux-assist" and not row["counted"] for row in rows.values())
+        assert out["summary"] == {name: {"n": 0, "excluded": 0, "metrics": {}} for name in MH_FAULTS}
+    report.main([stock])
+    assert "Only attempts on the `native` dataplane count" in capsys.readouterr().out
+
+
+def test_failed_native_experiment_takes_precedence_over_assisted_passes(stock, complete, capsys):
+    native = complete.parent / "native1"
+    failed = step("member1-down", "pre", [], passed=False, error="baseline failed")
+    publish(native, [*read(native / "results.json")["events"], failed])
+    args = [str(complete), stock, "--strict", "--repetitions", "1"]
+    code, out, rows = judge(capsys, *args)
+    assert code == 1 and out["dataplane"] == "native"
+    assert out["summary"]["member1-down"] == {"n": 0, "excluded": 1, "metrics": {}}
+    assert any("pre failed (baseline failed)" in reason for reason in out["incomplete"])
+    code, out, rows = judge(capsys, *args, "--dataplane", "linux-assist")
+    assert code == 0 and out["dataplane"] == "linux-assist"
+    assert rows["member1-down"]["kind"] == "native"
+    assert all((group["n"], group["excluded"]) == (1, 0) for group in out["summary"].values())
+
+
+def test_assisted_captures_cannot_be_relabelled_native(complete, capsys):
+    manifest = read(complete / "manifest.json")
+    manifest["multihoming"]["dataplane"] = "native"
+    save(complete / "manifest.json", manifest)
+    state = read(complete / "run.json")
+    state["inputs"] = input_files(complete)
+    state["input_hash"] = digest(state["inputs"])
+    save(complete / "run.json", state)
+    code, out, rows = judge(capsys, str(complete), "--strict", "--repetitions", "1")
+    assert code == 1 and out["dataplane"] == "native"
+    assert all(row["phases"]["pre"] == "rejected" and not row["counted"] for row in rows.values())
+    assert out["summary"] == {name: {"n": 0, "excluded": 1, "metrics": {}} for name in MH_FAULTS}
 
 
 def test_interrupted_attempt_is_a_control_with_its_cleanup_and_not_a_repetition(assisted, capsys):
