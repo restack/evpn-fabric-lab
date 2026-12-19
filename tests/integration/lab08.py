@@ -1,6 +1,7 @@
 import json
 import shlex
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -186,6 +187,14 @@ def fault(run, event):
     uplink = scenario == "active-uplink-down"
     spine = checks.pop("fault.path-confirmation")["observed"]["spine"] if uplink else None
     steps, restore = fault_kube.plan(run, scenario, spine, before["worker"])
+    if scenario == "pod-cidr":
+        topology = Path(read(run.path / "run.json")["topology"])
+        assert topology.parts[-3:] == (run.lab, run.run_id, run.topology.name)
+        source = topology.parent / fault_kube.POD_FILE
+        inject, = steps
+        command, = inject.commands
+        assert command[-1] == str(run.path / fault_kube.POD_FILE)
+        steps = [replace(inject, commands=((*command[:-1], str(source)),))]
     steps.append(restore)
     contract = read(directory / "contract.json")
     assert contract["scenario"] == scenario and contract["http"] == kube_probe.CONTRACT

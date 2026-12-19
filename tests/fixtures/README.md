@@ -370,13 +370,15 @@ The live test also checks the tcpdump counters for every empty capture.
 
 Run `python3 -m pytest -q tests/unit/test_verify_kube.py` to replay them.
 
-`kubernetes/withdraw.tar.xz` contains `cluster.json` and the complete
-`faults/service-withdraw/` directory from `ita86f7c3a1b`. The client
+`kubernetes/experiments.tar.xz` contains `cluster.json`, the source path
+and PodCIDR file digest from `run.json` and all five fault directories
+from `ita86f7c3a1b`. The client
 entered leaf2 and reached the Pod on leaf1 in the first Cluster stage.
 Each Node list retains only the worker names, leaf labels, PodCIDRs and
-internal addresses. The before and after snapshots replace the Docker
-container ID with `worker-id`. Packet data, commands, routing output and
-timings are unchanged. Run
+internal addresses. The archive replaces the Docker container ID with
+`worker-id` and the original artifacts directory with `/lab`. The replay
+checks the recorded command path and hashes the local PodCIDR file.
+Packet data, routing output and timings are unchanged. Run
 `python3 -m pytest -q tests/unit/test_kube_recordings.py` for the replay
 and the tests that corrupt individual evidence files.
 

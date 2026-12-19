@@ -102,7 +102,7 @@ The runner compares the restored Service, replica counts and running router conf
 
 ## Replay the experiment
 
-The [offline tests](../../tests/unit/test_kube_recordings.py) replay a recorded withdrawal, including both Cluster placements, from a [sanitized archive](../../tests/fixtures/README.md#kubernetes). They need only the repository's Python dependencies.
+The [offline tests](../../tests/unit/test_kube_recordings.py) replay all five fault experiments, including both Cluster placements, from a [sanitized archive](../../tests/fixtures/README.md#kubernetes). They need only the repository's Python dependencies.
 
 ```bash
 .venv/bin/python -m pytest -q tests/unit/test_kube_recordings.py

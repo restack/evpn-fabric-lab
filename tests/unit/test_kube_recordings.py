@@ -10,9 +10,9 @@ from tests.integration import lab08
 
 @pytest.fixture(scope="module")
 def recording(tmp_path_factory):
-    root = tmp_path_factory.mktemp("withdraw")
+    root = tmp_path_factory.mktemp("cilium")
     render.render(lab08.LAB, "ita86f7c3a1b", root)
-    archive = Path(__file__).parents[1] / "fixtures/kubernetes/withdraw.tar.xz"
+    archive = Path(__file__).parents[1] / "fixtures/kubernetes/experiments.tar.xz"
     with tarfile.open(archive) as source:
         source.extractall(root, filter="data")
     directory, = (root / "faults/service-withdraw").iterdir()
@@ -21,8 +21,32 @@ def recording(tmp_path_factory):
 
 def replay(root, directory):
     rows = lab08.read(directory / "checks.json")
-    lab08.check_event(root, {"phase": "inject", "scenario": "service-withdraw", "checks": rows})
+    lab08.check_event(root, {"phase": "inject", "scenario": directory.parent.name, "checks": rows})
     return rows
+
+
+@pytest.mark.parametrize("scenario", ["pod-cidr", "session-down", "worker-down", "active-uplink-down"])
+def test_replay_other_faults_after_moving_the_run(recording, scenario):
+    root, _ = recording
+    directory, = (root / "faults" / scenario).iterdir()
+    rows = replay(root, directory)
+    states = {c["id"]: c["observed"] for c in rows if c["id"].startswith("fault.state.")}
+    assert states["fault.state.during"]["failed"] == states["fault.state.after"]["failed"] == []
+
+
+def test_relocation_does_not_authorize_a_different_pod_cidr_source(recording):
+    root, _ = recording
+    directory, = (root / "faults/pod-cidr").iterdir()
+    file = root / "run.json"
+    original = file.read_text()
+    data = json.loads(original)
+    data["topology"] = "/other" + data["topology"]
+    try:
+        file.write_text(json.dumps(data))
+        with pytest.raises(AssertionError):
+            replay(root, directory)
+    finally:
+        file.write_text(original)
 
 
 def test_replay_withdrawal_and_switch_to_cluster_from_the_original_outputs(recording):
