@@ -227,6 +227,28 @@ def _ecmp(session: Session, leaf: str, remote: str, *, exclude_spine: str | None
     yield session.check(_pair_id(manifest, "route-get", remote), leaf, expected, route_get)
 
 
+def _vxlan_devices(session: Session, node: str) -> list[str]:
+    # Before Linux loads vxlan, a type-filtered dump can contain only empty JSON objects.
+    links = session.iproute_json(node, "ip", "-d", "link", "show")
+    missing = {link.interface for link in node_links(session.manifest, node)}
+    tunnels = []
+    for link in links:
+        name = link["ifname"]
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"invalid interface name {name!r}")
+        missing.discard(name)
+        if name == "lo" and link.get("link_type") == "loopback":
+            continue
+        kind = link["linkinfo"]["info_kind"]
+        if not isinstance(kind, str) or not kind:
+            raise ValueError(f"missing link kind for {name}")
+        if kind == "vxlan":
+            tunnels.append(name)
+    if missing:
+        raise ValueError(f"incomplete link dump, missing {sorted(missing)}")
+    return sorted(tunnels)
+
+
 def overlay_absent(session: Session) -> list[dict]:
     manifest = session.manifest
     results = []
@@ -234,8 +256,7 @@ def overlay_absent(session: Session) -> list[dict]:
 
         def probe(node: str = node) -> tuple[bool, Any]:
             peers = evpn_peers(session, node)
-            vxlan = session.iproute_json(node, "ip", "-d", "link", "show", "type", "vxlan")
-            observed = {"evpn_peers": peers, "vxlan": sorted(link["ifname"] for link in vxlan)}
+            observed = {"evpn_peers": peers, "vxlan": _vxlan_devices(session, node)}
             return observed == {"evpn_peers": [], "vxlan": []}, observed
 
         results.append(session.check("underlay.no-overlay", node, {"evpn_peers": [], "vxlan": []}, probe))

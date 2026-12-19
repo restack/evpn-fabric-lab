@@ -64,6 +64,7 @@ AS_PATH = {"leaf1": "65000 65102", "leaf2": "65000 65101"}
 SPINE_LOOPBACKS = {"spine1": "10.255.0.1/32", "spine2": "10.255.0.2/32"}
 LEAF_LOOPBACKS = ["10.254.0.11/32", "10.254.0.12/32", "10.255.0.11/32", "10.255.0.12/32"]
 PING_ARGS = ("ping", "-n", "-c", "3", "-i", "0.2", "-w", "3", "-I")
+LINKS = ("ip", "-j", "-d", "link", "show")
 
 
 def vtysh(command):
@@ -98,7 +99,11 @@ def healthy_underlay():
             *({"dst": p.removesuffix("/32"), "nhid": 20, "protocol": "bgp"} for p in routes),
         ]
         responses[node, vtysh("show bgp l2vpn evpn summary json")] = {}
-        responses[node, ("ip", "-j", "-d", "link", "show", "type", "vxlan")] = "[]\n"
+        responses[node, LINKS] = [
+            {"ifname": "lo", "link_type": "loopback"},
+            {"ifname": "eth0", "linkinfo": {"info_kind": "veth"}},
+            *({"ifname": link.interface, "linkinfo": {"info_kind": "veth"}} for link in node_links(LAB01, node)),
+        ]
     for host in ("hosta", "hostb"):
         responses[host, ("ip", "-j", "addr", "show", "dev", "eth1")] = [
             {"ifname": "eth1", "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"], "addr_info": []}
@@ -429,7 +434,7 @@ def test_remote_vtep_paths_need_the_exact_as_path(tmp_path, docker):
 def test_lab01_rejects_evpn_peers_vxlan_devices_and_host_addresses(tmp_path, docker):
     docker.update(healthy_underlay())
     docker["spine1", vtysh("show bgp l2vpn evpn summary json")] = {"peers": {"10.255.0.11": {"state": "Active"}}}
-    docker["leaf2", ("ip", "-j", "-d", "link", "show", "type", "vxlan")] = [{"ifname": "vx0"}]
+    docker["leaf2", LINKS].append({"ifname": "vx0", "linkinfo": {"info_kind": "vxlan"}})
     docker["hosta", ("ip", "-j", "addr", "show", "dev", "eth1")] = [
         {"ifname": "eth1", "addr_info": [{"family": "inet", "local": "192.168.10.11", "prefixlen": 24}]}
     ]
@@ -445,6 +450,34 @@ def test_lab01_rejects_evpn_peers_vxlan_devices_and_host_addresses(tmp_path, doc
     assert observed["underlay.no-overlay", "spine1"]["observed"] == {"evpn_peers": ["10.255.0.11"], "vxlan": []}
     assert observed["underlay.no-overlay", "leaf2"]["observed"] == {"evpn_peers": [], "vxlan": ["vx0"]}
     assert observed["underlay.host-unaddressed", "hosta"]["observed"] == {"ifname": ["eth1"], "ipv4": ["192.168.10.11"]}
+
+
+@pytest.mark.parametrize("reply", [[], [{}, {}, {}, {}], [{"ifname": "eth1"}], [{"ifname": "lo", "link_type": "loopback"}]])
+def test_lab01_cannot_prove_absence_from_an_incomplete_link_dump(tmp_path, docker, reply):
+    docker.update(healthy_underlay())
+    docker["leaf1", LINKS] = reply
+
+    checks = verify(make_run(tmp_path), timeout=0)
+
+    assert failed(checks) == [("underlay.no-overlay", "leaf1")]
+    evidence = by_key(checks)["underlay.no-overlay", "leaf1"]["evidence"]
+    assert json.loads((tmp_path / evidence.split()[-1]).read_text()) == reply
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},
+        {"ifname": "vx0"},
+        {"ifname": "vx0", "linkinfo": {"info_kind": None}},
+        {"ifname": "", "linkinfo": {"info_kind": "veth"}},
+    ],
+)
+def test_lab01_rejects_unidentified_extra_links(tmp_path, docker, extra):
+    docker.update(healthy_underlay())
+    docker["spine1", LINKS].append(extra)
+
+    assert failed(verify(make_run(tmp_path), timeout=0)) == [("underlay.no-overlay", "spine1")]
 
 
 def test_lab01_absence_needs_the_evidence_fields(tmp_path, docker):
@@ -483,7 +516,7 @@ def test_malformed_frr_data_fails_one_check_and_preserves_all_results(tmp_path, 
 @pytest.mark.parametrize("reply", ["", "null", "{}", '{"ifname": "vx0"}', "[null]", "[[]]"])
 def test_iproute2_must_print_a_json_list(tmp_path, docker, reply):
     docker.update(healthy_underlay())
-    docker["leaf1", ("ip", "-j", "-d", "link", "show", "type", "vxlan")] = reply
+    docker["leaf1", LINKS] = reply
     docker["hostb", ("ip", "-j", "addr", "show", "dev", "eth1")] = reply
 
     checks = verify(make_run(tmp_path), timeout=0)
