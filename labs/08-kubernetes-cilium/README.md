@@ -65,7 +65,9 @@ The runner scales Deployments and patches the existing Service. The UID and VIP 
 | `cluster-leaf2` | worker 2 | leaf1 and leaf2 | HTTP 200 from worker 2 |
 | `after` | worker 1 | leaf1 | Local policy restored |
 
-During the Cluster move, both FRR peers must keep the same session start, connection counts and received UPDATE counts. A withdrawal followed by a new advertisement would change the counters. A request can enter either worker under Cluster policy. Compare the ingress leaf with the node named in the response.
+During the Cluster move, each FRR peer must stay established with unchanged connection, disconnection and received UPDATE counts. A withdrawal followed by a new advertisement would change the counters. [FRR 10.7.1](https://github.com/FRRouting/frr/blob/frr-10.7.1/bgpd/bgp_vty.c#L15082-L15093) calculates the session start by subtracting whole seconds of uptime from the current time in seconds. The two readings can differ by one second. The lab retains both and rejects a larger change.
+
+A request can enter either worker under Cluster policy. Compare the ingress leaf with the node named in the response.
 
 With `jq` installed, set `RUN_ID` to the ID from `make up` and read the policy, VIP and ready node at each stage.
 

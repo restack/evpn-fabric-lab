@@ -120,7 +120,17 @@ def counters(session: Session) -> dict:
             "up": row["bgpTimerUpEstablishedEpoch"], "updates": row["messageStats"]["updatesRecv"],
             "established": row["connectionsEstablished"], "dropped": row["connectionsDropped"],
         }
+        if any(type(value) is not int or value < 0 for value in result[leaf].values()):
+            raise ValueError(f"{leaf} has invalid BGP session counters")
     return result
+
+
+def sessions_steady(before: dict, after: dict) -> bool:
+    return before.keys() == after.keys() == {"leaf1", "leaf2"} and all(
+        abs(row["up"] - after[leaf]["up"]) <= 1
+        and all(row[key] == after[leaf][key] for key in ("established", "dropped", "updates"))
+        for leaf, row in before.items()
+    )
 
 
 class Experiment:
@@ -262,7 +272,7 @@ class Experiment:
             self.change(step)
             if step.name == "cluster-leaf2":
                 after = counters(Session(self.run, 0, directory=lab.dir / "counters-after"))
-                lab.add("kube.cluster-steady", before == after, "leaf1,leaf2", before, after)
+                lab.add("kube.cluster-steady", sessions_steady(before, after), "leaf1,leaf2", before, after)
         self.control.mark("injected")
 
     def restore(self, completed: bool) -> None:

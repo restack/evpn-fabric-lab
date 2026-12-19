@@ -134,9 +134,11 @@ def steady(run, directory, check):
         def vtysh(self, leaf, command):
             return read(folder / leaf / "adhoc" / (lab05.command_name(command) + ".json"))
 
-    for label in ("before", "after"):
+    saved = read(directory / "kube.cluster-steady.json")
+    for label, key in (("before", "expected"), ("after", "observed")):
         folder = directory / f"counters-{label}"
-        assert fault_kube.counters(Neighbors()) == check["expected"] == check["observed"]
+        assert fault_kube.counters(Neighbors()) == check[key] == saved[key]
+    assert fault_kube.sessions_steady(saved["expected"], saved["observed"])
 
 
 def control(directory, checks):

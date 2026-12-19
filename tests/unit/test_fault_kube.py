@@ -10,6 +10,19 @@ from scripts.runtime import Interrupted, Run
 from scripts.verify_kube import Phase
 
 
+@pytest.mark.parametrize("change,steady", [
+    ({}, True), ({"up": 1797656715}, True), ({"up": 1797656717}, True),
+    ({"up": 1797656714}, False), ({"up": 1797656718}, False),
+    ({"updates": 6}, False), ({"updates": 4}, False), ({"established": 2}, False),
+    ({"dropped": 1}, False), ({"up": 1797656715, "updates": 6}, False),
+])
+@pytest.mark.parametrize("leaf", ["leaf1", "leaf2"])
+def test_cluster_move_allows_one_second_of_epoch_rounding_only(leaf, change, steady):
+    before = {node: {"up": 1797656716, "updates": 5, "established": 1, "dropped": 0} for node in ("leaf1", "leaf2")}
+    after = {**before, leaf: {**before[leaf], **change}}
+    assert fault_kube.sessions_steady(before, after) is steady
+
+
 @pytest.fixture
 def run(tmp_path):
     render.render("08-kubernetes-cilium", "trial", tmp_path)

@@ -1,10 +1,12 @@
 import json
+import shutil
 import tarfile
 from pathlib import Path
 
 import pytest
 
 from scripts import render
+from scripts.runtime import Run
 from tests.integration import lab08
 
 
@@ -57,6 +59,27 @@ def test_replay_withdrawal_and_switch_to_cluster_from_the_original_outputs(recor
     assert endpoints[1]["backend"] is None
     remote, = (c for c in rows if c["id"] == "kube.wire" and c["observed"]["remote_backend"])
     assert remote["stage"] == "cluster-leaf1" and remote["observed"]["ingress"] == "leaf2"
+
+
+def test_replay_requires_both_raw_epoch_readings_even_when_the_difference_is_rounding(recording, tmp_path):
+    root, directory = recording
+    run = Run(root)
+    for name in ("counters-before", "counters-after"):
+        shutil.copytree(directory / name, tmp_path / name)
+    path, = (tmp_path / "counters-after/leaf1/adhoc").glob("*.json")
+    data = lab08.read(path)
+    data["192.168.10.11"]["bgpTimerUpEstablishedEpoch"] -= 1
+    path.write_text(json.dumps(data))
+    saved = tmp_path / "kube.cluster-steady.json"
+    check = lab08.read(directory / saved.name)
+    saved.write_text(json.dumps(check))
+    with pytest.raises(AssertionError):
+        lab08.steady(run, tmp_path, check)
+    check["observed"]["leaf1"]["up"] -= 1
+    with pytest.raises(AssertionError):
+        lab08.steady(run, tmp_path, check)
+    saved.write_text(json.dumps(check))
+    lab08.steady(run, tmp_path, check)
 
 
 @pytest.mark.parametrize("damage", ["reannouncement", "missing-control", "healthy-outage", "incomplete-capture", "stale-vip"])
