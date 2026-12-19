@@ -164,7 +164,7 @@ make build-images LAB=06-evpn-multihoming
 EFL_INTEGRATION=1 .venv/bin/python -m pytest -q -s tests/integration/test_labs.py -k '06-evpn-multihoming or 07-failure-convergence'
 ```
 
-Set `EFL_BFD=1` to include the BFD comparison. Report the Lab 07 run
+Set `EFL_BFD=1` to compare the BGP hold timer with [BFD on the same BGP peers](https://docs.frrouting.org/en/stable-10.7/bfd.html#bgp-bfd-configuration). Report the Lab 07 run
 directories with `scripts.convergence_report` as above. For Lab 06,
 [replay the three rounds](../06-evpn-multihoming/README.md#repeat-the-trials)
 with `scripts.mh_report`. Each round cuts and restores both members one

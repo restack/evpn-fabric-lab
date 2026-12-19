@@ -69,7 +69,7 @@ Observed in run `t5r778c5a15` with reflectors `10.255.0.1` and `10.255.0.2` and 
 | `02:00:00:00:10:12` | `10.255.0.12:10020` | `65530:10020`, `65530:50001` | vlan4001 | 50001 |
 | `02:00:00:00:11:12` | `10.255.0.12:10120` | `65530:10120`, `65530:50002` | vlan4002 | 50002 |
 
-The [RD, RT and VRF guide](../../docs/concepts/rd-rt-vrf.md) explains why each VRF imports only its own route. Check every path's `importedFrom`. A foreign path can lose best-path selection and still reveal a policy error.
+The [RD, RT and VRF guide](../../docs/concepts/rd-rt-vrf.md) explains why each VRF imports only its own route. Compare the L3 RTs above with [FRR's IP-VRF route targets](https://docs.frrouting.org/en/stable-10.7/bgp.html#evpn-ip-vrf-route-targets). Then check every path's `importedFrom`. A foreign path can lose best-path selection and still reveal a policy error.
 
 ### Match the simultaneous captures
 

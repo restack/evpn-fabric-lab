@@ -35,7 +35,7 @@ docker exec "$leaf1" ip route get 10.254.0.12 from 10.254.0.11
 docker exec "$leaf1" ping -c 5 -I 10.254.0.11 10.254.0.12
 ```
 
-Look for two valid BGP paths and two installed next hops in Zebra. Follow the kernel's `nhid` to its group and individual gateways. [A captured example](../../tests/fixtures/leaf1-ecmp.json) shows group 20 resolving to IDs 15 and 16. The IDs can change.
+The leaves use [`maximum-paths 2`](https://docs.frrouting.org/en/stable-10.7/bgp.html#clicmd-maximum-paths-1-128). Look for two valid BGP paths and two installed next hops in Zebra. Follow the kernel's `nhid` to its group and individual gateways. [A captured example](../../tests/fixtures/leaf1-ecmp.json) shows group 20 resolving to IDs 15 and 16. The IDs can change.
 
 A single route lookup returns one next hop. Linux selected a path by source and destination address on the [tested host](../../docs/compatibility.md). The two directions hash independently. The fault test captures both uplinks to see the actual choice.
 

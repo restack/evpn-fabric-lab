@@ -81,7 +81,7 @@ The UDP split depends on the flow hash. Expect both links to carry some of the 4
 
 ## Check the bond and the segment
 
-Use the first verification snapshot. Read the LACP view on A and on both leaves, then FRR's view of the segment on all three leaves.
+Use the first verification snapshot. Read the LACP view on A and on both leaves, then [FRR's view of the Ethernet segment](https://docs.frrouting.org/en/stable-10.7/bgp.html#evpn-multihoming) on all three leaves.
 
 ```bash
 snapshots=("$run"/verify/*)

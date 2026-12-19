@@ -2,7 +2,7 @@
 
 Why does a unicast packet to B still need a flood entry after A has learned B's MAC address?
 
-[Prepare the host](../../README.md#prepare-the-host) and start from the repository root. This lab builds the same IPv4 fabric as [Lab 01](../01-l3-clos/README.md). The leaves connect the hosts through a static VXLAN tunnel. The routers run eBGP for IPv4 only. No EVPN session distributes the remote MAC addresses.
+[Prepare the host](../../README.md#prepare-the-host) and start from the repository root. This lab builds the same IPv4 fabric as [Lab 01](../01-l3-clos/README.md). The leaves connect the hosts through a static [Linux VXLAN tunnel](https://docs.kernel.org/7.0/networking/vxlan.html). The routers run eBGP for IPv4 only. No EVPN session distributes the remote MAC addresses.
 
 | Endpoint | Tenant address | Tenant MAC | Leaf and access port | VTEP |
 | --- | --- | --- | --- | --- |

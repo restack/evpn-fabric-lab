@@ -82,7 +82,7 @@ ip addr add 192.168.10.1/24 dev vlan10
 
 The configuration has four parts.
 
-- `vni 50001` under `vrf tenant-a` binds the L3 VNI to the VRF. The tenant BGP instance has its own RD and imports and exports `65530:50001`.
+- [`vni 50001` under `vrf tenant-a`](https://docs.frrouting.org/en/stable-10.7/evpn.html#frr-configuration) binds the L3 VNI to the VRF. The tenant BGP instance has its own RD and imports and exports `65530:50001`.
 - The tenant BGP instance has no `advertise ipv4 unicast` statement. Case A originates no Type 5 route, so leaf1 can reach B only through B's Type 2 route.
 - VLAN 4001 maps to VNI 50001 on `vx0`. The L3 SVI `vlan4001` has no address. The access SVI `vlan10` holds the gateway address. Both SVIs use leaf1's router MAC and belong to `tenant-a`.
 - Table 1001 ends in an unreachable default. A missing tenant route fails inside the VRF and never falls through to the main table.

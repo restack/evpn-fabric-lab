@@ -1,6 +1,6 @@
 # Phase 0 · Does EVPN actually program the fabric?
 
-A route reflector can advertise a MAC without forwarding a single VXLAN packet. This lab follows host A's MAC from leaf1 through both reflectors to the forwarding database (FDB) on leaf2. Run [Lab 01](../01-l3-clos/README.md) independently to study the underlay.
+A [route reflector](https://docs.frrouting.org/en/stable-10.7/bgp.html#route-reflector) can advertise a MAC without forwarding a single VXLAN packet. This lab follows host A's MAC from leaf1 through both reflectors to the forwarding database (FDB) on leaf2. Run [Lab 01](../01-l3-clos/README.md) independently to study the underlay.
 
 ## Start with a clean overlay
 

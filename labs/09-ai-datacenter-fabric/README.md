@@ -28,7 +28,7 @@ flowchart LR
 | Simulated compute | A eth2 `10.9.0.0/31` to B eth2 `10.9.0.2/31` | Host VRF `backend`, table 2001. A routes the remote /31 via `10.9.0.1`, B via `10.9.0.3`. The Linux router `backend` connects both /31s. |
 | Management | A eth3 `10.9.1.0/31` to B eth3 `10.9.1.1/31` | Directly connected in host VRF `management`, table 2002. |
 
-Both host VRFs have unreachable defaults. A miss cannot fall through to the front-end default route. Management uses a lab veth. Containerlab uses `network-mode: none` and creates no Docker management network.
+Both [Linux VRFs](https://docs.kernel.org/7.0/networking/vrf.html) on each host have unreachable defaults. A miss cannot fall through to the front-end default route. Management uses a lab veth. Containerlab uses `network-mode: none` and creates no Docker management network.
 
 ## Run the experiment
 
