@@ -17,7 +17,8 @@ def stat_result(mode, uid):
 SETUID_ROOT = stat_result(stat.S_IFREG | stat.S_ISUID | 0o755, 0)
 IRB_LABS = (
     "04-symmetric-irb", "04-irb-external", "04-irb-stretched",
-    "05-multi-tenancy", "05-multi-tenancy-stretched", "07-failure-convergence", "08-kubernetes-cilium",
+    "05-multi-tenancy", "05-multi-tenancy-stretched", "07-failure-convergence",
+    "08-kubernetes-cilium", "09-ai-datacenter-fabric",
 )
 
 

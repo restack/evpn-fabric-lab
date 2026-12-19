@@ -122,8 +122,11 @@ def gateway(session: Session, segment: dict, *, check_id: str = "irb.gateway") -
     manifest = session.manifest
     host, ip = segment["host"], segment["gateway"]
     node = manifest["nodes"][host]
-    (port,) = node_links(manifest, host)
-    iface = port.interface
+    if manifest.get("ai"):
+        iface = segment["host_if"]
+    else:
+        (port,) = node_links(manifest, host)
+        iface = port.interface
     expected = {
         "gateway": ip, "mac": segment["gateway_mac"], "dev": iface, "learned": True,
         "up": True, "mtu": _ports(manifest, host)[iface], "host_mac": node["mac"],
@@ -139,6 +142,8 @@ def gateway(session: Session, segment: dict, *, check_id: str = "irb.gateway") -
         addresses = session.iproute_json(host, "ip", "addr", "show")
         routes = session.iproute_json(host, "ip", "route", "show")
         neighbors = session.iproute_json(host, "ip", "neigh", "show", "nud", "all")
+        if manifest.get("ai"):
+            addresses = [row for row in addresses if row["ifname"] == iface]
         (access,) = (row for row in addresses if row["ifname"] != "lo")
         (neighbor,) = (row for row in neighbors if row["dst"] == ip)
         (state,) = neighbor["state"]

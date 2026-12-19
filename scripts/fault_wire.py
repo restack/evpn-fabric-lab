@@ -36,7 +36,8 @@ class Edge:
 
 def edge(manifest: dict, host: str) -> Edge:
     info = manifest["nodes"]
-    (link,) = [link for link in manifest["links"] if host in (link["a"], link["b"])]
+    (link,) = [link for link in manifest["links"] if host in (link["a"], link["b"])
+               and (not manifest.get("ai") or info[link["a"]]["role"] == "leaf")]
     leaf_end, host_end = ("a", "b") if link["b"] == host else ("b", "a")
     leaf = link[leaf_end]
     uplinks = sorted(other[f"{end}_if"] for other in manifest["links"] for end, peer in (("a", "b"), ("b", "a"))

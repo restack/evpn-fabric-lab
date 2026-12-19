@@ -56,7 +56,7 @@ def test_rejects_unknown_lab():
     expected = (
         "00-compatibility, 01-l3-clos, 02-static-vxlan, 03-evpn-l2, 04-symmetric-irb, 04-irb-external, "
         "04-irb-stretched, 05-multi-tenancy, 05-multi-tenancy-stretched, 06-evpn-multihoming, 07-failure-convergence, "
-        "08-kubernetes-cilium"
+        "08-kubernetes-cilium, 09-ai-datacenter-fabric"
     )
     with pytest.raises(ValueError, match=expected):
         check_lab("unknown-lab")
@@ -75,6 +75,7 @@ def test_topology_names_follow_the_contract():
     assert topology_name("06-evpn-multihoming", "x6") == "efl-m6-x6"
     assert topology_name("07-failure-convergence", "x7") == "efl-f7-x7"
     assert topology_name("08-kubernetes-cilium", "x8") == "efl-k8-x8"
+    assert topology_name("09-ai-datacenter-fabric", "x9") == "efl-ai9-x9"
     assert len({topology_name(lab, "x") for lab in LABS}) == len(LABS)
 
 
@@ -95,6 +96,7 @@ def test_scenarios_follow_the_contract():
             "vni-mismatch", "mtu-too-small", "mac-move", "type5-withdraw", "silent-link", "bfd-link",
         ),
         "08-kubernetes-cilium": ("service-withdraw", "pod-cidr", "session-down", "worker-down", "active-uplink-down"),
+        "09-ai-datacenter-fabric": ("backend-link-down",),
     }
 
 
@@ -115,6 +117,7 @@ def test_kernel_prerequisites_follow_the_contract():
         ),
         "07-failure-convergence": (IRB_MODULES, IRB_OPTIONS),
         "08-kubernetes-cilium": (IRB_MODULES, IRB_OPTIONS),
+        "09-ai-datacenter-fabric": (IRB_MODULES, IRB_OPTIONS),
     }
 
 
@@ -135,6 +138,7 @@ def test_overlay_and_tenant_modes():
         "06-evpn-multihoming": ("ibgp", False, None, None),
         "07-failure-convergence": ("ibgp", False, None, "routed"),
         "08-kubernetes-cilium": ("ibgp", False, None, "routed"),
+        "09-ai-datacenter-fabric": ("ibgp", False, None, "routed"),
     }
 
 

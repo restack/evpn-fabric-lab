@@ -104,3 +104,12 @@ kubernetes:
   interconnect: 10.244.0.0/30
   port: 8080
   client: {ce_if: eth2, client_if: eth1, mac: "02:00:00:00:08:02"}
+
+ai:
+  api_port: 8080
+  router_mac: "02:00:00:00:09:01"
+  backend:
+    table: 2001
+    hosta: {host_if: eth2, router_if: eth1, subnet: 10.9.0.0/31}
+    hostb: {host_if: eth2, router_if: eth2, subnet: 10.9.0.2/31}
+  management: {table: 2002, hosta: eth3, hostb: eth3, subnet: 10.9.1.0/31}

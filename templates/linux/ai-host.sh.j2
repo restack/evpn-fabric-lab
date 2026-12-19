@@ -1,0 +1,16 @@
+{% include "linux/host.sh.j2" %}
+{% if planes is defined %}
+sysctl -w net.ipv4.ip_forward=0
+{% for vrf, table, dev, ip in planes %}
+ip link add {{ vrf }} type vrf table {{ table }}
+ip link set {{ vrf }} up
+ip route add table {{ table }} unreachable default metric 4278198272
+ip link set {{ dev }} master {{ vrf }} addrgenmode none
+ip address add {{ ip }}/31 dev {{ dev }}
+ip link set {{ dev }} up
+{% endfor %}
+ip route add vrf backend {{ remote }} via {{ via }} dev {{ device }}
+{% endif %}
+{% if server is defined %}
+socat -T 3 TCP4-LISTEN:{{ api_port }},bind={{ address.split('/')[0] }},so-bindtodevice={{ port }},reuseaddr,fork EXEC:"sh /efl/api.sh {{ server }}" </dev/null >/tmp/api.log 2>&1 &
+{% endif %}

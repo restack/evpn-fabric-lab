@@ -30,6 +30,7 @@ class LabSpec:
     convergence: bool = False
     multihoming: bool = False
     kubernetes: bool = False
+    ai: bool = False
 
 
 LINK_FAULTS = ("active-uplink-down", "both-uplinks-down", "spine-down")
@@ -79,6 +80,9 @@ LABS = {
     "08-kubernetes-cilium": LabSpec(
         "k8", "ibgp", IRB_MODULES, ("service-withdraw", "pod-cidr", "session-down", "worker-down", "active-uplink-down"),
         IRB_OPTIONS, tenant_case="routed", kubernetes=True,
+    ),
+    "09-ai-datacenter-fabric": LabSpec(
+        "ai9", "ibgp", IRB_MODULES, ("backend-link-down",), IRB_OPTIONS, tenant_case="routed", ai=True,
     ),
 }
 SCENARIOS = {lab: spec.scenarios for lab, spec in LABS.items()}

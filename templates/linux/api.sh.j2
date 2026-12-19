@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+read -r method path version
+while read -r line && [ "$line" != "$(printf '\r')" ]; do :; done
+case "$method $path" in
+    "GET /health/"*)
+        printf 'HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\n%s %s\n' "$1" "$path" ;;
+    *)
+        printf 'HTTP/1.0 404 Not Found\r\n\r\n' ;;
+esac

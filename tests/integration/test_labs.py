@@ -40,10 +40,12 @@ CYCLES = [
     ("06-evpn-multihoming", "m6", MH_FAULTS),
     ("07-failure-convergence", "f7", CORE_CONVERGENCE + OPTIONAL_CONVERGENCE),
     (lab08.LAB, "k8", ("service-withdraw", "pod-cidr", "session-down", "worker-down", "active-uplink-down")),
+    ("09-ai-datacenter-fabric", "ai9", ("backend-link-down",)),
 ]
 NODES = {
     "04-irb-external": 8, "05-multi-tenancy": 8, "05-multi-tenancy-stretched": 8,
     "06-evpn-multihoming": 7, "07-failure-convergence": 12, lab08.LAB: 11,
+    "09-ai-datacenter-fabric": 9,
 }
 VETHS = ("ip", "-j", "link", "show", "type", "veth")
 FDB = ("bridge", "-j", "fdb", "show")

@@ -209,7 +209,7 @@ def _links(
 
 def parse_inventory(data: Any) -> Fabric:
     top = _fields(data, "inventory", ("overlay", "segment", "mtu", "nodes", "links", "reserved"),
-                  ("irb", "tenancy", "multihoming", "convergence", "kubernetes"))
+                  ("irb", "tenancy", "multihoming", "convergence", "kubernetes", "ai"))
     overlay = _fields(top["overlay"], "overlay", ("asn", "local_preference"))
     overlay_asn = _int(overlay["asn"], "overlay.asn", 1, RT_ASN_MAX)
     local_preference = _int(overlay["local_preference"], "overlay.local_preference", 0, 4294967295)
@@ -394,6 +394,13 @@ def _build(
             )
         elif spec.kubernetes and node.name in ("hosta", "hostb"):
             files[f"{node.name}/bootstrap.sh"] = _render("linux/worker-bridge.sh.j2", port=ports[0].name)
+        elif spec.ai:
+            template = "backend" if node.name == "backend" else "ai-host"
+            files[f"{node.name}/bootstrap.sh"] = _render(
+                f"linux/{template}.sh.j2", port=ports[0].name, mac=node.mac, **tenant,
+            )
+            if "server" in tenant:
+                files[f"{node.name}/api.sh"] = _render("linux/api.sh.j2")
         elif mh and node.name == "hosta":
             files[f"{node.name}/bootstrap.sh"] = _render(
                 "linux/mh-host.sh.j2", mh=mh, mac=node.mac, mtu=fabric.access_mtu,
@@ -455,7 +462,7 @@ def _build(
         manifest["svi"] = svi
     if mh:
         manifest["multihoming"] = mh
-    if spec.convergence or spec.kubernetes:
+    if spec.convergence or spec.kubernetes or spec.ai:
         manifest.update(plan.manifest)
     elif plan:
         manifest["tenancy" if spec.tenant_case else "irb"] = plan.manifest
@@ -484,6 +491,10 @@ def render(lab: str, run_id: str, out: Path) -> dict:
         from scripts import render_kubernetes
 
         fabric, plan = render_kubernetes.plan(data, fabric)
+    elif LABS[lab].ai:
+        from scripts import render_ai
+
+        fabric, plan = render_ai.plan(data, fabric)
     elif LABS[lab].tenant_case:
         from scripts import render_tenants
 

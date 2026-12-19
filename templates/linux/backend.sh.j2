@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eux
+sysctl -w net.ipv4.ip_forward=1
+ip link set {{ ports[0].name }} address {{ mac }}
+{% for port in ports %}
+ip address add {{ port.ip }}/{{ port.prefixlen }} dev {{ port.name }}
+ip link set {{ port.name }} up
+{% endfor %}
