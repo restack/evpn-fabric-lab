@@ -148,3 +148,15 @@ def test_one_observer_cannot_rename_both_routes(fabric):
             row["rd"] = other_rd
     with pytest.raises(ValueError, match="RD"):
         routes.control(Segment(fabric), tables, bgp, zebra)
+
+
+@pytest.mark.parametrize("rd", ["10.255.0.11:10010", "10.255.0.12:10010", "10.255.0.14:10010"])
+def test_proxy_community_only_on_multihomed_mac_routes(fabric, rd):
+    table = sample("steady", "leaf3", ROUTES)
+    for group in prefix(table, rd, 2)["paths"]:
+        group[0]["extendedCommunity"]["string"] += " ND:Proxy"
+    segment = Segment(fabric)
+    if rd.startswith("10.255.0.14:"):
+        assert rejected(segment, "leaf3", table)
+    else:
+        assert matches(routes.expected_routes(segment), routes.routes(segment, "leaf3", table))

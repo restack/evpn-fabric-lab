@@ -75,6 +75,8 @@ def _paths(s: Segment, leaf: str, origin: str, data: dict, kind: str) -> int:
         best += path.get("bestpath", {}).get("overall") is True
         _require(path, attrs, where)
         actual = path["extendedCommunity"]["string"].split()
+        if kind == "macs" and origin in PES and "ND:Proxy" in actual:
+            actual.remove("ND:Proxy")
         if sorted(actual) != sorted(communities):
             raise ValueError(f"{where} expected {communities}, got {actual}")
         if not local:
