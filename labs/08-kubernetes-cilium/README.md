@@ -24,3 +24,20 @@ The [inventory](../../inventory/fabric.yaml) places each worker behind its own l
 Cilium advertises two LoadBalancer addresses over IPv4 unicast. Each leaf accepts only `172.30.80.10/32` and applies the same filter to EVPN Type 5 origination. The local worker has BGP weight 1. Without that weight, a reflected route with local preference 175 can suppress the other leaf's origin.
 
 The border sends only the approved VIP to `ce1`. The CE offers two external prefixes. The border exports only `203.0.113.0/24` into EVPN for the return trip. The second VIP, `172.30.80.11/32`, and the second CE prefix, `198.51.100.0/24`, test the filters.
+
+## Start a private cluster
+
+Prepare the [core images](../../README.md#prepare-the-host) first. This lab also uses [kind](https://kind.sigs.k8s.io/) 0.32.0, kubectl, Helm 3 and the Cilium CLI 0.18.6. The [version file](../../versions.env) pins the Kubernetes node, the Cilium 1.20.6 chart and the BusyBox HTTP image. Allow access to the image registries and the Cilium Helm repository.
+
+```bash
+export LAB=08-kubernetes-cilium
+make preflight
+make up
+make collect
+```
+
+The cluster has one control plane and two workers. The run creates its own Docker network using kind's experimental network override. A privileged helper creates veth pairs between the lab namespaces. The CLI uses a temporary kubeconfig. It leaves your current context alone.
+
+Look under `artifacts/$LAB/<run-id>/collect/<timestamp>/kubernetes/`. Compare `advertised.json` with `../leaf1/worker-received.json` and `../leaf1/worker-accepted.json`. The denied VIP should appear only before the import filter.
+
+Run `make down` when you finish. It removes the run's kind nodes, control network and Containerlab topology. To select one of several runs, append `RUN_ID=<run-id>` to each command.

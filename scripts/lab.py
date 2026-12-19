@@ -405,6 +405,19 @@ def convergence_state(manifest: dict, node: str) -> list[tuple[str, tuple[str, .
     return commands
 
 
+def kubernetes_state(manifest: dict, node: str) -> list[tuple[str, tuple[str, ...]]]:
+    irb = manifest["irb"]
+    if node in (irb["external"]["border"], irb["external"]["ce"]):
+        return irb_state(manifest, node)
+    commands = tenants_state(manifest, node)
+    if node in irb["access"]:
+        peer = manifest["nodes"][irb["access"][node]["host"]]["ip"]
+        neighbor = f"show bgp vrf {irb['vrf']} ipv4 unicast neighbors {peer}"
+        for kind, command in PEER_ROUTES.items():
+            commands.append((f"worker-{kind}.json", ("vtysh", "-c", f"{neighbor} {command} json")))
+    return commands
+
+
 def multihoming_state(manifest: dict, node: str) -> list[tuple[str, tuple[str, ...]]]:
     mh, evpn = manifest["multihoming"], manifest["evpn"]
     role = manifest["nodes"][node]["role"]
@@ -469,6 +482,8 @@ def snapshot(run: Run, dest: Path, owned: dict[str, dict]) -> list[dict]:
                 commands += optional.items()
             elif LABS[run.lab].case:
                 commands += irb_state(run.manifest, node)
+            elif LABS[run.lab].kubernetes:
+                commands += kubernetes_state(run.manifest, node)
             elif LABS[run.lab].tenant_case:
                 commands += tenants_state(run.manifest, node)
             elif LABS[run.lab].multihoming:
@@ -513,6 +528,10 @@ def up(lab: str, run_id: str | None, artifacts: Path, ready_timeout: float, *, o
     taken = [c.get("Name", "").lstrip("/") for c in carrying(name)]
     if taken:
         raise RuntimeError(f"Docker already has containers for {name} ({', '.join(taken)}); choose another RUN_ID")
+    if LABS[lab].kubernetes:
+        from scripts import kube
+
+        kube.ensure_free(name)
     path = artifacts / lab / run_id
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -538,6 +557,11 @@ def up(lab: str, run_id: str | None, artifacts: Path, ready_timeout: float, *, o
         print(f"deploying {name} from {run.topology} (log {path / 'deploy.log'})", flush=True)
         code = containerlab(path / "deploy.log", "deploy", "--skip-labdir-acl", "--topo", str(run.topology), timeout=DEPLOY_TIMEOUT)
         problems = [f"containerlab deploy exited {code}:\n{tail((path / 'deploy.log').read_text())}"] if code else wait_ready(run, ready_timeout)
+        if not problems and LABS[lab].kubernetes:
+            try:
+                kube.up(run)
+            except (OSError, ValueError, RuntimeError) as exc:
+                problems.append(f"kind setup failed: {exc}")
         if problems:
             where = diagnose(run, "up", problems)
             record(path, "failed", detail="; ".join(problems))
@@ -567,8 +591,13 @@ def down(lab: str, run_id: str | None, artifacts: Path) -> str:
             return f"{lab} run {path.name} has no manifest and nothing in Docker carries its name"
         run = open_run(path, lab)
         owned = owned_by(run)
-        if owned:
+        if owned or LABS[lab].kubernetes:
             check_identity(run)
+        if LABS[lab].kubernetes:
+            from scripts import kube
+
+            kube.down(run)
+        if owned:
             code = containerlab(
                 path / "destroy.log", "destroy", "--cleanup", "--keep-mgmt-net", "--topo", str(run.topology), timeout=DESTROY_TIMEOUT
             )
@@ -1187,6 +1216,15 @@ def collect(run: Run) -> tuple[Path, list[str]]:
     index = snapshot(run, dest, owned)
     failed = [f"{entry['file']}: `{shlex.join(entry['argv'])}` exited {entry['returncode']}"
               for entry in index if entry["file"] and entry["returncode"] != 0 and not entry.get("optional")]
+    if LABS[run.lab].kubernetes:
+        from scripts import kube
+
+        try:
+            failed += kube.collect(run, dest / "kubernetes")
+        except (OSError, RuntimeError) as exc:
+            failed.append(str(exc))
+        if failed:
+            write_json(dest / "collection-errors.json", failed)
     return dest, [f"{node} is not running" for node in missing] + failed
 
 
