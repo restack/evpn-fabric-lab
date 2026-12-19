@@ -98,6 +98,19 @@ def test_the_remote_binding_follows_the_group_and_the_learned_mac(kernel):
     assert not owned
 
 
+def test_a_new_zebra_group_is_bound_without_waiting_for_another_poll(kernel):
+    owned = {MAC: GROUP}
+    kernel.fdb.append(SELF.copy())
+    kernel.es[0]["nexthopGroup"] = GROUP + 1
+    kernel.nexthops[0]["id"] = GROUP + 1
+    remote(owned)
+    assert kernel.calls == [
+        ["bridge", "fdb", "del", *BIND],
+        ["bridge", "fdb", "add", *BIND[:-1], str(GROUP + 1)],
+    ]
+    assert owned == {MAC: GROUP + 1}
+
+
 @pytest.mark.parametrize("mutate", [
     lambda k: k.es.clear(), lambda k: k.es.append(REMOTE), lambda k: k.es[0].update(esi="different"),
     lambda k: k.es[0].update(flags=["remote"]), lambda k: k.es[0].update(nexthopGroup=True),

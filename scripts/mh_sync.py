@@ -74,6 +74,7 @@ def remote(esi, vni, vlan, vxlan, bridge, owned):
         elif wanted.get(mac) != group:
             change("del", mac, group)
             del owned[mac]
+            del occupants[mac]
     for mac, group in wanted.items():
         if mac not in occupants:
             change("add", mac, group)
