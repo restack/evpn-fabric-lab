@@ -111,5 +111,6 @@ The marker tracks queueing and is lost on restart. Zebra counts errors
 but does not retry the deletion. Check both FDB rows before relying on
 recovery and redeploy the lab if they disagree.
 
-Apply the patches in lexical order to the pinned source. They follow
-[FRR's license](https://github.com/FRRouting/frr/blob/frr-10.7.1/COPYING).
+Apply the patches in lexical order to the pinned source. See the
+[per-file licenses and notices](../../THIRD_PARTY.md#lab-06-patches)
+for the FRR changes and the Linux header in patch 02.
