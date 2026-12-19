@@ -76,7 +76,7 @@ def test_dark_interval_needs_request_only_at_sender(run, leak):
     assert ai_wire.trace((backend,), seen, {4: "during"})
 
 
-@pytest.mark.parametrize("damage", ["late", "gap", "duplicate", "partial", "missing", "clock", "sequence", "error"])
+@pytest.mark.parametrize("damage", ["late", "gap", "duplicate", "partial", "missing", "clock", "sequence", "error", "slow-loss"])
 def test_recovery_requires_a_timed_streak_and_three_actual_losses(damage):
     rows, timeline = [], []
     for seq in range(1, 10):
@@ -103,6 +103,8 @@ def test_recovery_requires_a_timed_streak_and_three_actual_losses(damage):
             rows[4]["seq"] = 4
         case "error":
             rows[4]["loss"] = False
+        case "slow-loss":
+            rows[4]["end"] = rows[4]["start"] + verify_ai.DEADLINE + 0.01
     assert not verify_ai.assess(rows, timeline, True, repair)[0]
 
 

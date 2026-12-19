@@ -78,6 +78,7 @@ def assess(rows: list[dict], timeline: list[dict], outage: bool, repair: float |
     ok &= len(timeline) == len(rows)
     for row, stamp in zip(rows, timeline):
         sent, reply = stamp["send"], stamp["reply"]
+        ok &= row["end"] - row["start"] <= DEADLINE
         ok &= row["seq"] == stamp["seq"] and sent is not None and row["start"] <= sent <= row["end"]
         if row["reply"]:
             ok &= reply is not None and sent is not None and sent <= reply <= row["end"] and reply - sent <= DEADLINE
@@ -172,6 +173,8 @@ def measure(session: Session, paths: tuple[Flow, ...], fault: Session | None = N
             port = session.manifest["ai"]["api_port"]
             with convergence_capture.Capture(session.run, directory, ports, tcp_port=port) as capture:
                 stimulate()
+                last_deadline = max(rows[-1]["start"] for rows in samples.values()) + DEADLINE
+                time.sleep(max(0, last_deadline - time.monotonic()))
         finally:
             for path in sorted(directory.glob("*")):
                 session.evidence(path)
