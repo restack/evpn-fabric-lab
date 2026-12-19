@@ -78,6 +78,13 @@ def gateway_echoes(packets: list, node: dict, row: dict) -> bool:
     return len(echoes) == len(expected) and observed == expected and len({p["icmp_id"] for p in echoes}) == 1
 
 
+def gateway_ping(src: str, gateway: str, iface: str) -> tuple[str, ...]:
+    return (
+        "sh", "-ec", 'ip neigh flush to "$1" dev "$2" && shift 2 && exec "$@"',
+        "gateway", gateway, iface, *verify_underlay.PING, "-I", src, gateway,
+    )
+
+
 def gateways(session: Session) -> dict:
     m = session.manifest
     ports = {Tap(leaf, row["port"]): row for tenant in m["tenancy"]["tenants"] for leaf, row in tenant["access"].items()}
@@ -97,7 +104,10 @@ def gateways(session: Session) -> dict:
         results = {}
         for row in ports.values():
             host, gateway = row["host"], row["gateway"]
-            _, results[host] = verify_underlay.ping(session, host, m["nodes"][host]["ip"], gateway)
+            src = m["nodes"][host]["ip"]
+            output = session.exec(host, *gateway_ping(src, gateway, row["host_if"]))
+            sent, received = verify_underlay.ping_counts(output)
+            results[host] = {"src": src, "dst": gateway, "transmitted": sent, "received": received}
         return results
 
     def probe():

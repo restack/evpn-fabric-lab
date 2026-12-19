@@ -8,7 +8,7 @@ from scripts.tenants import LEAVES, pair
 from scripts.verify import Session
 from scripts.verify_capture import capture_frames_and_status, decode_access
 from scripts.verify_irb_wire import BROADCAST, WINDOW_S, Tap
-from scripts.verify_tenants import gateway_echoes, gateway_frames
+from scripts.verify_tenants import gateway_echoes, gateway_frames, gateway_ping
 from scripts.verify_underlay import PING, PING_COUNT, nodes, ping_counts
 
 
@@ -92,6 +92,7 @@ def replay_gateways(path, manifest, check):
     assert not wire.stray_arp(manifest, seen)
     addresses = {row["gateway"] for row in ports.values()}
     resolution, stimuli = {}, {}
+    legacy = any(name.startswith("ping-") for _, name in saved)
     for tap, row in ports.items():
         host, gw = row["host"], row["gateway"]
         node = manifest["nodes"][host]
@@ -105,7 +106,8 @@ def replay_gateways(path, manifest, check):
         stimuli[host] = {"src": ip, "dst": gw, "transmitted": PING_COUNT, "received": PING_COUNT}
         flush = command_name("ip", "neigh", "flush", "to", gw, "dev", row["host_if"])
         saved.pop((host, flush + ".txt"))
-        log = saved.pop((host, command_name(*PING, "-I", ip, gw) + ".txt"))
+        command = (*PING, "-I", ip, gw) if legacy else gateway_ping(ip, gw, row["host_if"])
+        log = saved.pop((host, command_name(*command) + ".txt"))
         assert ping_counts(log.read_text()) == (PING_COUNT, PING_COUNT), host
     assert not saved, saved
     assert observed["resolution"] == resolution and observed["stimuli"] == stimuli

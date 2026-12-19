@@ -11,6 +11,8 @@ Both senders use `192.168.10.11/24`. Both receivers use `192.168.20.12/24` in th
 | `tenant-a` | A (`hosta`) eth3 | `aa` | B (`hostb`) eth3 | D eth4 |
 | `tenant-b` | C (`hostc`) eth4 | `cc` | D (`hostd`) eth4 | B eth3 |
 
+The [gateway check](../../scripts/verify_tenants.py) clears each host's gateway entry before opening the four captures. A leaf can probe a waiting host and teach it the gateway MAC again. Each host therefore clears that same entry just before its ping. Look in `tenants.gateway-arp/` for one broadcast question, one local gateway reply and three echo pairs per access port. A unicast refresh alone cannot pass this check.
+
 ## Run each case and save the evidence
 
 Each case uses a fresh run ID. Once `make up` succeeds, the helper collects evidence and tears down the deployment even if verification or the fault fails. Stop on failure and inspect `$run/results.json` before continuing. If deployment itself fails, follow the cleanup command that `make up` prints for a partial deployment. Leave an existing run alone if the ID was already taken.

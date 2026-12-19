@@ -78,6 +78,21 @@ def test_replay_checks_gateway_mac_per_access_port(gateway_network, reply):
         lab05.replay_gateways(session.run.path, session.manifest, check)
 
 
+def test_replay_accepts_historical_gateway_logs_but_rejects_a_mix(gateway_network):
+    session, _ = gateway_network
+    check = verify_tenants.gateways(session)
+    root = session.run.path
+    for index, (host, node) in enumerate(session.manifest["nodes"].items()):
+        [log] = (session.dir / host / check["id"]).glob("sh-*.txt")
+        old = lab05.command_name(*lab05.PING, "-I", node["ip"], "192.168.10.1") + ".txt"
+        log.rename(log.with_name(old))
+        check["evidence"] = check["evidence"].replace(str(log.relative_to(root)), str(log.with_name(old).relative_to(root)))
+        if index == 0:
+            with pytest.raises(KeyError):
+                lab05.replay_gateways(root, session.manifest, check)
+    lab05.replay_gateways(root, session.manifest, check)
+
+
 def test_replay_rejects_a_duplicated_local_gateway_echo(gateway_network):
     session, frames = gateway_network
     check = verify_tenants.gateways(session)
