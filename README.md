@@ -98,6 +98,6 @@ Lab 08 adds a private kind network for Kubernetes control traffic. The runner us
 - `EFL_KUBERNETES=1 make test-integration` includes [Lab 08's five experiments and clean redeployment](labs/08-kubernetes-cilium/README.md#replay-the-experiment). Its [offline replay](tests/unit/test_kube_recordings.py) runs in the static suite without a cluster.
 - [Lab 09](labs/09-ai-datacenter-fabric/README.md#run-the-experiment) runs twice in the default integration suite. The [offline test](tests/unit/test_ai_recordings.py) checks the two HTTP responses, back-end loss and management traffic against ten captures.
 
-Run the integration suite on a quiet host. The teardown test compares host veth interfaces before and after deployment. A concurrent Docker deployment can add interfaces and fail that check.
+Run the integration suite on a quiet host. The teardown test compares host veth interfaces before and after deployment. A concurrent Docker deployment can add interfaces and fail that check. The [combined results](docs/integration-results.md) show how to run both options together and compare Service recovery with back-end isolation.
 
 [The BGP decision](docs/adr/0001-bgp-peering.md) explains the mixed-AS experiment and its FRR version dependency. [The VXLAN decision](docs/adr/0002-vxlan-device.md) explains the Linux device model. Lab 07 moves a single active attachment. [Lab 06](labs/06-evpn-multihoming/README.md) remains experimental. The measurements apply to this software lab. Performance on physical switches and hardware offload remain untested.

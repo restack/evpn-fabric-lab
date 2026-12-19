@@ -77,6 +77,8 @@ Leaf1 imports B's route from RD `10.255.0.12:10020` with L3 RT `65530:50001`. Lo
 
 ## Inspect the outage offline
 
+The [four recorded cuts](../../docs/integration-results.md#lab-09) show which probe numbers went missing and how the interval between probes affects the reported recovery time.
+
 ```bash
 trial=("$run"/faults/backend-link-down/*)
 jq -c '.[] | select(.id=="ai.wire") | .observed.flows | map_values(del(.timeline))' "$trial/checks.json"

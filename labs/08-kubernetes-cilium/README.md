@@ -104,6 +104,8 @@ The runner compares the restored Service, replica counts and running router conf
 
 ## Replay the experiment
 
+Compare [three runs](../../docs/integration-results.md#lab-08) to see how many client requests failed during each withdrawal and how long it took to reach the backend again.
+
 The [offline tests](../../tests/unit/test_kube_recordings.py) replay all five fault experiments, including both Cluster placements, from a [sanitized archive](../../tests/fixtures/README.md#kubernetes). They need only the repository's Python dependencies.
 
 ```bash
