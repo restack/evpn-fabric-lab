@@ -365,7 +365,7 @@ def test_a_tenant_that_breaks_the_expected_outcome_fails_only_its_fault_window(l
 
 
 @pytest.mark.parametrize("scenario", L2_FAULTS)
-def test_control_loss_during_the_fault_fails_only_the_control(lab03, scenario):
+def test_control_loss_during_the_fault_fails_only_the_control(lab03, scenario, paced_streams):
     lab03.reaches = lambda dst: lab03.layers() == HEALTHY
     assert failed(run_fault(lab03, scenario)) == ["fault.control.fault"]
 
@@ -511,12 +511,15 @@ def test_a_signal_during_the_first_restore_cannot_skip_the_second(lab03, signum)
     assert checks["fault.restore"]["passed"] and "fault.state.after" not in checks
 
 
-def test_imet_samples_both_lossless_streams_before_restoring(lab03, monkeypatch):
+@pytest.fixture
+def paced_streams(lab03, monkeypatch):
     now = 0.0
 
     def advance(seconds):
         nonlocal now
         now += seconds
+        for stream in lab03.streams.values():
+            stream.sample_until(now)
 
     clock = types.SimpleNamespace(monotonic=lambda: now, sleep=advance, strftime=fault.time.strftime, gmtime=fault.time.gmtime)
 
@@ -525,11 +528,17 @@ def test_imet_samples_both_lossless_streams_before_restoring(lab03, monkeypatch)
             self.node, self.log, self.dst = node, log, dst
             self.proc = types.SimpleNamespace(poll=lambda: None)
             self.marks, self.wall_minus_monotonic, self.exited_early = {"start": now}, 0, None
+            self.period = 0.011 if node == "leaf1" else 0.010
+            self.samples = []
+            run.streams[node] = self
+
+        def sample_until(self, end):
+            while (sent := 0.003 + self.period * len(self.samples)) < end:
+                answered, _ = lab03.answer(self.node, fault_probe.PAYLOAD_BYTES)
+                self.samples.append(fault_probe.Probe(len(self.samples) + 1, sent, 0.00005 if answered else None))
 
         def probes(self):
-            period = 0.011 if self.node == "leaf1" else 0.010
-            return [fault_probe.Probe(i + 1, sent, 0.00005) for i in range(100)
-                    if (sent := 0.003 + period * i) < now]
+            return self.samples
 
         def stop(self):
             self.marks.update(stop=now, drift=0)
@@ -537,6 +546,9 @@ def test_imet_samples_both_lossless_streams_before_restoring(lab03, monkeypatch)
     monkeypatch.setattr(fault, "time", clock)
     monkeypatch.setattr(fault_probe, "time", clock)
     monkeypatch.setattr(fault_probe, "Stream", Paced)
+
+
+def test_imet_samples_both_lossless_streams_before_restoring(lab03, paced_streams):
     checks = by_id(run_fault(lab03, "imet-withdraw"))
     control = checks["fault.control.fault"]["observed"]
     assert control["lost"] == 0
