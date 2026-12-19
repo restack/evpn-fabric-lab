@@ -14,11 +14,12 @@ from scripts.lab import (
     check_identity, convergence_state, digest, input_files, kubernetes_state, multihoming_state, now, open_run, optional_diagnostics,
     require_running, tenants_state, write_json,
 )
+from scripts.multihoming import Segment
 from scripts.runtime import CORE_CONVERGENCE, LABS, MH_FAULTS, OPTIONAL_CONVERGENCE
 from scripts.verify_capture import frames
 from tests.integration import (
     convergence_paths, convergence_states, fault_states, irb_export, lab03, lab04, lab05, lab06, lab07, lab08, lab09,
-    tenant_import,
+    mh_peer, tenant_import,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -325,6 +326,8 @@ def check_evidence(path, scenarios, verify_count):
         irb_export.replay(path, manifest)
     if manifest["lab"] == "05-multi-tenancy" and verify_count == 2:
         tenant_import.replay(path, manifest)
+    if spec.multihoming and verify_count == 2 and manifest["multihoming"]["dataplane"] == "native":
+        mh_peer.replay(Segment(manifest), path / "mh-peer")
     assert [(event["scenario"], event["phase"]) for event in events[verify_count:]] == [
         (scenario, phase) for scenario in scenarios for phase in ("pre", "inject", "post")
     ]
@@ -381,6 +384,8 @@ def check_evidence(path, scenarios, verify_count):
     if spec.kubernetes:
         lab08.check_collection(path, snapshot)
     metadata = json.loads((snapshot / "metadata.json").read_text())
+    if spec.multihoming:
+        lab06.check_images(path, manifest, metadata)
     assert metadata["input_hash"] == metadata["input_hash_now"]
     assert not metadata["inputs_changed"] and not metadata["not_running"]
     assert sorted(metadata["nodes"]) == sorted(manifest["nodes"]) and len(manifest["nodes"]) == NODES.get(manifest["lab"], 6)
@@ -395,12 +400,14 @@ def check_evidence(path, scenarios, verify_count):
 
 def deployments(bfd):
     for lab, slug, scenarios in CYCLES:
-        if not LABS[lab].convergence:
+        spec = LABS[lab]
+        if not (spec.convergence or spec.multihoming):
             yield pytest.param(lab, slug, scenarios, id=lab)
             continue
         for repetition in range(1, 4):
-            yield pytest.param(lab, slug, CORE_CONVERGENCE, id=f"{lab}-round-{repetition}")
-        if bfd:
+            core = CORE_CONVERGENCE if spec.convergence else scenarios
+            yield pytest.param(lab, slug, core, id=f"{lab}-round-{repetition}")
+        if spec.convergence and bfd:
             pairs = (OPTIONAL_CONVERGENCE + OPTIONAL_CONVERGENCE[::-1]) * 2 + OPTIONAL_CONVERGENCE
             yield pytest.param(lab, slug, pairs, id=f"{lab}-bfd")
 
@@ -452,11 +459,14 @@ def test_deploy_faults_and_clean_redeploy(lab, slug, scenarios):
                     lab03.record_cold(path)
                 make("verify")
                 if repeat:
-                    if spec.case == "external" or lab == "05-multi-tenancy":
+                    if spec.case == "external" or lab == "05-multi-tenancy" or spec.multihoming:
                         run = open_run(path, lab)
                         check_identity(run)
                         require_running(run)
-                        if spec.tenant_case == "routed":
+                        if spec.multihoming:
+                            if run.manifest["multihoming"]["dataplane"] == "native":
+                                mh_peer.exercise(run)
+                        elif spec.tenant_case == "routed":
                             tenant_import.exercise(run)
                         else:
                             irb_export.exercise(run)

@@ -1,7 +1,7 @@
 import pytest
 
 from scripts import lab, render
-from scripts.runtime import CORE_CONVERGENCE, OPTIONAL_CONVERGENCE
+from scripts.runtime import CORE_CONVERGENCE, MH_FAULTS, OPTIONAL_CONVERGENCE
 from tests.integration import test_labs as cycles
 
 LAB = "07-failure-convergence"
@@ -9,9 +9,13 @@ LAB = "07-failure-convergence"
 
 @pytest.mark.parametrize("bfd", [False, True])
 def test_three_independent_deployments_and_optional_pairs(bfd):
-    earlier = [cfg for cfg in cycles.CYCLES if cfg[0] != LAB]
+    mh = "06-evpn-multihoming"
+    earlier = [cfg for cfg in cycles.CYCLES if cfg[0] not in (LAB, mh)]
     runs = list(cycles.deployments(bfd))
-    assert [p.values for p in runs if p.values[0] != LAB] == earlier
+    assert [p.values for p in runs if p.values[0] not in (LAB, mh)] == earlier
+    members = [p for p in runs if p.values[0] == mh]
+    assert [p.values[2] for p in members] == [MH_FAULTS] * 3
+    assert len({p.id for p in members}) == 3
     planned = [p for p in runs if p.values[0] == LAB]
     assert [p.values[2] for p in planned[:3]] == [CORE_CONVERGENCE] * 3
     assert len({p.id for p in planned}) == len(planned) == 3 + bfd

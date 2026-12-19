@@ -7,6 +7,21 @@ from tests.integration import convergence_paths, convergence_states, lab05
 from tests.integration.convergence_states import read
 
 
+def check_images(path: Path, manifest: dict, metadata: dict) -> None:
+    preflight = read(path / "preflight.json")
+    ids = {c["id"]: c["observed"] for c in preflight["checks"] if c["passed"]}
+    native = manifest["multihoming"]["dataplane"] == "native"
+    if native:
+        assert ids["preflight.image.FRR_MH_IMAGE"] != ids["preflight.image.FRR_IMAGE"]
+    for name, node in manifest["nodes"].items():
+        key = "HOST_IMAGE" if node["role"] == "host" else "FRR_IMAGE"
+        if native and node["role"] == "leaf":
+            key = "FRR_MH_IMAGE"
+        actual = metadata["nodes"][name]
+        assert actual["image_id"] == ids[f"preflight.image.{key}"]
+        assert actual["image"] == preflight["pins"][key]
+
+
 class Replay(lab05.Replay):
     def check(self, kind, node, expected, probe, *, retry=True):
         row = self.checks[kind, node]
