@@ -192,6 +192,8 @@ def native_stack(run):
                 LAB, run["run_id"], inputs, stack["kernel"]):
             raise ValueError(f"{file} differs from the deployed run or kernel")
         lab06.check_images(path, manifest, metadata)
+        if any(file.parent.glob("*/zebra-dplane.txt")):
+            lab06.check_updates(file.parent)
         stack["source"] = "collect"
     return stack
 

@@ -5,7 +5,25 @@ import pytest
 
 from scripts import verify_mh_fdb as fdb
 from scripts.multihoming import Segment
+from tests.integration import lab06
 from tests.unit.mh_samples import FIXTURES, manifest
+
+
+@pytest.mark.parametrize("label", ["EVPN MAC updates", "Bridge port updates", "EVPN MAC errors", "Bridge port errors"])
+def test_native_collection_detects_a_missing_update_or_kernel_error(tmp_path, label):
+    for leaf in ("leaf1", "leaf2", "leaf3"):
+        (tmp_path / leaf).mkdir()
+        (tmp_path / leaf / "zebra-dplane.txt").write_text(
+            "EVPN MAC updates:  3\nEVPN MAC errors: 0\n"
+            f"Bridge port updates: {0 if leaf == 'leaf3' else 5}\nBridge port errors: 0\n"
+        )
+    lab06.check_updates(tmp_path)
+    file = tmp_path / "leaf2/zebra-dplane.txt"
+    rows = file.read_text().splitlines()
+    value = 0 if label.endswith("updates") else 1
+    file.write_text("\n".join(f"{label}: {value}" if row.startswith(label) else row for row in rows))
+    with pytest.raises(AssertionError, match="leaf2"):
+        lab06.check_updates(tmp_path)
 
 
 @pytest.fixture(scope="module")

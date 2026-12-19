@@ -2,7 +2,7 @@ from pathlib import Path
 
 from scripts import convergence_capture as capture, verify_mh, verify_mh_wire as wire
 from scripts.convergence import matches
-from scripts.multihoming import Segment
+from scripts.multihoming import LEAVES, PES, Segment
 from tests.integration import convergence_paths, convergence_states, lab05
 from tests.integration.convergence_states import read
 
@@ -26,6 +26,21 @@ def check_images(path: Path, manifest: dict, metadata: dict) -> None:
         actual = metadata["nodes"][name]
         assert actual["image_id"] == ids[f"preflight.image.{key}"]
         assert actual["image"] == preflight["pins"][key]
+
+
+def check_updates(snapshot: Path) -> None:
+    for leaf in LEAVES:
+        counters = {}
+        for line in (snapshot / leaf / "zebra-dplane.txt").read_text().splitlines():
+            key, _, value = line.partition(":")
+            if key in ("EVPN MAC updates", "EVPN MAC errors", "Bridge port updates", "Bridge port errors"):
+                assert key not in counters, (leaf, key)
+                counters[key] = int(value)
+        assert len(counters) == 4, (leaf, counters)
+        assert counters["EVPN MAC updates"] > 0, (leaf, counters)
+        assert counters["EVPN MAC errors"] == counters["Bridge port errors"] == 0, (leaf, counters)
+        if leaf in PES:
+            assert counters["Bridge port updates"] > 0, (leaf, counters)
 
 
 class Replay(lab05.Replay):

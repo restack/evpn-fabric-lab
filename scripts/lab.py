@@ -441,6 +441,8 @@ def multihoming_state(manifest: dict, node: str) -> list[tuple[str, tuple[str, .
         ]
         if mh["dataplane"] == "linux-assist":
             commands.append(("mh-sync.log", ("cat", "/tmp/mh-sync.log")))
+        else:
+            commands.append(("zebra-dplane.txt", ("vtysh", "-c", "show zebra dplane")))
         if node in mh["attachments"]:
             commands.append(("tc-ingress.json", ("tc", "-s", "-j", "filter", "show", "dev", evpn["vxlan"], "ingress")))
             if mh["dataplane"] == "native":
