@@ -138,6 +138,7 @@ def report(*args):
     elif iface == "bad":
         counts = "tcpdump: no counters available\\n"
     print(counts, end="", file=sys.stderr, flush=True)
+    (directory / (iface + ".reported")).touch()
 
 def stop(*args):
     print("4096 packets captured", file=sys.stderr)
@@ -150,13 +151,13 @@ signal.signal(signal.SIGTERM, stop)
 signal.signal(signal.SIGUSR1, report)
 sys.stdout.buffer.write({header()!r} + {packet()!r} * 4096)
 sys.stdout.flush()
-if iface in ("broken", "delayed"):
-    sibling = "eth1" if iface == "broken" else "early"
-    while not (directory / (sibling + ".ready")).exists():
+gate = directory / (iface + ".wait-for")
+if gate.exists():
+    marker = directory / gate.read_text()
+    while not marker.exists():
         time.sleep(0.01)
-    if iface == "broken":
-        sys.exit("tcpdump: no such device")
-    time.sleep(0.05)
+if iface == "broken":
+    sys.exit("tcpdump: no such device")
 print({READY!r}.replace("eth1", iface), end="", file=sys.stderr)
 ready.touch()
 if iface == "early":
@@ -193,6 +194,7 @@ def test_only_a_tap_with_excess_startup_receives_is_reopened_before_stimuli(tmp_
 
 @pytest.mark.parametrize("iface", ["busy", "drop", "bad", "reversed", "late-drop", "exit"])
 def test_invalid_startup_counters_abort_before_stimuli(tmp_path, run, iface):
+    (tmp_path / f"{iface}.wait-for").write_text("eth1.reported")
     taps = (TAPS[0], ("leaf1", iface))
     capture = Capture(run, tmp_path, taps)
     with pytest.raises(RuntimeError, match=f"leaf1-{iface}"):
@@ -201,6 +203,19 @@ def test_invalid_startup_counters_abort_before_stimuli(tmp_path, run, iface):
     assert capture.status["leaf1-eth1"]["complete"]
     assert not capture.status[f"leaf1-{iface}"]["complete"]
     assert (tmp_path / f"leaf1-{iface}.log.startup").exists() == (iface == "busy")
+
+
+def test_invalid_counters_stop_a_sibling_still_waiting_to_listen(tmp_path, run):
+    (tmp_path / "eth1.wait-for").write_text("not-released")
+    taps = (TAPS[0], ("leaf1", "reversed"))
+    capture = Capture(run, tmp_path, taps)
+    with pytest.raises(RuntimeError, match="leaf1-reversed invalid startup counters"):
+        with capture:
+            pytest.fail("started before the first tap was listening")
+    assert not capture.status["leaf1-eth1"]["listening"]
+    assert not any(tap["complete"] for tap in capture.status.values())
+    assert all(proc.stdin.closed and proc.poll() is not None for proc in capture._procs.values())
+    assert capture.status == status(tmp_path, taps)
 
 
 def test_excess_receives_after_stimuli_fail_without_retry(tmp_path, run):
@@ -224,6 +239,7 @@ def test_signal_stops_all_and_restores_handler(tmp_path, run, sig):
 
 
 def test_startup_failure_stops_healthy_sibling_and_retains_error(tmp_path, run):
+    (tmp_path / "broken.wait-for").write_text("eth1.reported")
     taps = (TAPS[0], ("leaf1", "broken"))
     capture = Capture(run, tmp_path, taps)
     with pytest.raises(RuntimeError, match="leaf1-broken"):
@@ -236,6 +252,7 @@ def test_startup_failure_stops_healthy_sibling_and_retains_error(tmp_path, run):
 
 
 def test_early_clean_exit_is_not_a_healthy_capture(tmp_path, run):
+    (tmp_path / "delayed.wait-for").write_text("not-released")
     taps = (("leaf1", "early"), ("leaf1", "delayed"))
     capture = Capture(run, tmp_path, taps)
     with pytest.raises(RuntimeError, match="leaf1-early"):
