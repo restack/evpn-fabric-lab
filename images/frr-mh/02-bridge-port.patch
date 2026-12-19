@@ -1,0 +1,415 @@
+diff --git a/include/linux/pkt_cls.h b/include/linux/pkt_cls.h
+--- a/include/linux/pkt_cls.h
++++ b/include/linux/pkt_cls.h
+@@ -581,6 +581,12 @@ enum {
+ 	TCA_FLOWER_KEY_HASH,		/* u32 */
+ 	TCA_FLOWER_KEY_HASH_MASK,	/* u32 */
+ 
++	TCA_FLOWER_KEY_NUM_OF_VLANS,	/* u8 */
++	TCA_FLOWER_KEY_PPPOE_SID,	/* be16 */
++	TCA_FLOWER_KEY_PPP_PROTO,	/* be16 */
++	TCA_FLOWER_KEY_L2TPV3_SID,	/* be32 */
++	TCA_FLOWER_L2_MISS,		/* u8 */
++
+ 	__TCA_FLOWER_MAX,
+ };
+ 
+diff --git a/zebra/kernel_netlink.c b/zebra/kernel_netlink.c
+--- a/zebra/kernel_netlink.c
++++ b/zebra/kernel_netlink.c
+@@ -10,6 +10,10 @@
+ #include <linux/netlink.h>
+ #include <linux/rtnetlink.h>
+ #include <linux/filter.h>
++#include <linux/pkt_sched.h>
++#include <linux/tc_act/tc_gact.h>
++#include <linux/tc_act/tc_skbedit.h>
++#include <netinet/if_ether.h>
+ 
+ #include "linklist.h"
+ #include "if.h"
+@@ -1422,6 +1426,186 @@ enum netlink_msg_status netlink_batch_ad
+ 	return FRR_NETLINK_QUEUED;
+ }
+ 
++#define MH_PEER_MARK (1U << 30)
++enum mh_filter {
++	MH_MARK_PEER = 100,
++	MH_PASS_KNOWN = 101,
++	MH_DROP_MARKED = 102,
++};
++
++static bool mh_request(const struct zebra_dplane_ctx *ctx, struct nlmsghdr *n)
++{
++	const struct zebra_dplane_info *ns = dplane_ctx_get_ns(ctx);
++	struct nlsock *nl = kernel_netlink_nlsock_lookup(ns->sock);
++	struct sockaddr_nl snl = {};
++	struct msghdr msg = { .msg_name = &snl, .msg_namelen = sizeof(snl) };
++	struct nlmsghdr *h;
++	struct nlmsgerr *err;
++	int len;
++
++	if (!nl || nl->sock < 0 || !nl->buf)
++		return false;
++	n->nlmsg_flags |= NLM_F_REQUEST | NLM_F_ACK;
++	n->nlmsg_seq = ns->seq;
++	n->nlmsg_pid = nl->snl.nl_pid;
++	if (netlink_send_msg(nl, n, n->nlmsg_len) < 0)
++		return false;
++
++	len = netlink_recv_msg(nl, &msg);
++	h = (struct nlmsghdr *)nl->buf;
++	if (len < (int)NLMSG_LENGTH(sizeof(*err)) || !NLMSG_OK(h, (unsigned int)len) ||
++	    h->nlmsg_len < NLMSG_LENGTH(sizeof(*err)) || h->nlmsg_type != NLMSG_ERROR ||
++	    h->nlmsg_seq != n->nlmsg_seq || snl.nl_pid || (msg.msg_flags & MSG_TRUNC))
++		return false;
++	err = NLMSG_DATA(h);
++	if (err->msg.nlmsg_type != n->nlmsg_type || err->msg.nlmsg_seq != n->nlmsg_seq)
++		return false;
++	if (n->nlmsg_type == RTM_DELTFILTER && err->error == -ENOENT)
++		return true;
++	return netlink_parse_error(nl, h, ns->is_cmd, false) == 1;
++}
++
++static bool mh_flood(const struct zebra_dplane_ctx *ctx, bool df)
++{
++	struct {
++		struct nlmsghdr n;
++		struct ifinfomsg i;
++		uint8_t buf[64];
++	} req = {
++		.n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg)),
++		.n.nlmsg_type = RTM_SETLINK,
++		.i.ifi_family = AF_BRIDGE,
++		.i.ifi_index = dplane_ctx_get_ifindex(ctx),
++	};
++	struct rtattr *prot = nl_attr_nest(&req.n, sizeof(req), IFLA_PROTINFO);
++
++	if (!prot || !nl_attr_put8(&req.n, sizeof(req), IFLA_BRPORT_UNICAST_FLOOD, df) ||
++	    !nl_attr_put8(&req.n, sizeof(req), IFLA_BRPORT_MCAST_FLOOD, df) ||
++	    !nl_attr_put8(&req.n, sizeof(req), IFLA_BRPORT_BCAST_FLOOD, df))
++		return false;
++	nl_attr_nest_end(&req.n, prot);
++	return mh_request(ctx, &req.n);
++}
++
++static bool mh_action(struct nlmsghdr *n, size_t len, enum mh_filter rule)
++{
++	bool mark = rule == MH_MARK_PEER;
++	const char *kind = mark ? "skbedit" : "gact";
++	struct rtattr *actions, *action, *opts;
++
++	actions = nl_attr_nest(n, len, rule == MH_DROP_MARKED ? TCA_FW_ACT : TCA_FLOWER_ACT);
++	action = nl_attr_nest(n, len, 1);
++	if (!actions || !action || !nl_attr_put(n, len, TCA_ACT_KIND, kind, strlen(kind) + 1))
++		return false;
++	opts = nl_attr_nest(n, len, TCA_ACT_OPTIONS);
++	if (!opts)
++		return false;
++	if (mark) {
++		struct tc_skbedit edit = { .action = TC_ACT_OK };
++
++		if (!nl_attr_put(n, len, TCA_SKBEDIT_PARMS, &edit, sizeof(edit)) ||
++		    !nl_attr_put32(n, len, TCA_SKBEDIT_MARK, MH_PEER_MARK) ||
++		    !nl_attr_put32(n, len, TCA_SKBEDIT_MASK, MH_PEER_MARK))
++			return false;
++	} else {
++		struct tc_gact act = { .action = rule == MH_PASS_KNOWN ? TC_ACT_OK : TC_ACT_SHOT };
++
++		if (!nl_attr_put(n, len, TCA_GACT_PARMS, &act, sizeof(act)))
++			return false;
++	}
++	nl_attr_nest_end(n, opts);
++	nl_attr_nest_end(n, action);
++	nl_attr_nest_end(n, actions);
++	return true;
++}
++
++static bool mh_filter_update(const struct zebra_dplane_ctx *ctx, enum mh_filter rule, bool add)
++{
++	const struct dplane_br_port_vxlan *vx = dplane_ctx_get_br_port_vxlan(ctx);
++	const struct ipaddr *peer = dplane_ctx_get_br_port_sph_filters(ctx);
++	bool ingress = rule == MH_MARK_PEER;
++	bool fw = rule == MH_DROP_MARKED;
++	const char *kind = fw ? "fw" : "flower";
++	struct {
++		struct nlmsghdr n;
++		struct tcmsg t;
++		uint8_t buf[512];
++	} req = {
++		.n.nlmsg_len = NLMSG_LENGTH(sizeof(struct tcmsg)),
++		.n.nlmsg_type = add ? RTM_NEWTFILTER : RTM_DELTFILTER,
++		.n.nlmsg_flags = add ? NLM_F_CREATE | NLM_F_REPLACE : 0,
++		.t.tcm_ifindex = ingress ? vx->ifindex : dplane_ctx_get_ifindex(ctx),
++		.t.tcm_parent = TC_H_MAKE(TC_H_CLSACT, ingress ? TC_H_MIN_INGRESS : TC_H_MIN_EGRESS),
++		.t.tcm_handle = fw ? MH_PEER_MARK : 1,
++		.t.tcm_info = TC_H_MAKE(rule << 16, htons(ETH_P_ALL)),
++	};
++	struct nlmsghdr *n = &req.n;
++	size_t len = sizeof(req);
++	struct rtattr *opts;
++
++	if (!nl_attr_put(n, len, TCA_KIND, kind, strlen(kind) + 1))
++		return false;
++	if (!add)
++		return mh_request(ctx, n);
++
++	opts = nl_attr_nest(n, len, TCA_OPTIONS);
++	if (!opts)
++		return false;
++	if (ingress) {
++		if (!nl_attr_put32(n, len, TCA_FLOWER_KEY_ENC_IPV4_SRC, peer->ipaddr_v4.s_addr) ||
++		    !nl_attr_put32(n, len, TCA_FLOWER_KEY_ENC_KEY_ID, htonl(vx->vni)))
++			return false;
++	} else if (fw) {
++		if (!nl_attr_put(n, len, TCA_FW_INDEV, vx->ifname, strlen(vx->ifname) + 1) ||
++		    !nl_attr_put32(n, len, TCA_FW_MASK, MH_PEER_MARK))
++			return false;
++	} else {
++		/* Broadcast also has l2_miss=0. Require an individual destination. */
++		const uint8_t unicast[ETH_ALEN] = {};
++		const uint8_t group_bit[ETH_ALEN] = { 1 };
++
++		if (!nl_attr_put(n, len, TCA_FLOWER_INDEV, vx->ifname, strlen(vx->ifname) + 1) ||
++		    !nl_attr_put(n, len, TCA_FLOWER_KEY_ETH_DST, unicast, ETH_ALEN) ||
++		    !nl_attr_put(n, len, TCA_FLOWER_KEY_ETH_DST_MASK, group_bit, ETH_ALEN) ||
++		    !nl_attr_put8(n, len, TCA_FLOWER_L2_MISS, 0))
++			return false;
++	}
++	if (!mh_action(n, len, rule))
++		return false;
++	nl_attr_nest_end(n, opts);
++	return mh_request(ctx, n);
++}
++
++static enum netlink_msg_status netlink_br_port_update(const struct zebra_dplane_ctx *ctx)
++{
++	const struct dplane_br_port_vxlan *vx = dplane_ctx_get_br_port_vxlan(ctx);
++	uint32_t count = dplane_ctx_get_br_port_sph_filter_cnt(ctx);
++	bool df = !(dplane_ctx_get_br_port_flags(ctx) & DPLANE_BR_PORT_NON_DF);
++	bool ok = true;
++
++	if (!df)
++		ok = mh_flood(ctx, false);
++	if (!count) {
++		if (vx->ifindex)
++			ok &= mh_filter_update(ctx, MH_MARK_PEER, false);
++		ok &= mh_filter_update(ctx, MH_DROP_MARKED, false) &&
++		      mh_filter_update(ctx, MH_PASS_KNOWN, false);
++	} else {
++		ok &= vx->ifindex && count == 1 && IS_IPADDR_V4(dplane_ctx_get_br_port_sph_filters(ctx)) &&
++		      mh_filter_update(ctx, MH_PASS_KNOWN, true) &&
++		      mh_filter_update(ctx, MH_DROP_MARKED, true) &&
++		      mh_filter_update(ctx, MH_MARK_PEER, true);
++	}
++	if (df && ok)
++		ok = mh_flood(ctx, true);
++	if (!ok) {
++		zlog_err("EVPN MH bridge port update failed on %s (VNI %u, peers %u)",
++			 dplane_ctx_get_ifname(ctx), vx->vni, count);
++		return FRR_NETLINK_ERROR;
++	}
++	return FRR_NETLINK_SUCCESS;
++}
++
+ static enum netlink_msg_status nl_put_msg(struct nl_batch *bth,
+ 					  struct zebra_dplane_ctx *ctx)
+ {
+@@ -1474,9 +1658,13 @@ static enum netlink_msg_status nl_put_ms
+ 	case DPLANE_OP_SYS_ROUTE_DELETE:
+ 	case DPLANE_OP_ROUTE_NOTIFY:
+ 	case DPLANE_OP_LSP_NOTIFY:
+-	case DPLANE_OP_BR_PORT_UPDATE:
+ 		return FRR_NETLINK_SUCCESS;
+ 
++	case DPLANE_OP_BR_PORT_UPDATE:
++		/* Several acknowledgements share this context's sequence number. */
++		nl_batch_send(bth);
++		return netlink_br_port_update(ctx);
++
+ 	case DPLANE_OP_INTF_SPEED_GET:
+ 	case DPLANE_OP_IPTABLE_ADD:
+ 	case DPLANE_OP_IPTABLE_DELETE:
+@@ -1559,7 +1747,7 @@ void kernel_update_multi(struct dplane_c
+ 			dplane_ctx_set_status(ctx,
+ 					      ZEBRA_DPLANE_REQUEST_FAILURE);
+ 
+-		if (batch.curlen > batch.limit)
++		if (dplane_ctx_get_op(ctx) == DPLANE_OP_BR_PORT_UPDATE || batch.curlen > batch.limit)
+ 			nl_batch_send(&batch);
+ 	}
+ 
+diff --git a/zebra/zebra_dplane.c b/zebra/zebra_dplane.c
+--- a/zebra/zebra_dplane.c
++++ b/zebra/zebra_dplane.c
+@@ -21,6 +21,7 @@
+ #include "zebra/zebra_router.h"
+ #include "zebra/zebra_dplane.h"
+ #include "zebra/zebra_vxlan_private.h"
++#include "zebra/zebra_evpn_base.h"
+ #include "zebra/zebra_mpls.h"
+ #include "zebra/rt.h"
+ #include "zebra/debug.h"
+@@ -188,6 +189,7 @@ struct dplane_pw_info {
+  * Bridge port info for the dataplane
+  */
+ struct dplane_br_port_info {
++	struct dplane_br_port_vxlan vxlan;
+ 	uint32_t sph_filter_cnt;
+ 	struct ipaddr sph_filters[ES_VTEP_MAX_CNT];
+ 	/* DPLANE_BR_PORT_XXX - see zebra_dplane.h*/
+@@ -3569,6 +3571,14 @@ vrf_id_t dplane_ctx_rule_get_vrfid(const
+  *		PBR RULE ACCESSORS - end
+  **********************************************************************/
+ 
++const struct dplane_br_port_vxlan *
++dplane_ctx_get_br_port_vxlan(const struct zebra_dplane_ctx *ctx)
++{
++	DPLANE_CTX_VALID(ctx);
++
++	return &ctx->u.br_port.vxlan;
++}
++
+ uint32_t dplane_ctx_get_br_port_flags(const struct zebra_dplane_ctx *ctx)
+ {
+ 	DPLANE_CTX_VALID(ctx);
+@@ -5436,7 +5446,8 @@ done:
+ enum zebra_dplane_result dplane_br_port_update(const struct interface *ifp, bool non_df,
+ 					       uint32_t sph_filter_cnt,
+ 					       const struct ipaddr *sph_filters,
+-					       uint32_t backup_nhg_id)
++					       uint32_t backup_nhg_id,
++					       const struct zebra_evpn *zevpn)
+ {
+ 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
+ 	uint32_t flags = 0;
+@@ -5481,8 +5492,15 @@ enum zebra_dplane_result dplane_br_port_
+ 	ctx->u.br_port.flags = flags;
+ 	ctx->u.br_port.backup_nhg_id = backup_nhg_id;
+ 	ctx->u.br_port.sph_filter_cnt = sph_filter_cnt;
+-	memcpy(ctx->u.br_port.sph_filters, sph_filters,
+-	       sizeof(ctx->u.br_port.sph_filters[0]) * sph_filter_cnt);
++	if (sph_filter_cnt)
++		memcpy(ctx->u.br_port.sph_filters, sph_filters, sizeof(*sph_filters) * sph_filter_cnt);
++	if (zevpn && zevpn->vxlan_if) {
++		struct dplane_br_port_vxlan *vx = &ctx->u.br_port.vxlan;
++
++		vx->ifindex = zevpn->vxlan_if->ifindex;
++		strlcpy(vx->ifname, zevpn->vxlan_if->name, sizeof(vx->ifname));
++		vx->vni = zevpn->vni;
++	}
+ 
+ 	/* Enqueue for processing on the dplane pthread */
+ 	ret = dplane_update_enqueue(ctx);
+@@ -7621,12 +7639,17 @@ static void kernel_dplane_handle_result(
+ 						  1, memory_order_relaxed);
+ 		break;
+ 
++	case DPLANE_OP_BR_PORT_UPDATE:
++		if (res != ZEBRA_DPLANE_REQUEST_SUCCESS)
++			atomic_fetch_add_explicit(&zdplane_info.dg_br_port_errors, 1,
++						  memory_order_relaxed);
++		break;
++
+ 	/* Ignore 'notifications' - no-op */
+ 	case DPLANE_OP_SYS_ROUTE_ADD:
+ 	case DPLANE_OP_SYS_ROUTE_DELETE:
+ 	case DPLANE_OP_ROUTE_NOTIFY:
+ 	case DPLANE_OP_LSP_NOTIFY:
+-	case DPLANE_OP_BR_PORT_UPDATE:
+ 		break;
+ 
+ 	/* TODO -- error counters for incoming events? */
+diff --git a/zebra/zebra_dplane.h b/zebra/zebra_dplane.h
+--- a/zebra/zebra_dplane.h
++++ b/zebra/zebra_dplane.h
+@@ -879,6 +879,14 @@ struct zebra_pbr_ipset_entry;
+ void dplane_ctx_get_pbr_ipset_entry(const struct zebra_dplane_ctx *ctx,
+ 				    struct zebra_pbr_ipset_entry *entry);
+ /* Accessors for bridge port information */
++struct zebra_evpn;
++struct dplane_br_port_vxlan {
++	ifindex_t ifindex;
++	char ifname[IFNAMSIZ];
++	vni_t vni;
++};
++const struct dplane_br_port_vxlan *
++dplane_ctx_get_br_port_vxlan(const struct zebra_dplane_ctx *ctx);
+ uint32_t dplane_ctx_get_br_port_flags(const struct zebra_dplane_ctx *ctx);
+ uint32_t
+ dplane_ctx_get_br_port_sph_filter_cnt(const struct zebra_dplane_ctx *ctx);
+@@ -977,7 +985,8 @@ enum zebra_dplane_result dplane_route_no
+ enum zebra_dplane_result dplane_br_port_update(const struct interface *ifp, bool non_df,
+ 					       uint32_t sph_filter_cnt,
+ 					       const struct ipaddr *sph_filters,
+-					       uint32_t backup_nhg_id);
++					       uint32_t backup_nhg_id,
++					       const struct zebra_evpn *zevpn);
+ 
+ /* Forward ref of nhg_hash_entry */
+ struct nhg_hash_entry;
+diff --git a/zebra/zebra_evpn_mh.c b/zebra/zebra_evpn_mh.c
+--- a/zebra/zebra_evpn_mh.c
++++ b/zebra/zebra_evpn_mh.c
+@@ -201,6 +201,12 @@ static void zebra_evpn_local_es_evi_do_d
+ 				es_evi->zevpn, false /* add */);
+ 	}
+ 
++	/* Withdraw the peer filter while the VXLAN device is still known. */
++	if (es_evi->es->zif)
++		dplane_br_port_update(es_evi->es->zif->ifp,
++				      !!(es_evi->es->flags & ZEBRA_EVPNES_NON_DF),
++				      0, NULL, 0, es_evi->zevpn);
++
+ 	/* delete it from the EVPN's local list */
+ 	list_delete_node(es_evi->zevpn->local_es_evi_list,
+ 			&es_evi->l2vni_listnode);
+@@ -269,6 +275,8 @@ static void zebra_evpn_local_es_evi_add(
+ 		zebra_evpn_es_evi_re_eval_send_to_client(es_evi);
+ 
+ 		zebra_evpn_es_evi_mac_install(es_evi);
++		/* A peer can precede the local ES-EVI. */
++		zebra_evpn_es_br_port_dplane_update(es, __func__);
+ 	}
+ }
+ 
+@@ -1806,19 +1814,25 @@ static void zebra_evpn_es_vtep_local_cle
+ }
+ 
+ /* flush all the dataplane br-port info associated with the ES */
+-static bool zebra_evpn_es_br_port_dplane_clear(struct zebra_evpn_es *es)
++static const struct zebra_evpn *zebra_evpn_es_single_vni(const struct zebra_evpn_es *es)
+ {
+-	struct ipaddr sph_filters[ES_VTEP_MAX_CNT];
++	struct zebra_evpn_es_evi *evi;
+ 
++	if (listcount(es->es_evi_list) != 1)
++		return NULL;
++	evi = listnode_head(es->es_evi_list);
++	return evi->zevpn;
++}
++
++static bool zebra_evpn_es_br_port_dplane_clear(struct zebra_evpn_es *es)
++{
+ 	if (!(es->flags & ZEBRA_EVPNES_BR_PORT))
+ 		return false;
+ 
+ 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+ 		zlog_debug("es %s br-port dplane clear", es->esi_str);
+ 
+-	memset(&sph_filters, 0, sizeof(sph_filters));
+-	dplane_br_port_update(es->zif->ifp, false /* non_df */, 0, sph_filters,
+-			      0 /* backup_nhg_id */);
++	dplane_br_port_update(es->zif->ifp, false, 0, NULL, 0, zebra_evpn_es_single_vni(es));
+ 	return true;
+ }
+ 
+@@ -1878,7 +1892,7 @@ static bool zebra_evpn_es_br_port_dplane
+ 	}
+ 
+ 	dplane_br_port_update(es->zif->ifp, !!(es->flags & ZEBRA_EVPNES_NON_DF),
+-			      sph_filter_cnt, sph_filters, backup_nhg_id);
++			      sph_filter_cnt, sph_filters, backup_nhg_id, zebra_evpn_es_single_vni(es));
+ 
+ 	return true;
+ }

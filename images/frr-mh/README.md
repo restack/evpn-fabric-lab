@@ -21,5 +21,39 @@ VXLAN entry. The self entry now shows `extern_learn static` and the group's
 and single-VTEP entries follow the original code. [Linux commit 7308ef8b4a67](https://github.com/torvalds/linux/commit/7308ef8b4a6779a39f68d053c19b53a5c584a663)
 addresses the rejection upstream.
 
+## DF and split horizon on the attachment leaves
+
+[The bridge-port patch](02-bridge-port.patch) handles Zebra's
+`DPLANE_OP_BR_PORT_UPDATE` on Linux. The queue carries the VXLAN device
+and VNI alongside the access ifindex, DF state and active peer. Zebra
+finishes the preceding Netlink batch and checks the kernel acknowledgement
+for each update before completing the bridge-port operation.
+
+The bootstrap provides empty `clsact` qdiscs on the VXLAN device and bond.
+Zebra sets unicast, broadcast and multicast flooding on the bond according
+to the DF election. It closes flooding before a non-DF update and opens it
+after a successful DF update. When a peer joins, Zebra installs three TC
+filters in reverse path order so the egress policy is ready before marking.
+
+| Device and priority | Match | Action |
+| --- | --- | --- |
+| VXLAN ingress 100 | Source VTEP of the other active PE and local VNI | Set skb mark bit 30, preserving the other bits |
+| Bond egress 101 | VXLAN input, individual destination MAC and `l2_miss 0` | Pass known unicast |
+| Bond egress 102 | VXLAN input with bit 30 set | Drop the remaining peer traffic |
+
+The bridge strips tunnel metadata before bond egress. Marking before the
+VLAN lookup preserves the peer identity. Checking the group bit also
+excludes broadcasts from the known-unicast exception. With no active peer,
+Zebra removes the three handles. If removal of the drop rule fails, it
+retains the known-unicast exception.
+
+Use only with Lab 06's single ES, one VNI, one access bond per PE, one
+IPv4 peer and `redirect-off`. Reserve bit 30, initially clear, and the three
+filter priorities. Flood flags affect the whole bond. The tests cover
+unregistered multicast and use the receiving bridge's FDB to classify
+unknown unicast. Registered multicast, multiple segments and IRB on this
+ES are outside the experiment. Updates are sequential. A rejected request
+is logged and counted. A later event can reapply the policy.
+
 Apply the patches in lexical order to the pinned source. They follow
 [FRR's license](https://github.com/FRRouting/frr/blob/frr-10.7.1/COPYING).
