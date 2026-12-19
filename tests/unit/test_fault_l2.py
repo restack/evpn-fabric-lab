@@ -11,7 +11,7 @@ import yaml
 from scripts import fault, fault_probe, render
 from scripts.fault import fault as run_fault
 from scripts.runtime import LABS, LabSpec
-from tests.unit.test_fault_static import FakeStream
+from tests.unit.test_fault_static import FakeStream, simulate_clock
 
 EVPN_L2, LEAVES, L2_FAULTS = "03-evpn-l2", ("leaf1", "leaf2"), ("imet-withdraw", "rt-mismatch", "vtep-withdraw")
 HEALTHY = {"route": True, "mac": True, "flood": True}
@@ -161,6 +161,7 @@ def make(tmp_path, monkeypatch):
         manifest, _ = render._build(EVPN_L2, "t", "efl-e3-t", render.parse_inventory(data or inventory()),
                                     {"router": "frr", "host": "host"})
         fabric = Lab03(tmp_path, manifest)
+        simulate_clock(monkeypatch, fabric)
         monkeypatch.setattr(fault_probe.subprocess, "Popen", lambda argv, **kw: FakeStream(fabric, argv, **kw))
 
         def check_state(lab, phase):

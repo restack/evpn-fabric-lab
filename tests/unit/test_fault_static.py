@@ -5,6 +5,7 @@ import signal
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,6 +15,7 @@ from scripts.fault import fault as run_fault
 ZERO = "00:00:00:00:00:00"
 VTEP = {"leaf1": "10.254.0.11", "leaf2": "10.254.0.12"}
 HOST = {"hosta": "192.168.10.11", "hostb": "192.168.10.12"}
+EPOCH_S = 1797723493.0
 FABRIC = [("spine1", "eth1", "leaf1", "eth1"), ("spine2", "eth1", "leaf1", "eth2"),
           ("spine1", "eth2", "leaf2", "eth1"), ("spine2", "eth2", "leaf2", "eth2")]
 
@@ -157,42 +159,60 @@ class FakeStream:
         self.argv, self.returncode, self.stopped = argv, None, threading.Event()
         fabric.streams[self.node] = self
         self.pid = len(fabric.streams)
-        self.thread = threading.Thread(target=self.ping, daemon=True)
-        self.thread.start()
+        self.log.write_text(f"pid {self.pid}\n")
+        self.seq, self.answered = 0, True
+        self.start = fault_probe.time.monotonic()
+        self.wall_minus_monotonic = fault_probe.time.time() - self.start
 
-    def ping(self):
-        code = 0
+    def sample_until(self, end):
+        if self.returncode is not None or self.stopped.is_set():
+            return
         with self.log.open("a") as out:
-            out.write(f"pid {self.pid}\n")
-            seq, answered = 0, True
-            while not self.stopped.is_set():
-                if self.fabric.exits(self.node, seq + 1):
-                    code = 1
-                    break
-                seq += 1
-                now = time.time()
-                if not answered:
-                    out.write(f"[{now:.6f}] no answer yet for icmp_seq={seq - 1}\n")
-                answered, error = self.fabric.answer(self.node, self.payload)
-                if answered:
-                    out.write(f"[{now + 0.00005:.6f}] {self.payload + 8} bytes from {self.dst}: icmp_seq={seq} ttl=63 "
-                              "time=0.05 ms\n")
+            while (sent := self.start + (self.seq + 0.5) * fault_probe.INTERVAL_S) < end:
+                if self.fabric.exits(self.node, self.seq + 1):
+                    self.exit(out, 1)
+                    return
+                now = sent + self.wall_minus_monotonic
+                if not self.answered:
+                    out.write(f"[{now:.6f}] no answer yet for icmp_seq={self.seq}\n")
+                self.seq += 1
+                self.answered, error = self.fabric.answer(self.node, self.payload)
+                if self.answered:
+                    out.write(f"[{now + 0.00005:.6f}] {self.payload + 8} bytes from {self.dst}: "
+                              f"icmp_seq={self.seq} ttl=63 time=0.05 ms\n")
                 elif error:
-                    out.write(f"[{now:.6f}] From {self.dst} icmp_seq={seq} {error}\n")
-                out.flush()
-                time.sleep(fault_probe.INTERVAL_S)
-            out.write(f"\n{seq} packets transmitted\n")
+                    out.write(f"[{now:.6f}] From {self.dst} icmp_seq={self.seq} {error}\n")
+
+    def exit(self, out, code):
+        out.write(f"\n{self.seq} packets transmitted\n")
         self.returncode = code
 
     def poll(self):
         return self.returncode
 
     def wait(self, timeout=None):
-        self.thread.join(timeout)
+        if self.returncode is None and self.stopped.is_set():
+            with self.log.open("a") as out:
+                self.exit(out, 0)
         return self.returncode
 
     def kill(self):
         self.stopped.set()
+
+
+def simulate_clock(monkeypatch, fabric):
+    now = 0.0
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+        for stream in fabric.streams.values():
+            stream.sample_until(now)
+
+    clock = SimpleNamespace(time=lambda: EPOCH_S + now, monotonic=lambda: now, sleep=advance,
+                            strftime=time.strftime, gmtime=time.gmtime)
+    monkeypatch.setattr(fault, "time", clock)
+    monkeypatch.setattr(fault_probe, "time", clock)
 
 
 @pytest.fixture
@@ -203,6 +223,7 @@ def lab02(tmp_path, monkeypatch):
     for name, value in dict(OUTAGE_HOLD_S=0.2, POLL_S=0.01, BASELINE_DEADLINE_S=2.0, CONVERGENCE_TIMEOUT_S=0.5).items():
         monkeypatch.setattr(fault, name, value)
     fabric = Lab02(tmp_path)
+    simulate_clock(monkeypatch, fabric)
     monkeypatch.setattr(fault_probe.subprocess, "Popen", lambda argv, **kw: FakeStream(fabric, argv, **kw))
     return fabric
 
@@ -314,7 +335,7 @@ def test_a_control_that_exits_after_its_baseline_blocks_injection(lab02, stub):
 
     def late(lab):
         while lab02.streams["leaf1"].poll() is None:
-            time.sleep(0.01)
+            fault.time.sleep(0.01)
         return drop_flood(lab)
 
     stub(late)
