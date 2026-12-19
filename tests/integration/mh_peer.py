@@ -1,5 +1,3 @@
-"""Lab 06 native split horizon, exercised between steady-state verifies."""
-
 import json
 import time
 from collections import Counter

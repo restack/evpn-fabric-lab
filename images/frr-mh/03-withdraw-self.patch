@@ -78,7 +78,7 @@ diff --git a/zebra/zebra_evpn_mac.c b/zebra/zebra_evpn_mac.c
 +	if (res == ZEBRA_DPLANE_REQUEST_FAILURE)
  		return -1;
 +
-+	mac->sync_nhg_id = CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) ? nhg_id : 0;
++	mac->queued_local_nhg_id = CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) ? nhg_id : 0;
 +	return 0;
  }
  
@@ -93,7 +93,7 @@ diff --git a/zebra/zebra_evpn_mac.c b/zebra/zebra_evpn_mac.c
 +	if (res == ZEBRA_DPLANE_REQUEST_FAILURE)
  		return -1;
 +
-+	mac->sync_nhg_id = 0;
++	mac->queued_local_nhg_id = 0;
 +	return 0;
  }
  
@@ -116,14 +116,14 @@ diff --git a/zebra/zebra_evpn_mac.c b/zebra/zebra_evpn_mac.c
 +				   set_inactive);
 +
 +	/* Moving the bridge master back to the access port leaves the VXLAN self entry. */
-+	if (res != ZEBRA_DPLANE_REQUEST_FAILURE && mac->sync_nhg_id &&
++	if (res != ZEBRA_DPLANE_REQUEST_FAILURE && mac->queued_local_nhg_id &&
 +	    CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) && mac->es &&
 +	    (mac->es->flags & ZEBRA_EVPNES_OPER_UP) &&
-+	    mac->sync_nhg_id == mac->es->nhg_id && zevpn->vxlan_if) {
++	    mac->queued_local_nhg_id == mac->es->nhg_id && zevpn->vxlan_if) {
 +		res = dplane_mac_del_self(zevpn->vxlan_if, br_ifp, &mac->macaddr, zevpn->vni,
-+					  mac->sync_nhg_id);
++					  mac->queued_local_nhg_id);
 +		if (res != ZEBRA_DPLANE_REQUEST_FAILURE)
-+			mac->sync_nhg_id = 0;
++			mac->queued_local_nhg_id = 0;
 +	}
  	return 0;
  }
@@ -131,13 +131,12 @@ diff --git a/zebra/zebra_evpn_mac.c b/zebra/zebra_evpn_mac.c
 diff --git a/zebra/zebra_evpn_mac.h b/zebra/zebra_evpn_mac.h
 --- a/zebra/zebra_evpn_mac.h
 +++ b/zebra/zebra_evpn_mac.h
-@@ -96,6 +96,9 @@
+@@ -96,6 +96,8 @@
  
  		struct ipaddr r_vtep_ip;
  	} fwd_info;
 +
-+	/* NHG queued for a synced local MAC while its access port was down. */
-+	uint32_t sync_nhg_id;
++	uint32_t queued_local_nhg_id;
  
  	/* Local or remote ES */
  	struct zebra_evpn_es *es;

@@ -351,20 +351,31 @@ diff --git a/zebra/zebra_dplane.h b/zebra/zebra_dplane.h
 diff --git a/zebra/zebra_evpn_mh.c b/zebra/zebra_evpn_mh.c
 --- a/zebra/zebra_evpn_mh.c
 +++ b/zebra/zebra_evpn_mh.c
-@@ -201,6 +201,12 @@ static void zebra_evpn_local_es_evi_do_d
+@@ -185,6 +185,13 @@ struct zebra_evpn_es_evi *zebra_evpn_es_
+ 	return RB_FIND(zebra_es_evi_rb_head, &zevpn->es_evi_rb_tree, &es_evi);
+ }
+ 
++static void zebra_evpn_es_withdraw_peer_filters(const struct zebra_evpn_es *es,
++					       const struct zebra_evpn *zevpn, bool non_df)
++{
++	if (es->zif)
++		dplane_br_port_update(es->zif->ifp, non_df, 0, NULL, 0, zevpn);
++}
++
+ /* Tell BGP about an ES-EVI deletion and then delete it */
+ static void zebra_evpn_local_es_evi_do_del(struct zebra_evpn_es_evi *es_evi)
+ {
+@@ -201,6 +208,9 @@ static void zebra_evpn_local_es_evi_do_d
  				es_evi->zevpn, false /* add */);
  	}
  
-+	/* Withdraw the peer filter while the VXLAN device is still known. */
-+	if (es_evi->es->zif)
-+		dplane_br_port_update(es_evi->es->zif->ifp,
-+				      !!(es_evi->es->flags & ZEBRA_EVPNES_NON_DF),
-+				      0, NULL, 0, es_evi->zevpn);
++	zebra_evpn_es_withdraw_peer_filters(es_evi->es, es_evi->zevpn,
++					   !!(es_evi->es->flags & ZEBRA_EVPNES_NON_DF));
 +
  	/* delete it from the EVPN's local list */
  	list_delete_node(es_evi->zevpn->local_es_evi_list,
  			&es_evi->l2vni_listnode);
-@@ -269,6 +275,8 @@ static void zebra_evpn_local_es_evi_add(
+@@ -269,6 +279,8 @@ static void zebra_evpn_local_es_evi_add(
  		zebra_evpn_es_evi_re_eval_send_to_client(es_evi);
  
  		zebra_evpn_es_evi_mac_install(es_evi);
@@ -373,7 +384,7 @@ diff --git a/zebra/zebra_evpn_mh.c b/zebra/zebra_evpn_mh.c
  	}
  }
  
-@@ -1805,20 +1813,26 @@ static void zebra_evpn_es_vtep_local_cle
+@@ -1805,20 +1817,26 @@ static void zebra_evpn_es_vtep_local_cle
  		zebra_evpn_mh_vtep_free(mh_vtep);
  }
  
@@ -401,11 +412,11 @@ diff --git a/zebra/zebra_evpn_mh.c b/zebra/zebra_evpn_mh.c
 -	memset(&sph_filters, 0, sizeof(sph_filters));
 -	dplane_br_port_update(es->zif->ifp, false /* non_df */, 0, sph_filters,
 -			      0 /* backup_nhg_id */);
-+	dplane_br_port_update(es->zif->ifp, false, 0, NULL, 0, zebra_evpn_es_single_vni(es));
++	zebra_evpn_es_withdraw_peer_filters(es, zebra_evpn_es_single_vni(es), false);
  	return true;
  }
  
-@@ -1878,7 +1892,7 @@ static bool zebra_evpn_es_br_port_dplane
+@@ -1878,7 +1896,7 @@ static bool zebra_evpn_es_br_port_dplane
  	}
  
  	dplane_br_port_update(es->zif->ifp, !!(es->flags & ZEBRA_EVPNES_NON_DF),
