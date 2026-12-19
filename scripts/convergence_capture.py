@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 import struct
 import subprocess
 import time
@@ -8,6 +7,7 @@ from collections.abc import Iterator
 from contextlib import ExitStack
 from pathlib import Path
 
+from scripts import tcpdump
 from scripts.runtime import Run, handle_termination
 from scripts.verify_capture import VXLAN_PORT
 
@@ -18,7 +18,6 @@ _FORMATS = {
     bytes.fromhex("4d3cb2a1"): ("<", 1_000_000_000),
     bytes.fromhex("a1b23c4d"): (">", 1_000_000_000),
 }
-_COUNTER = re.compile(r"([0-9]+) packets? (captured|received by filter|dropped by kernel|dropped by interface)")
 
 
 def records(path: Path, *, live: bool = False) -> Iterator[tuple[float, bytes]]:
@@ -49,36 +48,24 @@ def records(path: Path, *, live: bool = False) -> Iterator[tuple[float, bytes]]:
             yield seconds + fraction / scale, frame
 
 
-def _listening(line: str, iface: str) -> bool:
-    return line.startswith(f"tcpdump: listening on {iface},")
-
-
 def _status(directory: Path, key: str, iface: str) -> dict:
     pcap, log = directory / f"{key}.pcap", directory / f"{key}.log"
-    counters = {}
     errors = []
-    listening = False
+    text = ""
     frames = 0
     try:
-        for line in log.read_text().splitlines():
-            if not listening and _listening(line, iface):
-                listening = True
-            elif listening and (m := _COUNTER.fullmatch(line)) and m[2] not in counters:
-                counters[m[2]] = int(m[1])
-            else:
-                errors.append(line or "empty log line")
+        text = log.read_text()
     except (OSError, ValueError) as exc:
         errors.append(str(exc))
     try:
-        for _ in records(pcap):
-            frames += 1
+        frames = sum(1 for _ in records(pcap))
     except (OSError, ValueError) as exc:
         errors.append(str(exc))
-    captured = counters.get("captured")
-    received = counters.get("received by filter")
-    dropped = counters.get("dropped by kernel")
-    if dropped is not None:
-        dropped += counters.get("dropped by interface", 0)
+    listening = tcpdump.listening(text.partition("\n")[0], iface)
+    report = tcpdump.report(text)
+    if error := report.validate(frames):
+        errors.append(error)
+    captured, received, dropped = report.captured, report.received, report.dropped
     if not listening:
         errors.append(f"no listening banner for {iface}")
     if captured != frames or received != frames or dropped != 0:
@@ -96,19 +83,6 @@ def status(directory: Path, taps: Taps) -> dict[str, dict]:
 
 
 _BPF = f"arp or icmp or udp port {VXLAN_PORT} or (ip[6:2] & 0x3fff != 0)"
-# Keep the control pipe in the parent shell. Only its own child can match
-# both $! and PPid, even if tcpdump exited and its PID was recycled.
-_CAPTURE = """
-trap 'exit 1' CHLD
-timeout -s TERM 300 "$@" </dev/null &
-pid=$!
-read -r stop || echo "capture control pipe closed" >&2
-trap - CHLD
-read -r child name state parent rest < "/proc/$pid/stat" || exit 1
-[ "$child" = "$pid" ] && [ "$parent" = "$$" ] && [ "$state" != Z ] || exit 1
-kill -TERM "$pid" || exit 1
-wait "$pid"
-"""
 
 
 class Capture:
@@ -128,35 +102,70 @@ class Capture:
             self._stack.enter_context(handle_termination())
             self._stack.callback(self._stop)
             for node, iface in self.taps:
-                key = f"{node}-{iface}"
-                if key in self._procs:
-                    raise ValueError(f"duplicate capture tap {key}")
-                argv = ["docker", "exec", "-i", self.run.container(node), "sh", "-c", _CAPTURE, "sh",
-                        "tcpdump", "-i", iface, "-nn", "-s", "0", "--immediate-mode", "-U", "-w", "-", self.bpf]
-                with (
-                    handle_termination(defer=True),
-                    (self.directory / f"{key}.pcap").open("wb") as out,
-                    (self.directory / f"{key}.log").open("wb") as err,
-                ):
-                    self._procs[key] = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=out, stderr=err, process_group=0)
+                self._start(node, iface)
             self._wait_ready()
             return self
         except BaseException:
             self._stack.close()
             raise
 
+    def _start(self, node: str, iface: str) -> None:
+        key = f"{node}-{iface}"
+        if key in self._procs:
+            raise ValueError(f"duplicate capture tap {key}")
+        argv = ["docker", "exec", "-i", self.run.container(node), *tcpdump.command(300, iface, 0, self.bpf)]
+        with (
+            handle_termination(defer=True),
+            (self.directory / f"{key}.pcap").open("wb") as out,
+            (self.directory / f"{key}.log").open("wb") as err,
+        ):
+            self._procs[key] = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=out, stderr=err, process_group=0)
+
+    def _reopen(self, node: str, iface: str) -> None:
+        key = f"{node}-{iface}"
+        with handle_termination(defer=True):
+            proc = self._procs.pop(key)
+            self._finish({key: proc})
+            report = tcpdump.report((self.directory / f"{key}.log").read_text())
+            frames = sum(1 for _ in records(self.directory / f"{key}.pcap"))
+            if proc.returncode or not report.can_reopen(frames):
+                raise RuntimeError(f"{key} failed to close during startup: {report}")
+            for ext in ("pcap", "log"):
+                path = self.directory / f"{key}.{ext}"
+                path.rename(path.with_name(f"{path.name}.startup"))
+            self._start(node, iface)
+
     def _wait_ready(self) -> None:
         deadline = time.monotonic() + 10
+        requested, restarted = set(), set()
         while True:
             waiting = []
             for node, iface in self.taps:
                 key = f"{node}-{iface}"
+                proc = self._procs[key]
                 log = (self.directory / f"{key}.log").read_text(errors="replace")
                 banner, newline, rest = log.partition("\n")
-                if self._procs[key].poll() is not None or rest or (newline and not _listening(banner, iface)):
+                bad_banner = newline and not tcpdump.listening(banner, iface)
+                if proc.poll() is not None or bad_banner or (rest and key not in requested):
                     raise RuntimeError(f"{key} failed to start: {log.strip()}")
-                if not newline:
-                    waiting.append(key)
+                if newline and key not in requested:
+                    try:
+                        tcpdump.control(proc, b"stats")
+                    except BrokenPipeError as exc:
+                        raise RuntimeError(f"{key} exited during startup") from exc
+                    requested.add(key)
+                if "\n" in rest:
+                    counts = tcpdump.progress(rest.removesuffix("\n"))
+                    if counts is None:
+                        raise RuntimeError(f"{key} unexpected startup log: {rest.strip()}")
+                    if counts.ready:
+                        continue
+                    if not counts.can_reopen or key in restarted:
+                        raise RuntimeError(f"{key} invalid startup counters: {rest.strip()}")
+                    self._reopen(node, iface)
+                    requested.remove(key)
+                    restarted.add(key)
+                waiting.append(key)
             if not waiting:
                 return
             if time.monotonic() >= deadline:
@@ -168,20 +177,23 @@ class Capture:
 
     def _stop(self) -> None:
         with handle_termination(defer=True):
-            for proc in self._procs.values():
-                try:
-                    proc.stdin.write(b"stop\n")
-                    proc.stdin.close()
-                except BrokenPipeError:
-                    pass
-            deadline = time.monotonic() + 5
-            for key, proc in self._procs.items():
-                try:
-                    proc.wait(timeout=max(0, deadline - time.monotonic()))
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
-                if proc.returncode:
-                    with (self.directory / f"{key}.log").open("a") as log:
-                        print(f"capture exited with status {proc.returncode}", file=log)
+            self._finish(self._procs)
             self.status = status(self.directory, self.taps)
+
+    def _finish(self, processes: dict[str, subprocess.Popen]) -> None:
+        for proc in processes.values():
+            try:
+                tcpdump.control(proc, b"stop")
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
+        deadline = time.monotonic() + 5
+        for key, proc in processes.items():
+            try:
+                proc.wait(timeout=max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            if proc.returncode:
+                with (self.directory / f"{key}.log").open("a") as log:
+                    print(f"capture exited with status {proc.returncode}", file=log)

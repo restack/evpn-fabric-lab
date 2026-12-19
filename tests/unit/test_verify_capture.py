@@ -358,6 +358,18 @@ def test_capture_accepts_a_capture_that_wrote_every_filtered_packet():
     assert capture_frames_and_status(True, pcap([]), tcpdump_log(0, 0))[1]["complete"]
 
 
+@pytest.mark.parametrize("notice", [
+    "tcpdump: 0 packets captured, 2 packets received by filter, 0 packets dropped by kernel",
+    "tcpdump: 0 packets captured, 0 packets received by filter, 1 packet dropped by kernel",
+    "tcpdump: 3 packets captured, 3 packets received by filter, 0 packets dropped by kernel",
+    "tcpdump: counters unavailable", "0 packets dropped by kernel", "capture exited with status 1",
+])
+def test_startup_problems_cannot_be_erased_by_good_final_counters(notice):
+    banner, counters = tcpdump_log(2, 2).split("\n", 1)
+    log = f"{banner}\n{notice}\n{counters}"
+    assert not capture_frames_and_status(True, pcap(TWO), log)[1]["complete"]
+
+
 @pytest.mark.parametrize(
     ("listening", "data", "log", "observed"),
     [

@@ -11,7 +11,7 @@ import pytest
 
 from scripts import verify_overlay
 from scripts.verify import Session, verify
-from scripts.verify_capture import Capture, decode, frames
+from scripts.verify_capture import Capture, capture_frames_and_status, decode, frames
 
 PHASE0 = {
     "lab": "00-compatibility",
@@ -168,15 +168,26 @@ def fake_docker(tmp_path, monkeypatch):
     script = bin_dir / "docker"
     script.write_text(
         "#!/bin/sh\n"
-        'printf "%s\\n" "$@" > "$FAKE_ARGS"\n'
+        'printf "%s\\0" "$@" > "$FAKE_ARGS"\n'
         'printf "%s\\n" "$FAKE_BANNER" >&2\n'
+        'read -r action && test "$action" = stats || exit 1\n'
+        'received=0\n'
+        'if test "$BUSY" = always || { test "$BUSY" = once && ! test -e "$FAKE_ARGS.first"; }; then received=2; fi\n'
+        'touch "$FAKE_ARGS.first"\n'
+        'printf "tcpdump: 0 packets captured, %s packets received by filter, %s packets dropped by kernel\\n" '
+        '"$received" "$DROPS" >&2\n'
+        'read -r action || exit 1\n'
+        'printf "%s\\n" "$action" >> "$FAKE_ARGS.actions"\n'
         'cat "$FAKE_PCAP"\n'
-        'printf "1 packet captured\\n" >&2\n'
+        'printf "1 packet captured\\n%s packets received by filter\\n0 packets dropped by kernel\\n" "$((received + 1))" >&2\n'
     )
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("PATH", f"{bin_dir}:" + os.environ["PATH"])
     monkeypatch.setenv("FAKE_ARGS", str(tmp_path / "args"))
     monkeypatch.setenv("FAKE_PCAP", str(tmp_path / "in.pcap"))
+    monkeypatch.setenv("FAKE_BANNER", "tcpdump: listening on eth2, link-type EN10MB (Ethernet), snapshot length 256 bytes")
+    monkeypatch.setenv("BUSY", "")
+    monkeypatch.setenv("DROPS", "0")
     return tmp_path
 
 
@@ -192,7 +203,6 @@ def fake_docker(tmp_path, monkeypatch):
 def test_capture_runs_a_bounded_tcpdump_and_returns_its_pcap(fake_docker, monkeypatch, options, bpf):
     data = pcap([echo("hosta", "hostb", 8)])
     (fake_docker / "in.pcap").write_bytes(data)
-    monkeypatch.setenv("FAKE_BANNER", "tcpdump: listening on eth2, link-type EN10MB (Ethernet), snapshot length 256 bytes")
 
     capture = Capture("clab-efl-p0-t0-leaf1", "eth2", 4, **options)
     capture_group = os.getpgid(capture.proc.pid)
@@ -201,11 +211,35 @@ def test_capture_runs_a_bounded_tcpdump_and_returns_its_pcap(fake_docker, monkey
     assert (capture_group != os.getpgrp()) == options.get("own_process_group", False)
     assert capture.listening
     assert out == data
-    assert log.endswith("1 packet captured\n")
-    assert (fake_docker / "args").read_text().split("\n")[:-1] == [
-        "exec", "clab-efl-p0-t0-leaf1", "timeout", "-s", "INT", "4",
-        "tcpdump", "-i", "eth2", "-nn", "-U", "--immediate-mode", "-s", "256", "-w", "-", *bpf,
+    assert capture_frames_and_status(capture.listening, out, log)[1]["complete"]
+    args = (fake_docker / "args").read_text().split("\0")[:-1]
+    assert args[:7] == ["exec", "-i", "clab-efl-p0-t0-leaf1", "timeout", "-s", "TERM", "4"]
+    assert args[args.index("tcpdump"):] == [
+        "tcpdump", "-i", "eth2", "-nn", "-U", "--immediate-mode", "-s", "256", "-w", "-", " ".join(bpf),
     ]
+
+
+@pytest.mark.parametrize("busy,drops,ready,actions", [
+    ("once", "0", True, ["stop", "timed"]),
+    ("always", "0", False, ["stop", "stop"]),
+    ("", "1", False, ["stop"]),
+])
+def test_fixed_capture_checks_startup_before_the_timed_window(fake_docker, monkeypatch, busy, drops, ready, actions):
+    data = pcap([echo("hosta", "hostb", 8)])
+    (fake_docker / "in.pcap").write_bytes(data)
+    monkeypatch.setenv("BUSY", busy)
+    monkeypatch.setenv("DROPS", drops)
+    capture = Capture("worker", "eth2", 4, image="pinned")
+    assert capture.listening is ready
+    out, log = capture.finish()
+    assert out == data and capture_frames_and_status(ready, out, log)[1]["complete"] is ready
+    assert (fake_docker / "args.actions").read_text().splitlines() == actions
+    assert (fake_docker / "args").read_text().split("\0")[:6] == ["run", "--rm", "-i", "--network", "container:worker", "pinned"]
+    if busy:
+        assert "startup" in log and "2 packets received by filter" in log
+    if ready:
+        modified = log.replace("0 packets received by filter", "3 packets received by filter")
+        assert not capture_frames_and_status(True, out, modified)[1]["complete"]
 
 
 def test_capture_reports_a_tcpdump_that_never_listened(fake_docker, monkeypatch):

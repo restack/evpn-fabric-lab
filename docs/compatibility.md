@@ -308,8 +308,15 @@ Each run has its own `artifacts/<lab>/<run-id>/` directory outside Git.
 | `verify/<timestamp>/<node>/tenants.wire.isolation/` | The Lab 05 traffic window covers both uplinks on leaf1 and both tenants' access ports on both leaves. Compare the full ICMP payload with the ingress frame for that sequence. |
 | `collect/<timestamp>/` | Version and configuration metadata, command index with exit codes and per-node snapshots |
 
-A failed attempt stays in the history. Check the last event for the current result and the earlier events for a failed baseline or recovery. If a fault leaves the fabric degraded, save `make collect`, tear the run down and deploy a fresh ID.
+## Why are there two sets of packet counters?
 
+The [pcap runners](../scripts/tcpdump.py) ask tcpdump for counters before sending the first probe. Read the second line of each tap's log. If the filter has already received more packets than tcpdump captured, the runner reopens that tap once. A second mismatch or a reported drop prevents the measurement from starting. Older logs have only the final counters.
+
+[Fixed windows](../scripts/verify_capture.py) append the original startup log to the new log with a `startup:` prefix. [Continuous captures](../scripts/convergence_capture.py) in Labs 06, 07 and 09 save the initial files as `.log.startup` and `.pcap.startup`.
+
+Once the experiment starts, the runner keeps every tap open through the measurement. The final captured and received counts must both equal the number of complete frames in the pcap, with zero drops. A mismatch invalidates the run even if every probe behaved as expected.
+
+A failed attempt stays in the history. Check the last event for the current result and the earlier events for a failed baseline or recovery. If a fault leaves the fabric degraded, save `make collect`, tear the run down and deploy a fresh ID.
 
 ## Experimental multihoming
 

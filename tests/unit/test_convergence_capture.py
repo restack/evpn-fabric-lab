@@ -12,6 +12,7 @@ TAPS = (("leaf1", "eth1"), ("leaf1", "eth2"))
 FRAME = bytes(range(64))
 READY = "tcpdump: listening on eth1, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n"
 COUNTS = "1 packet captured\n1 packet received by filter\n0 packets dropped by kernel\n"
+START = "tcpdump: 1 packet captured, 1 packet received by filter, 0 packets dropped by kernel\n"
 
 
 def header(order="<", magic=0xA1B2C3D4, snap=262144, link=1):
@@ -80,6 +81,18 @@ def test_status_rejects_unproven_capture(tmp_path, log):
     assert not result["complete"] and result["error"]
 
 
+@pytest.mark.parametrize("progress, valid", [
+    (START, True), (START * 2, False), (START.rstrip(), False),
+    (START.replace("1 packet received", "2 packets received"), False),
+    (START.replace("0 packets", "1 packet"), False),
+    (START.replace("1 packet", "2 packets"), False),
+])
+def test_replay_checks_startup_counters_when_present(tmp_path, progress, valid):
+    (tmp_path / "leaf1-eth1.pcap").write_bytes(header() + packet())
+    (tmp_path / "leaf1-eth1.log").write_text(READY + progress + COUNTS)
+    assert status(tmp_path, TAPS)["leaf1-eth1"]["complete"] is valid
+
+
 @pytest.mark.parametrize("data", [header(), header() + packet()[:-1], header() + packet(original=128)])
 def test_status_cross_checks_counters_with_complete_frames(tmp_path, data):
     (tmp_path / "leaf1-eth1.pcap").write_bytes(data)
@@ -110,14 +123,31 @@ assert sys.argv[sys.argv.index("-w") + 1] == "-"
 assert all(x in " ".join(sys.argv) for x in ("icmp", "arp", "4789", "0x3fff"))
 directory = Path(__file__).parent
 (directory / (iface + ".filter")).write_text(sys.argv[-1])
+ready = directory / (iface + ".ready")
+first = not ready.exists()
+
+def report(*args):
+    mismatch = iface == "busy" or (iface in ("once", "late-drop", "exit") and first)
+    counts = {START!r}
+    if mismatch:
+        counts = counts.replace("1 packet received", "2 packets received")
+    elif iface == "drop":
+        counts = counts.replace("0 packets", "1 packet")
+    elif iface == "reversed":
+        counts = counts.replace("1 packet received", "0 packets received")
+    elif iface == "bad":
+        counts = "tcpdump: no counters available\\n"
+    print(counts, end="", file=sys.stderr, flush=True)
 
 def stop(*args):
     print("4096 packets captured", file=sys.stderr)
-    print("4096 packets received by filter", file=sys.stderr)
-    print("0 packets dropped by kernel", file=sys.stderr)
-    sys.exit(0)
+    received = 4097 if iface == "late" else 4096
+    print(received, "packets received by filter", file=sys.stderr)
+    print("1 packet dropped by kernel" if iface == "late-drop" else "0 packets dropped by kernel", file=sys.stderr)
+    sys.exit(1 if iface == "exit" else 0)
 
 signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGUSR1, report)
 sys.stdout.buffer.write({header()!r} + {packet()!r} * 4096)
 sys.stdout.flush()
 if iface in ("broken", "delayed"):
@@ -128,10 +158,11 @@ if iface in ("broken", "delayed"):
         sys.exit("tcpdump: no such device")
     time.sleep(0.05)
 print({READY!r}.replace("eth1", iface), end="", file=sys.stderr)
-(directory / (iface + ".ready")).touch()
+ready.touch()
 if iface == "early":
     stop()
-signal.pause()
+while True:
+    signal.pause()
 """)
     docker.chmod(0o700)
     tcpdump.chmod(0o700)
@@ -147,6 +178,36 @@ def test_all_large_taps_are_readable_before_exit_and_replay_afterwards(tmp_path,
             assert sum(1 for _ in records(tmp_path / f"{node}-{iface}.pcap", live=True)) == 4096
     assert capture.status == status(tmp_path, TAPS)
     assert all(tap["complete"] for tap in capture.status.values())
+
+
+def test_only_a_tap_with_excess_startup_receives_is_reopened_before_stimuli(tmp_path, run):
+    taps = (TAPS[0], ("leaf1", "once"))
+    with Capture(run, tmp_path, taps) as capture:
+        assert START in (tmp_path / "leaf1-once.log").read_text()
+        assert "2 packets received" in (tmp_path / "leaf1-once.log.startup").read_text()
+        assert (tmp_path / "leaf1-once.pcap.startup").read_bytes() == header() + packet() * 4096
+        assert not list(tmp_path.glob("leaf1-eth1.*.startup"))
+    assert capture.status == status(tmp_path, taps)
+    assert all(tap["complete"] for tap in capture.status.values())
+
+
+@pytest.mark.parametrize("iface", ["busy", "drop", "bad", "reversed", "late-drop", "exit"])
+def test_invalid_startup_counters_abort_before_stimuli(tmp_path, run, iface):
+    taps = (TAPS[0], ("leaf1", iface))
+    capture = Capture(run, tmp_path, taps)
+    with pytest.raises(RuntimeError, match=f"leaf1-{iface}"):
+        with capture:
+            pytest.fail("started with invalid counters")
+    assert capture.status["leaf1-eth1"]["complete"]
+    assert not capture.status[f"leaf1-{iface}"]["complete"]
+    assert (tmp_path / f"leaf1-{iface}.log.startup").exists() == (iface == "busy")
+
+
+def test_excess_receives_after_stimuli_fail_without_retry(tmp_path, run):
+    with Capture(run, tmp_path, (("leaf1", "late"),)) as capture:
+        assert START in (tmp_path / "leaf1-late.log").read_text()
+    assert not capture.status["leaf1-late"]["complete"]
+    assert not list(tmp_path.glob("*.startup"))
 
 
 @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])

@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 import ipaddress
-import re
 import selectors
 import struct
 import subprocess
 from typing import NamedTuple
 
+from scripts import tcpdump
+
 VXLAN_PORT = 4789
 SNAPLEN = 256
-_COUNTER = re.compile(r"^(\d+) packets? (captured|received by filter|dropped by \w+)$", re.M)
 
 
 class Capture:
@@ -17,56 +17,89 @@ class Capture:
                  own_process_group: bool = False, image: str | None = None, snaplen: int = SNAPLEN) -> None:
         self.iface = iface
         self.seconds = seconds
-        prefix = ["docker", "exec", container] if not image else [
-            "docker", "run", "--rm", "--network", f"container:{container}", image,
+        self.listening = False
+        self._finished = None
+        self._startup = ""
+        prefix = ["docker", "exec", "-i", container] if not image else [
+            "docker", "run", "--rm", "-i", "--network", f"container:{container}", image,
         ]
-        self.proc = subprocess.Popen(
-            [*prefix, "timeout", "-s", "INT", str(seconds),
-             "tcpdump", "-i", iface, "-nn", "-U", "--immediate-mode", "-s", str(snaplen), "-w", "-", *bpf.split()],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            process_group=0 if own_process_group else None,
-        )
+        for attempt in range(2):
+            self.proc = subprocess.Popen(
+                [*prefix, *tcpdump.command(seconds, iface, snaplen, bpf)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                process_group=0 if own_process_group else None,
+            )
+            self.banner = ""
+            try:
+                self.banner = self._line()
+                if not tcpdump.listening(self.banner, iface):
+                    return
+                tcpdump.control(self.proc, b"stats")
+                line = self._line()
+                self.banner += line
+                counts = tcpdump.progress(line.removesuffix("\n"))
+                if counts and counts.ready:
+                    tcpdump.control(self.proc, b"timed")
+                    self.listening = True
+                    return
+                tcpdump.control(self.proc, b"stop")
+            except BrokenPipeError:
+                return
+            except BaseException:
+                self.finish()
+                raise
+            if attempt or not counts or not counts.can_reopen:
+                return
+            pcap, log = self.finish()
+            try:
+                if self.proc.returncode or not tcpdump.report(log).can_reopen(len(frames(pcap))):
+                    return
+            except ValueError:
+                return
+            self._startup = "".join(f"startup: {row}\n" for row in log.splitlines())
+            self._finished = None
+
+    def _line(self) -> str:
         with selectors.DefaultSelector() as selector:
             selector.register(self.proc.stderr, selectors.EVENT_READ)
-            ready = selector.select(timeout=seconds)
-        self.banner = self.proc.stderr.readline().decode(errors="replace") if ready else ""
-
-    @property
-    def listening(self) -> bool:
-        return f"listening on {self.iface}," in self.banner
+            if not selector.select(timeout=self.seconds):
+                return ""
+        return self.proc.stderr.readline().decode(errors="replace")
 
     def finish(self) -> tuple[bytes, str]:
+        if self._finished is not None:
+            return self._finished
         try:
             pcap, err = self.proc.communicate(timeout=self.seconds + 10)
         except subprocess.TimeoutExpired:
             self.proc.kill()
             pcap, err = self.proc.communicate()
-        return pcap, self.banner + err.decode(errors="replace")
+        log = self.banner + err.decode(errors="replace")
+        if self.proc.returncode:
+            log += f"capture exited with status {self.proc.returncode}\n"
+        self._finished = pcap, log + self._startup
+        return self._finished
 
 
 def capture_frames_and_status(listening: bool, pcap: bytes, log: str) -> tuple[list[bytes], dict]:
-    counters = {what: int(count) for count, what in _COUNTER.findall(log)}
+    report = tcpdump.report(log)
     records, error = [], None
     if listening:
         try:
             records = frames(pcap)
         except ValueError as exc:
             error = str(exc)
-    dropped = None
-    if "dropped by kernel" in counters:
-        dropped = sum(count for what, count in counters.items() if what.startswith("dropped"))
+    error = error or report.validate(len(records))
     status = {
         "listening": listening,
         "frames": len(records),
-        "captured": counters.get("captured"),
-        "received": counters.get("received by filter"),
-        "dropped": dropped,
+        "captured": report.captured,
+        "received": report.received,
+        "dropped": report.dropped,
         "error": error,
     }
     status["complete"] = (
-        listening and error is None and status["captured"] == status["received"] == len(records) and dropped == 0
+        listening and error is None and status["captured"] == status["received"] == len(records) and report.dropped == 0
     )
     return records, status
 

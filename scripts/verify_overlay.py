@@ -236,7 +236,7 @@ def _capture(session: Session, hosts: list[str], leaf_of: dict[str, str]) -> dic
 
     def probe() -> tuple[bool, Any]:
         captures = [Capture(session.run.container(leaf), ifname, CAPTURE_SECONDS) for ifname in uplinks]
-        pings = [_traffic(session, src, dst) for src, dst in directions]
+        pings = [_traffic(session, src, dst) for src, dst in directions] if all(c.listening for c in captures) else []
         finished = [(capture, *capture.finish()) for capture in captures]
         listening, complete, decoded = {}, {}, {}
         for capture, pcap, log in finished:
