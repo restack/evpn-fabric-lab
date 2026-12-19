@@ -22,6 +22,9 @@ exit
 {% if attachment %}
 evpn mh startup-delay 0
 evpn mh redirect-off
+{% if mh.queue_hold_ms is defined %}
+zebra work-queue {{ mh.queue_hold_ms }}
+{% endif %}
 !
 interface {{ mh.bond }}
  evpn mh es-id {{ mh.es_id }}

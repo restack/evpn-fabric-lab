@@ -1,0 +1,9 @@
+--- a/bgpd/bgp_route.c
++++ b/bgpd/bgp_route.c
+@@ -5134,5 +5134,5 @@
+ 	bgp->process_queue->spec.workfunc = &meta_queue_process;
+ 	bgp->process_queue->spec.max_retries = 0;
+-	bgp->process_queue->spec.hold = 50;
++	bgp->process_queue->spec.hold = 0;
+ 	/* Use a higher yield value of 50ms for main queue processing */
+ 	bgp->process_queue->spec.yield = 50 * 1000L;

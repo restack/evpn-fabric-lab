@@ -1,4 +1,4 @@
-# Lab 06 Zebra build
+# Lab 06 FRR build
 
 Run `make build-images LAB=06-evpn-multihoming` at the repository root. BuildKit
 downloads [FRR 10.7.1](https://github.com/FRRouting/frr/tree/frr-10.7.1)
@@ -7,13 +7,35 @@ It checks both SHA-256 digests against [versions.env](../../versions.env). The b
 stage needs Alpine packages from the network. The ordinary FRR and host images
 still build offline when their base images are cached.
 
-The final stage replaces `/usr/lib/frr/zebra` and adds `/usr/local/sbin/ip`
-to the regular router image. It keeps the original bgpd, FRR libraries,
-`bridge` and `tc`. Both Zebra binaries report `10.7.1_git`. Identify a run by
+The final stage replaces `/usr/lib/frr/zebra` and `/usr/lib/frr/bgpd` and adds
+`/usr/local/sbin/ip` to the regular router image. It keeps the original FRR
+libraries, `bridge` and `tc`. Both FRR builds report `10.7.1_git`. Identify a run by
 its leaf image ID and keep the source revision with it. The image labels
 `org.evpn-fabric-lab.zebra.source-sha256` and
 `org.evpn-fabric-lab.iproute2.source-sha256` identify the source archives.
 The Alpine package repositories can change between builds.
+
+## How quickly the peer learns of a DF change
+
+On repair, leaf1 can open flooding while leaf2 still believes it is the DF.
+Leaf1 has to advertise its Type 4 route, a spine has to reflect it and
+leaf2 has to apply the new election. Each [BGP process queue](https://github.com/FRRouting/frr/blob/frr-10.7.1/bgpd/bgp_route.c#L5125-L5140)
+normally waits 50 ms before it starts work. The [fourth patch](04-bgp-events.patch)
+schedules that work on the [next event](https://github.com/FRRouting/frr/blob/frr-10.7.1/lib/workqueue.c#L120-L137).
+It preserves the yield interval. This affects IPv4 and EVPN on all five
+native Lab 06 routers. Both spines therefore use the same build as the leaves.
+
+The two attachment leaves also set `zebra work-queue 0` to remove the
+10 ms RIB hold. Check the Hold column of `show work-queues`. The bgpd
+`process_queue` should show 0 on every router. Zebra's `route_node processing`
+should show 0 on leaf1 and leaf2 and 10 on the others.
+
+Shorter queues leave less time to batch updates. This small topology
+does not establish performance under route churn. The two leaves still
+act independently. A packet can arrive during the gap between decisions.
+See the [transition captures](../../labs/06-evpn-multihoming/measurements.md)
+and [RFC 9722](https://www.rfc-editor.org/rfc/rfc9722.html) for the
+distinction between faster processing and synchronized DF election.
 
 ## Remote MACs on leaf3
 

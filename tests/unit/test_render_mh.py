@@ -23,6 +23,7 @@ def test_expand_uses_the_reserved_leaf_and_both_spines():
     assert mh == {
         "dataplane": "native",
         "lacp_strict": True,
+        "queue_hold_ms": 0,
         "control_ip": "192.168.10.24",
         "system_mac": "02:00:00:00:06:aa",
         "es_id": 10,
@@ -160,7 +161,7 @@ def test_render_lacp_esi_and_rr_peers(tmp_path, monkeypatch):
     pins = render.read_versions()
     for name, node in topo["topology"]["nodes"].items():
         role = m["nodes"][name]["role"]
-        assert node["image"] == pins[{"host": "HOST_IMAGE", "leaf": "FRR_MH_IMAGE", "spine": "FRR_IMAGE"}[role]]
+        assert node["image"] == pins["HOST_IMAGE" if role == "host" else "FRR_MH_IMAGE"]
     assert set(topo["topology"]["nodes"]) == set(m["nodes"]) == set(expand(data)[0].nodes)
     assert topo["topology"]["links"] == [
         {"endpoints": [f"{link['a']}:{link['a_if']}", f"{link['b']}:{link['b_if']}"], "mtu": link["mtu"]} for link in m["links"]
@@ -170,6 +171,7 @@ def test_render_lacp_esi_and_rr_peers(tmp_path, monkeypatch):
         assert "interface bond0\n evpn mh es-id 10\n evpn mh es-sys-mac 02:00:00:00:06:aa\n" in frr
         assert f" evpn mh es-df-pref {preference}\n" in frr
         assert "evpn mh redirect-off" in frr
+        assert "zebra work-queue 0\n" in frr
         shell = (out / pe / "bootstrap.sh").read_text()
         assert "mode 802.3ad miimon 100 lacp_rate fast xmit_hash_policy layer3+4 ad_actor_system 02:00:00:00:06:aa" in shell
         assert "ip link set eth3 master bond0" in shell
@@ -180,6 +182,7 @@ def test_render_lacp_esi_and_rr_peers(tmp_path, monkeypatch):
     for node in ("spine1", "spine2", "leaf3"):
         frr = (out / node / "frr.conf").read_text()
         assert "evpn mh" not in frr
+        assert "zebra work-queue" not in frr
         if node.startswith("spine"):
             assert "neighbor 10.255.0.14 route-reflector-client" in frr
         else:
@@ -240,12 +243,15 @@ def test_linux_assistance_is_local_to_each_leaf_and_bound_to_the_segment(tmp_pat
     m, out = generate(tmp_path, monkeypatch, data)
     assert m["multihoming"]["dataplane"] == "linux-assist"
     assert not m["multihoming"].get("lacp_strict")
+    assert "queue_hold_ms" not in m["multihoming"]
+    assert all("zebra work-queue" not in f.read_text() for f in out.glob("*/frr.conf"))
     for script in out.glob("*/bootstrap.sh"):
         assert "lacp_strict" not in script.read_text()
         assert "coupled_control" not in script.read_text()
     topo = yaml.safe_load((out / "topology.clab.yml").read_text())
-    for name in m["multihoming"]["attachments"]:
-        assert topo["topology"]["nodes"][name]["image"] == render.read_versions()["FRR_IMAGE"]
+    for name, node in m["nodes"].items():
+        if node["role"] != "host":
+            assert topo["topology"]["nodes"][name]["image"] == render.read_versions()["FRR_IMAGE"]
     scripts = sorted(out.glob("*/mh_sync.py"))
     assert [file.parent.name for file in scripts] == ["leaf1", "leaf2", "leaf3"]
     for file in scripts:

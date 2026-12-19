@@ -426,6 +426,8 @@ def multihoming_state(manifest: dict, node: str) -> list[tuple[str, tuple[str, .
         commands.append(("bonding.txt", ("cat", f"/proc/net/bonding/{mh['bond']}")))
     if role != "host":
         commands.append(("frr.log", ("cat", "/tmp/frr.log")))
+        if "queue_hold_ms" in mh:
+            commands.append(("work-queues.txt", ("vtysh", "-c", "show work-queues")))
     if role == "leaf":
         shows = (
             *vni_state(evpn["vni"]),

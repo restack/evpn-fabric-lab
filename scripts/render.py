@@ -290,9 +290,7 @@ def load_inventory() -> dict:
 
 def load_images(path: Path = VERSIONS, *, native_mh: bool = False) -> dict[str, str]:
     pins = read_versions(path)
-    roles = {"router": "FRR_IMAGE", "host": "HOST_IMAGE"}
-    if native_mh:
-        roles["leaf"] = "FRR_MH_IMAGE"
+    roles = {"router": "FRR_MH_IMAGE" if native_mh else "FRR_IMAGE", "host": "HOST_IMAGE"}
     return {role: _text(pins.get(key), f"{path.name} {key}", IMAGE) for role, key in roles.items()}
 
 

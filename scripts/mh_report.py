@@ -8,6 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 from scripts import convergence_report as report, mh_paths
+from scripts.lab import multihoming_state
 from scripts.multihoming import LEAVES, Segment
 from scripts.runtime import MH_FAULTS
 from tests.integration import lab06
@@ -175,6 +176,29 @@ def read_run(path, runs, claims):
     return run
 
 
+def check_diagnostics(snapshot, manifest):
+    index = load(snapshot / "index.json") or []
+    if "queue_hold_ms" in manifest["multihoming"]:
+        files = {"zebra-dplane.txt", "work-queues.txt"}
+        observed = [c for c in index if Path(c["file"]).name in files]
+        expected = {}
+        for node in manifest["nodes"]:
+            for name, args in multihoming_state(manifest, node):
+                if name in files:
+                    expected[f"{node}/{name}"] = (node, ["docker", "exec", f"clab-{manifest['name']}-{node}", *args], 0)
+        actual = {c["file"]: (c["node"], c["argv"], c["returncode"]) for c in observed}
+        if len(observed) != len(expected) or actual != expected:
+            raise ValueError(f"{snapshot} has inconsistent queue or Zebra commands")
+        lab06.check_updates(snapshot)
+        lab06.check_queues(snapshot, manifest)
+        return
+    commands = [(c["file"], c["returncode"]) for c in index if Path(c["file"]).name == "zebra-dplane.txt"]
+    if commands and sorted(commands) != sorted((f"{leaf}/zebra-dplane.txt", 0) for leaf in LEAVES):
+        raise ValueError(f"{snapshot} has incomplete Zebra commands")
+    if commands or any(snapshot.glob("*/zebra-dplane.txt")):
+        lab06.check_updates(snapshot)
+
+
 def native_stack(run):
     path, manifest = run["path"], run["manifest"]
     preflight = load(path / "preflight.json")
@@ -195,13 +219,10 @@ def native_stack(run):
                 LAB, run["run_id"], inputs, stack["kernel"]):
             raise ValueError(f"{file} differs from the deployed run or kernel")
         lab06.check_images(path, manifest, metadata)
-        index = load(snapshot / "index.json") or []
-        commands = [(c["file"], c["returncode"]) for c in index if Path(c["file"]).name == "zebra-dplane.txt"]
-        if commands and sorted(commands) != sorted((f"{leaf}/zebra-dplane.txt", 0) for leaf in LEAVES):
-            raise ValueError(f"{snapshot} has incomplete Zebra commands")
-        if commands or any(snapshot.glob("*/zebra-dplane.txt")):
-            lab06.check_updates(snapshot)
+        check_diagnostics(snapshot, manifest)
         stack["source"] = "collect"
+    if "queue_hold_ms" in manifest["multihoming"] and stack["source"] != "collect":
+        raise ValueError("missing router queue evidence. Run make collect while all routers are running")
     return stack
 
 

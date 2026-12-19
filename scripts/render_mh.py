@@ -66,6 +66,7 @@ def plan(data: dict, fabric: Fabric) -> tuple[Fabric, dict]:
     }
     if spec["dataplane"] == "native":
         mh["lacp_strict"] = True
+        mh["queue_hold_ms"] = 0
     if "control_ip" in spec:
         source = _ip(spec["control_ip"], "multihoming.control_ip")
         subnet = fabric.subnet

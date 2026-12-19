@@ -57,7 +57,7 @@ def test_images_match_the_pins_preflight_reports(tmp_path):
     with pytest.raises(ValueError, match="FRR_MH_IMAGE"):
         load_images(env, native_mh=True)
     env.write_text(env.read_text() + "FRR_MH_IMAGE=evpn/mh:2\n")
-    assert load_images(env, native_mh=True)["leaf"] == "evpn/mh:2"
+    assert load_images(env, native_mh=True) == {"router": "evpn/mh:2", "host": pins["HOST_IMAGE"]}
 
 
 def test_manifest_matches_the_frozen_contract(lab):

@@ -388,6 +388,8 @@ def check_evidence(path, scenarios, verify_count):
         lab06.check_images(path, manifest, metadata)
         if manifest["multihoming"]["dataplane"] == "native":
             lab06.check_updates(snapshot)
+            if "queue_hold_ms" in manifest["multihoming"]:
+                lab06.check_queues(snapshot, manifest)
     assert metadata["input_hash"] == metadata["input_hash_now"]
     assert not metadata["inputs_changed"] and not metadata["not_running"]
     assert sorted(metadata["nodes"]) == sorted(manifest["nodes"]) and len(manifest["nodes"]) == NODES.get(manifest["lab"], 6)

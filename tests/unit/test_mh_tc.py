@@ -9,6 +9,41 @@ from tests.integration import lab06
 from tests.unit.mh_samples import FIXTURES, manifest
 
 
+@pytest.mark.parametrize("node,queue,hold", [
+    ("spine2", "process_queue (null)", 50),
+    ("leaf3", "process_queue (null)", 50),
+    ("leaf1", "route_node processing", 10),
+    ("leaf2", "route_node processing", None),
+])
+def test_router_queue_holds_are_observed_on_the_running_daemons(tmp_path, fabric, node, queue, hold):
+    from scripts.lab import multihoming_state
+
+    for name, spec in fabric["nodes"].items():
+        commands = dict(multihoming_state(fabric, name))
+        if spec["role"] == "host":
+            assert "work-queues.txt" not in commands
+            continue
+        assert commands["work-queues.txt"] == ("vtysh", "-c", "show work-queues")
+        (tmp_path / name).mkdir()
+        zebra = 0 if name in fabric["multihoming"]["attachments"] else 10
+        (tmp_path / name / "work-queues.txt").write_text(
+            f"Work queue statistics for zebra:\n  0  {zebra}  16 0 27 4 61 3 route_node processing\n"
+            "Work queue statistics for bgpd:\n  0  50  0 0 0 1 0 0 label callbacks\n"
+            "  0   0  28 0 5 5 58 2 process_queue (null)\n"
+        )
+    lab06.check_queues(tmp_path, fabric)
+    file = tmp_path / node / "work-queues.txt"
+    lines = []
+    for line in file.read_text().splitlines():
+        if not line.endswith(queue):
+            lines.append(line)
+        elif hold is not None:
+            lines.append(f"  0 {hold}  28 0 5 5 58 2 {queue}")
+    file.write_text("\n".join(lines))
+    with pytest.raises(AssertionError, match=node):
+        lab06.check_queues(tmp_path, fabric)
+
+
 @pytest.mark.parametrize("label", ["EVPN MAC updates", "Bridge port updates", "EVPN MAC errors", "Bridge port errors"])
 def test_native_collection_detects_a_missing_update_or_kernel_error(tmp_path, label):
     for leaf in ("leaf1", "leaf2", "leaf3"):

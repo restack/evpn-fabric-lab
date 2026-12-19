@@ -18,14 +18,38 @@ def image_ids(preflight: dict, manifest: dict) -> dict:
 def check_images(path: Path, manifest: dict, metadata: dict) -> None:
     preflight = read(path / "preflight.json")
     ids = image_ids(preflight, manifest)
-    native = manifest["multihoming"]["dataplane"] == "native"
+    mh = manifest["multihoming"]
+    native_roles = {"leaf", "spine"} if "queue_hold_ms" in mh else {"leaf"}
     for name, node in manifest["nodes"].items():
         key = "HOST_IMAGE" if node["role"] == "host" else "FRR_IMAGE"
-        if native and node["role"] == "leaf":
+        if mh["dataplane"] == "native" and node["role"] in native_roles:
             key = "FRR_MH_IMAGE"
         actual = metadata["nodes"][name]
         assert actual["image_id"] == ids[f"preflight.image.{key}"]
         assert actual["image"] == preflight["pins"][key]
+
+
+def check_queues(snapshot: Path, manifest: dict) -> None:
+    hold = manifest["multihoming"]["queue_hold_ms"]
+    assert type(hold) is int and hold == 0
+    for name, node in manifest["nodes"].items():
+        if node["role"] == "host":
+            continue
+        expected = {
+            ("bgpd", "process_queue (null)"): hold,
+            ("zebra", "route_node processing"): hold if name in PES else 10,
+        }
+        observed = {}
+        daemon = None
+        for line in (snapshot / name / "work-queues.txt").read_text().splitlines():
+            if line.startswith("Work queue statistics for "):
+                daemon = line.removeprefix("Work queue statistics for ").removesuffix(":")
+            fields = line.split(maxsplit=8)
+            if len(fields) == 9 and (daemon, fields[-1]) in expected:
+                key = daemon, fields[-1]
+                assert key not in observed and all(value.isdecimal() for value in fields[:8]), (name, line)
+                observed[key] = int(fields[1])
+        assert observed == expected, (name, observed, expected)
 
 
 def check_updates(snapshot: Path) -> None:
