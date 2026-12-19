@@ -39,6 +39,9 @@ ip link set {{ port }} up
 bridge link set dev {{ mh.bond }} flood off bcast_flood off mcast_flood off
 tc qdisc add dev {{ evpn.vxlan }} clsact
 tc filter add dev {{ evpn.vxlan }} ingress pref 6 protocol all flower enc_src_ip {{ es_peer }}/32 enc_key_id {{ evpn.vni }} action drop
+{% elif attachment %}
+tc qdisc add dev {{ evpn.vxlan }} clsact
+tc qdisc add dev {{ mh.bond }} clsact
 {% endif %}
 ip link set {{ evpn.bridge }} up
 {% endblock %}

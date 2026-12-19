@@ -50,6 +50,30 @@ def row(data, mac, kind):
     return next(r for r in data["rows"] if r["mac"] == mac and kind in r)
 
 
+@pytest.mark.parametrize("pe, phase", [("leaf1", "down1"), ("leaf2", "down2")])
+def test_native_failover_binding_tracks_the_peer_only_while_the_member_is_down(fabric, pe, phase):
+    data = inputs(phase, pe)
+    native = copy.deepcopy(fabric)
+    native["multihoming"]["dataplane"] = "native"
+    outage = Segment(native, SCENARIOS[phase])
+    assert rejected(outage, data, pe)
+    binding = {"ifname": "vx0", "mac": A, "src_vni": 10010, "nhid": data["es"][0]["nexthopGroup"],
+               "flags": ["self", "extern_learn"], "state": "static"}
+    data["rows"].append(binding)
+    assert not rejected(outage, data, pe)
+    assert rejected(Segment(fabric, SCENARIOS[phase]), data, pe)
+    repaired = inputs("steady", pe)
+    assert not rejected(Segment(native), repaired, pe)
+    repaired["rows"].append(binding)
+    assert rejected(Segment(native), repaired, pe)
+    binding["nhid"] += 1
+    assert rejected(outage, data, pe)
+    binding["nhid"] -= 1
+    data["es"][0]["vteps"][0]["vtep"] = "10.254.0.14"
+    next(r for r in data["nh"] if "fdb" in r and "gateway" in r)["gateway"] = "10.254.0.14"
+    assert rejected(outage, data, pe)
+
+
 @pytest.mark.parametrize("mutate", [
     lambda d: d["table"].update(numMacs="2"),
     lambda d: d["table"]["macs"][A].update(isDuplicate=0),

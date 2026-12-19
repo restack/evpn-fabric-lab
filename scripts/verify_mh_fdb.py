@@ -74,13 +74,11 @@ def _bridge(s: Segment, leaf: str, rows: list, es: list) -> None:
     master = {"vlan": vlan, "master": s.evpn["bridge"]}
     tunnel = {"ifname": vxlan, "src_vni": vni}
     remote = {"ifname": vxlan, "flags": ["extern_learn"], "state": "", **master}
+    native = s.mh["dataplane"] == "native"
     if leaf == REMOTE:
-        native = s.mh["dataplane"] == "native"
         wanted = [
             {"mac": b, "ifname": s.remote_link["a_if"], "state": "", "flags": [], **master},
             {"mac": a, **remote},
-            {"mac": a, **tunnel, "flags": ["extern_learn", "self"] if native else ["self"],
-             "nhid": es[0]["nexthopGroup"], "state": "" if native else "static"},
         ]
     else:
         local = leaf in s.active
@@ -90,6 +88,9 @@ def _bridge(s: Segment, leaf: str, rows: list, es: list) -> None:
             {"mac": b, **remote},
             {"mac": b, **tunnel, "flags": ["extern_learn", "self"], "dst": s.nodes[REMOTE]["vtep"], "state": ""},
         ]
+    if leaf == REMOTE or s.uses_peer_fallback(leaf):
+        wanted.append({"mac": a, **tunnel, "flags": ["extern_learn", "self"] if native else ["self"],
+                       "nhid": es[0]["nexthopGroup"], "state": "" if native else "static"})
     seen = []
     for row in rows:
         if row["mac"] not in (a, b):
@@ -97,7 +98,7 @@ def _bridge(s: Segment, leaf: str, rows: list, es: list) -> None:
         flags = sorted(row["flags"])
         if leaf in s.active and row["mac"] == a and flags == ["extern_learn"]:
             flags = []
-        if leaf == REMOTE and row["mac"] == a and flags == ["extern_learn", "self"] and row["state"] == "static":
+        if native and row["mac"] == a and flags == ["extern_learn", "self"] and row["state"] == "static":
             row = {**row, "state": ""}
         seen.append({**row, "flags": flags})
     _same(sorted(wanted, key=_entry_key), sorted(seen, key=_entry_key), f"{leaf} bridge MACs")
@@ -110,7 +111,10 @@ def _entry_key(row: dict) -> tuple:
 def expected(s: Segment, leaf: str) -> dict:
     if leaf == REMOTE:
         return {"remote": s.nodes["hosta"]["mac"], "esi": s.mh["esi"], "gateways": s.vteps(s.active)}
-    return {"remote": s.nodes["hostb"]["mac"], "gateways": [s.nodes[REMOTE]["vtep"]], "flood": leaf == s.df}
+    result = {"remote": s.nodes["hostb"]["mac"], "gateways": [s.nodes[REMOTE]["vtep"]], "flood": leaf == s.df}
+    if s.uses_peer_fallback(leaf):
+        result["failover"] = s.vteps(s.active)
+    return result
 
 
 def forwarding(s: Segment, leaf: str, table: dict, rows: list, ports=(), es=(), nh=()) -> dict:
@@ -126,38 +130,68 @@ def forwarding(s: Segment, leaf: str, table: dict, rows: list, ports=(), es=(), 
     _same(s.evpn["bridge"], bond["master"], f"{leaf} bond master")
     _same(False, bond["hairpin"], f"{leaf} hairpin")
     _same([bond["flood"]] * 2, [bond["bcast_flood"], bond["mcast_flood"]], f"{leaf} BUM flags")
-    return {"remote": mac, "gateways": [macs[mac]["remoteVtep"]], "flood": bond["flood"]}
+    result = {"remote": mac, "gateways": [macs[mac]["remoteVtep"]], "flood": bond["flood"]}
+    if s.uses_peer_fallback(leaf):
+        result["failover"] = group_gateways(s, es, rows, nh)
+    return result
 
 
-def split_horizon(s: Segment, leaf: str, rows: list) -> str:
+def _rule(rows: list, priority: int, kind: str, control: str, *, edit: bool = False) -> dict:
     header, rule = rows
-    classifier = {"protocol": "all", "pref": 6, "kind": "flower", "chain": 0}
+    classifier = {"protocol": "all", "pref": priority, "kind": kind, "chain": 0}
     _same(classifier, header, "tc header")
-    _same(classifier, {k: v for k, v in rule.items() if k != "options"}, "tc flower")
-    [peer] = s.vteps(set(PES) - {leaf})
+    _same(classifier, {k: v for k, v in rule.items() if k != "options"}, "tc classifier")
     opts = rule["options"]
-    _same({"enc_src_ip": peer, "enc_key_id": s.evpn["vni"]}, opts["keys"], "split horizon")
     [action] = opts["actions"]
-    _same(["gact", {"type": "drop"}], [action["kind"], action["control_action"]], "tc action")
+    _same(["skbedit" if edit else "gact", {"type": control}], [action["kind"], action["control_action"]], "tc action")
+    if edit:
+        _same([1 << 30, "40000000"], [action["mark"], action["mask"]], "peer mark")
     if "prob" in action:
         prob = action["prob"]
         _same(["none", 0], [prob["random_type"], prob["val"]], "tc probability")
     stats = action["stats"]
     if type(stats["packets"]) is not int or stats["packets"] < 0:
-        raise ValueError(f"invalid ingress counts {stats}")
-    _same(stats["packets"], stats["drops"], "split horizon drops")
+        raise ValueError(f"invalid tc counts {stats}")
+    _same(stats["packets"] if control == "drop" else 0, stats["drops"], "split horizon drops")
+    return opts
+
+
+def split_horizon(s: Segment, leaf: str, rows: list) -> str:
+    [peer] = s.vteps(set(PES) - {leaf})
+    opts = _rule(rows, 6, "flower", "drop")
+    _same({"enc_src_ip": peer, "enc_key_id": s.evpn["vni"]}, opts["keys"], "split horizon")
     return opts["keys"]["enc_src_ip"]
+
+
+def native_filters(s: Segment, leaf: str, ingress: list, egress: list) -> None:
+    peers = s.vteps(set(s.active) - {leaf})
+    if not peers:
+        _same([[], []], [ingress, egress], f"{leaf} peer withdrawal")
+        return
+    [peer] = peers
+    mark = _rule(ingress, 100, "flower", "pass", edit=True)
+    known = _rule(egress[:2], 101, "flower", "pass")
+    drop = _rule(egress[2:], 102, "fw", "drop")
+    _same({"enc_src_ip": peer, "enc_key_id": s.evpn["vni"]}, mark["keys"], "peer tunnel")
+    _same([s.evpn["vxlan"]] * 2, [known["indev"], drop["indev"]], "bond input")
+    _same({"dst_mac": "00:00:00:00:00:00/01:00:00:00:00:00", "l2_miss": 0}, known["keys"], "known unicast")
+    _same({"mark": "0x40000000", "mask": "0x40000000"}, drop["fw"], "peer BUM")
 
 
 def measure(session: Session, s: Segment, leaf: str) -> dict:
     table = session.vtysh(leaf, f"show evpn mac vni {s.evpn['vni']} json")
     rows = session.iproute_json(leaf, "bridge", "-d", "fdb", "show")
-    if leaf == REMOTE:
+    es = nh = ()
+    if leaf == REMOTE or s.uses_peer_fallback(leaf):
         es = json.loads(session.exec(leaf, "vtysh", "-c", ZEBRA_ES))
         nh = session.iproute_json(leaf, "ip", "nexthop", "show")
+    if leaf == REMOTE:
         return forwarding(s, leaf, table, rows, es=es, nh=nh)
+    filters = session.iproute_json(leaf, "tc", "-s", "filter", "show", "dev", s.evpn["vxlan"], "ingress")
     if s.mh["dataplane"] == "linux-assist":
-        filters = session.iproute_json(leaf, "tc", "-s", "filter", "show", "dev", s.evpn["vxlan"], "ingress")
         split_horizon(s, leaf, filters)
+    else:
+        egress = session.iproute_json(leaf, "tc", "-s", "filter", "show", "dev", s.mh["bond"], "egress")
+        native_filters(s, leaf, filters, egress)
     ports = session.iproute_json(leaf, "bridge", "-d", "link", "show")
-    return forwarding(s, leaf, table, rows, ports=ports)
+    return forwarding(s, leaf, table, rows, ports=ports, es=es, nh=nh)

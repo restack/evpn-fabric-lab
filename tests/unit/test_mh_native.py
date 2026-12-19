@@ -19,8 +19,7 @@ def recorded(tmp_path_factory):
     [directory] = (root / "verify").iterdir()
     from tests.integration.convergence_states import read
     rows = read(directory / "checks.json")
-    fabric = manifest(tmp_path_factory.mktemp("fabric"))
-    fabric["multihoming"]["dataplane"] = "native"
+    fabric = manifest(tmp_path_factory.mktemp("fabric"), dataplane="native")
     return root, directory, fabric, {(c["id"], c["node"]): c for c in rows}
 
 
@@ -46,7 +45,11 @@ def test_non_df_linux_bond_still_floods(recorded):
     root, _, fabric, checks = recorded
     session = lab05.Replay(root, fabric, checks)
     session.saved = lab05.files(root, checks["mh.forwarding", "leaf2"])
-    seen = fdb.measure(session, Segment(fabric), "leaf2")
+    table = session.vtysh("leaf2", "show evpn mac vni 10010 json")
+    rows = session.iproute_json("leaf2", "bridge", "-d", "fdb", "show")
+    ports = session.iproute_json("leaf2", "bridge", "-d", "link", "show")
+    seen = fdb.forwarding(Segment(fabric), "leaf2", table, rows, ports=ports)
+    assert not session.saved
     assert seen["flood"] is True
     assert fdb.expected(Segment(fabric), "leaf2")["flood"] is False
 

@@ -4,10 +4,11 @@ import tarfile
 
 import pytest
 
-from scripts import mh_report as report, render
+from scripts import mh_report as report
 from scripts.lab import digest, input_files
 from scripts.runtime import MH_FAULTS
 from tests.unit.mh_samples import FIXTURES, LAB
+from tests.unit.mh_samples import manifest as render_manifest
 
 WINDOWS = ("baseline", "fault", "repair")
 
@@ -30,9 +31,7 @@ def save(path, obj):
 
 
 def deploy(run, evidence, dataplane="linux-assist"):
-    fabric = render.render(LAB, run.name, run)
-    fabric["multihoming"]["dataplane"] = dataplane
-    save(run / "manifest.json", fabric)
+    render_manifest(run, run.name, dataplane)
     inputs = input_files(run)
     save(run / "run.json", {"lab": LAB, "run_id": run.name, "inputs": inputs, "input_hash": digest(inputs)})
     shutil.copytree(evidence, run, dirs_exist_ok=True)
@@ -74,6 +73,25 @@ def test_complete_recording_satisfies_strict_report_and_preserves_measurements(c
                 assert group["metrics"][key] == dict(n=1, median=observed["lost"], min=observed["lost"], max=observed["lost"])
     assert report.main([str(complete), "--strict", "--repetitions", "1"]) == 0
     assert "Complete. Every scenario has at least 1 counted passes" in capsys.readouterr().out
+
+
+def test_native_report_requires_zebra_and_observed_peer_filters(tmp_path, capsys):
+    with tarfile.open(FIXTURES / "zebra-report.tar.xz") as archive:
+        archive.extractall(tmp_path, filter="data")
+    args = (str(tmp_path), "--strict", "--repetitions", "1")
+    code, out, rows = judge(capsys, *args)
+    assert code == 0 and out["complete"] and out["dataplane"] == "native"
+    assert set(rows) == set(MH_FAULTS)
+    assert all(row["counted"] and all(row["restoration"].values()) for row in rows.values())
+    assert all(group["n"] == 1 for group in out["summary"].values())
+    baseline = sorted((tmp_path / "verify").iterdir())[0]
+    [path] = (baseline / "leaf1/mh.forwarding").glob("tc-*-egress.json")
+    filters = read(path)
+    filters[1]["options"]["keys"]["l2_miss"] = 1
+    save(path, filters)
+    code, out, _ = judge(capsys, *args, "--dataplane", "native")
+    assert code == 1 and not out["complete"]
+    assert "verify 1 failed" in out["incomplete"][0]
 
 
 @pytest.mark.parametrize("phase", ["pre", "post"])

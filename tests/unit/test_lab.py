@@ -2011,6 +2011,7 @@ def test_collect_multihoming_reports_the_linux_and_frr_sides_of_the_same_segment
         assert ("cat /proc/net/bonding/bond0" in commands) == (node in ("hosta", "leaf1", "leaf2"))
         assert ("cat /tmp/mh-sync.log" in commands) == (mode == "linux-assist" and spec["role"] == "leaf")
         assert ("tc -s -j filter show dev vxl8 ingress" in commands) == (node in ("leaf1", "leaf2"))
+        assert ("tc -s -j filter show dev bond0 egress" in commands) == (mode == "native" and node in ("leaf1", "leaf2"))
         assert ("cat /tmp/frr.log" in commands) == (spec["role"] != "host")
         if spec["role"] == "leaf":
             assert {

@@ -284,9 +284,16 @@ def parse_inventory(data: Any) -> Fabric:
     return Fabric(overlay_asn, local_preference, vlan, vni, subnet, access_mtu, nodes, links)
 
 
-def load_images(path: Path = VERSIONS) -> dict[str, str]:
+def load_inventory() -> dict:
+    return _mapping(yaml.safe_load(INVENTORY.read_text()), "inventory")
+
+
+def load_images(path: Path = VERSIONS, *, native_mh: bool = False) -> dict[str, str]:
     pins = read_versions(path)
-    return {role: _text(pins.get(key), f"{path.name} {key}", IMAGE) for role, key in (("router", "FRR_IMAGE"), ("host", "HOST_IMAGE"))}
+    roles = {"router": "FRR_IMAGE", "host": "HOST_IMAGE"}
+    if native_mh:
+        roles["leaf"] = "FRR_MH_IMAGE"
+    return {role: _text(pins.get(key), f"{path.name} {key}", IMAGE) for role, key in roles.items()}
 
 
 def _render(template: str, **context: Any) -> str:
@@ -423,7 +430,7 @@ def _build(
                 **(tenant or {"address": f"{node.ip}/{fabric.subnet.prefixlen}" if addressed else None, "gateway": None}),
             )
         topology_nodes[node.name] = {
-            "image": images["host" if node.role == "host" else "router"],
+            "image": images.get(node.role, images["router"]),
             "binds": [f"./{node.name}:/efl:ro"],
             "exec": ["sh /efl/bootstrap.sh"],
         }
@@ -484,7 +491,7 @@ def _build(
 
 def render(lab: str, run_id: str, out: Path) -> dict:
     name = topology_name(lab, run_id)
-    data = yaml.safe_load(INVENTORY.read_text())
+    data = load_inventory()
     fabric = parse_inventory(data)
     plan = None
     mh = None
@@ -512,7 +519,8 @@ def render(lab: str, run_id: str, out: Path) -> dict:
         from scripts import render_irb
 
         fabric, plan = render_irb.plan(LABS[lab].case, data, fabric)
-    manifest, files = _build(lab, run_id, name, fabric, load_images(), plan, mh=mh)
+    images = load_images(native_mh=mh is not None and mh["dataplane"] == "native")
+    manifest, files = _build(lab, run_id, name, fabric, images, plan, mh=mh)
     if LABS[lab].kubernetes:
         pins = read_versions()
         for resource in ("kind", "values", "bgp", "services", "pod-cidr"):

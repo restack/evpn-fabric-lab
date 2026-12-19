@@ -28,11 +28,16 @@ def _fabric(data: dict, fabric: Fabric, extra: list) -> Fabric:
     return replace(fabric, nodes=nodes, links=links)
 
 
-def plan(data: dict, fabric: Fabric) -> tuple[Fabric, dict]:
+def settings(data: dict) -> dict:
     spec = _fields(data.get("multihoming"), "multihoming",
                    ("dataplane", "system_mac", "es_id", "lower_preference", "attachments", "links"))
     if spec["dataplane"] not in ("linux-assist", "native"):
         raise ValueError("multihoming.dataplane: expected linux-assist or native")
+    return spec
+
+
+def plan(data: dict, fabric: Fabric) -> tuple[Fabric, dict]:
+    spec = settings(data)
     fabric = _fabric(data, fabric, _list(spec["links"], "multihoming.links"))
     system = _mac(spec["system_mac"], "multihoming.system_mac")
     es_id = _int(spec["es_id"], "multihoming.es_id", 1, 0xFFFFFF)

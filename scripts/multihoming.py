@@ -44,6 +44,9 @@ class Segment:
     def active(self) -> tuple[str, ...]:
         return tuple(pe for pe in PES if pe != MEMBER_LOSS.get(self.scenario))
 
+    def uses_peer_fallback(self, leaf: str) -> bool:
+        return self.mh["dataplane"] == "native" and leaf == MEMBER_LOSS.get(self.scenario)
+
     def preference(self, pe: str) -> int:
         if self.scenario == "df-preference" and pe == "leaf1":
             return self.mh["lower_preference"]

@@ -346,10 +346,31 @@ Docker, extract the archive to a directory and pass that directory to
 `python3 -m scripts.mh_report --strict --repetitions 1`.
 
 
+### Native Zebra forwarding
+
+`multihoming/zebra-report.tar.xz` preserves deployment `ita4a8eff1c0` on
+the [Lab 06 Zebra build](../../images/frr-mh/README.md). The three patches
+match `b48ba9d`. The leaf image ID starts with `9bad7c5fbd2a`. The
+baseline and three pre/inject/post sequences passed 679 checks. Both timed
+requests used leaf1. Use this recording to check the forwarding and replay
+logic, including the older single-source timing contract.
+
+The 1,648 files include the manifest, run state, results, preflight, image
+metadata and all verification and fault evidence. Archive headers are
+normalized. The host prefix of the topology path was removed from the run
+and metadata files. The list of unrelated running labs was removed from
+preflight. The capture files, commands and observations are unchanged.
+
+```bash
+run=$(mktemp -d)
+tar -xJf tests/fixtures/multihoming/zebra-report.tar.xz -C "$run"
+python3 -m scripts.mh_report --dataplane native --strict --repetitions 1 "$run"
+```
+
 ### Unassisted multihoming
 
 `multihoming/native.tar.xz` preserves the second verification from
-`mh5ece8274` at `c12d185`, with `dataplane: native`. Its FRR
+`mh5ece8274` at `c12d185`, with `dataplane: native` on stock FRR. Its FRR
 control check passed. Linux kept flooding on the non-DF bond and lacked
 the remote MAC binding to the FDB nexthop group. The three numbered
 broadcasts from B each appeared twice on A's bond. Each of A's twelve

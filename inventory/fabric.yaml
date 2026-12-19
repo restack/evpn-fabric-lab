@@ -66,7 +66,7 @@ tenancy:
     - {a: leaf2, a_if: eth4, b: hostd, b_if: eth1}
 
 multihoming:
-  dataplane: linux-assist
+  dataplane: native
   system_mac: "02:00:00:00:06:aa"
   es_id: 10
   lower_preference: 50

@@ -21,7 +21,7 @@ def test_expand_uses_the_reserved_leaf_and_both_spines():
     data = inventory()
     fabric, mh = expand(data)
     assert mh == {
-        "dataplane": "linux-assist",
+        "dataplane": "native",
         "system_mac": "02:00:00:00:06:aa",
         "es_id": 10,
         "esi": "03:02:00:00:00:06:aa:00:00:0a",
@@ -144,11 +144,14 @@ def generate(tmp_path, monkeypatch, data):
 
 def test_render_lacp_esi_and_rr_peers(tmp_path, monkeypatch):
     data = inventory()
-    data["multihoming"]["dataplane"] = "native"
     m, out = generate(tmp_path, monkeypatch, data)
     assert m["multihoming"] == expand(data)[1]
     assert m["nodes"]["leaf3"]["rd"] == "10.255.0.14:10010"
     topo = yaml.safe_load((out / "topology.clab.yml").read_text())
+    pins = render.read_versions()
+    for name, node in topo["topology"]["nodes"].items():
+        role = m["nodes"][name]["role"]
+        assert node["image"] == pins[{"host": "HOST_IMAGE", "leaf": "FRR_MH_IMAGE", "spine": "FRR_IMAGE"}[role]]
     assert set(topo["topology"]["nodes"]) == set(m["nodes"]) == set(expand(data)[0].nodes)
     assert topo["topology"]["links"] == [
         {"endpoints": [f"{link['a']}:{link['a_if']}", f"{link['b']}:{link['b_if']}"], "mtu": link["mtu"]} for link in m["links"]
@@ -182,7 +185,12 @@ def test_render_lacp_esi_and_rr_peers(tmp_path, monkeypatch):
     assert "ip link set eth1 master bond0" in host
     assert "ip link set eth2 master bond0" in host
     for script in out.glob("*/bootstrap.sh"):
-        assert "tc filter" not in script.read_text() and "mh_sync" not in script.read_text()
+        shell = script.read_text()
+        assert "tc filter" not in shell and "mh_sync" not in shell and "bridge fdb" not in shell
+        assert "bridge link set dev bond0 flood" not in shell
+        access = script.parent.name in ("leaf1", "leaf2")
+        for dev in ("vx0", "bond0"):
+            assert (f"tc qdisc add dev {dev} clsact" in shell) == access
     assert not list(out.glob("*/mh_sync.py"))
 
 
@@ -209,12 +217,16 @@ def test_alternate_bond_ports_mtu_and_vni(tmp_path, monkeypatch):
 
 def test_linux_assistance_is_local_to_each_leaf_and_bound_to_the_segment(tmp_path, monkeypatch):
     data = inventory()
+    data["multihoming"]["dataplane"] = "linux-assist"
     data["segment"].update(vlan=82, vni=1810)
     data["reserved"]["nodes"]["leaf3"]["vtep"] = "10.254.6.20"
     data["nodes"]["leaf1"]["vtep"] = "10.254.6.21"
     data["nodes"]["leaf2"]["vtep"] = "10.254.6.22"
     m, out = generate(tmp_path, monkeypatch, data)
     assert m["multihoming"]["dataplane"] == "linux-assist"
+    topo = yaml.safe_load((out / "topology.clab.yml").read_text())
+    for name in m["multihoming"]["attachments"]:
+        assert topo["topology"]["nodes"][name]["image"] == render.read_versions()["FRR_IMAGE"]
     scripts = sorted(out.glob("*/mh_sync.py"))
     assert [file.parent.name for file in scripts] == ["leaf1", "leaf2", "leaf3"]
     for file in scripts:

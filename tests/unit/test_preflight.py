@@ -5,6 +5,7 @@ import stat
 import subprocess
 
 import pytest
+import yaml
 
 from scripts import preflight
 from scripts.runtime import LABS
@@ -98,14 +99,15 @@ def host(monkeypatch, tmp_path):
     monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(os, "geteuid", lambda: 0)
     monkeypatch.setattr(platform, "release", lambda: "7.0.0")
-    for module in ("bridge", "vxlan", "8021q", "vrf", "macvlan", "bonding", "sch_ingress", "cls_flower", "act_gact"):
+    for module in ("bridge", "vxlan", "8021q", "vrf", "macvlan", "bonding", "sch_ingress",
+                   "cls_flower", "act_gact", "cls_fw", "act_skbedit"):
         (tmp_path / "sys/module" / module).mkdir()
     (tmp_path / "proc/self/ns").mkdir(parents=True)
     (tmp_path / "proc/self/ns/net").write_text("")
     (tmp_path / "proc/sys/net/ipv4").mkdir(parents=True)
     (tmp_path / "proc/sys/net/ipv4/fib_multipath_hash_policy").write_text("0\n")
     (tmp_path / "boot").mkdir()
-    (tmp_path / "boot/config-7.0.0").write_text(f"{VLAN_FILTERING}=y\n{L3_MASTER}=y\n")
+    (tmp_path / "boot/config-7.0.0").write_text(f"{VLAN_FILTERING}=y\n{L3_MASTER}=y\nCONFIG_NET_TC_SKB_EXT=y\n")
     return answers, tmp_path
 
 
@@ -201,7 +203,8 @@ def test_lab03_needs_the_8021q_module_for_its_vlan_interfaces(host, status):
     ("8021q", ("03-evpn-l2", *IRB_LABS)),
     ("vrf", IRB_LABS),
     ("macvlan", ("04-irb-stretched", "05-multi-tenancy-stretched")),
-    *((module, ("06-evpn-multihoming",)) for module in ("bonding", "sch_ingress", "cls_flower", "act_gact")),
+    *((module, ("06-evpn-multihoming",))
+      for module in ("bonding", "sch_ingress", "cls_flower", "act_gact", "cls_fw", "act_skbedit")),
 ])
 def test_only_the_labs_that_create_the_device_need_its_module(host, module, needed_by):
     _, root = host
@@ -219,6 +222,31 @@ def test_missing_images_are_advisory_before_build_and_required_for_up(host):
     standalone = preflight.run("01-l3-clos", root, require_images=False)
     assert standalone["passed"] and set(failed(standalone)) == images
     assert not preflight.run("01-l3-clos", root, require_images=True)["passed"]
+
+
+def test_only_native_multihoming_needs_zebra_and_skb_marks(host, monkeypatch):
+    from scripts import render
+
+    _, root = host
+    lab = "06-evpn-multihoming"
+    (root / "boot/config-7.0.0").write_text(f"{VLAN_FILTERING}=y\n# CONFIG_NET_TC_SKB_EXT is not set\n")
+    for name in ("act_skbedit", "cls_fw"):
+        (root / "sys/module" / name).rmdir()
+    pins = preflight.read_versions()
+    del pins["FRR_MH_IMAGE"]
+    monkeypatch.setattr(preflight, "read_versions", lambda: pins)
+    native = preflight.run(lab, root, require_images=True)
+    assert not native["passed"]
+    assert set(failed(native)) == {
+        "preflight.image.FRR_MH_IMAGE", "preflight.kernel.cls_fw", "preflight.kernel.act_skbedit",
+        "preflight.kernel.CONFIG_NET_TC_SKB_EXT",
+    }
+    data = yaml.safe_load(render.INVENTORY.read_text())
+    data["multihoming"]["dataplane"] = "linux-assist"
+    monkeypatch.setattr(render, "INVENTORY", root / "fabric.yaml")
+    render.INVENTORY.write_text(yaml.safe_dump(data))
+    assisted = preflight.run(lab, root, require_images=True)
+    assert assisted["passed"] and not failed(assisted)
 
 
 def test_optional_host_iproute2_does_not_fail_the_report(host):
@@ -248,7 +276,7 @@ def test_report_fails_without_network_namespaces_or_ipv4_multipath(host, lab, pr
 @pytest.mark.parametrize("lab", ["00-compatibility", "03-evpn-l2", "06-evpn-multihoming", *IRB_LABS])
 def test_disabled_bridge_vlan_filtering_fails_the_vlan_aware_labs(host, lab):
     _, root = host
-    (root / "boot/config-7.0.0").write_text(f"# {VLAN_FILTERING} is not set\n{L3_MASTER}=y\n")
+    (root / "boot/config-7.0.0").write_text(f"# {VLAN_FILTERING} is not set\n{L3_MASTER}=y\nCONFIG_NET_TC_SKB_EXT=y\n")
     vlan_aware = preflight.run(lab, root, require_images=False)
     assert not vlan_aware["passed"]
     assert failed(vlan_aware) == [f"preflight.kernel.{VLAN_FILTERING}"]
@@ -263,7 +291,7 @@ def test_disabled_bridge_vlan_filtering_fails_the_vlan_aware_labs(host, lab):
 @pytest.mark.parametrize(("lab", "options"), [
     ("00-compatibility", [VLAN_FILTERING]),
     ("03-evpn-l2", [VLAN_FILTERING]),
-    ("06-evpn-multihoming", [VLAN_FILTERING]),
+    ("06-evpn-multihoming", [VLAN_FILTERING, "CONFIG_NET_TC_SKB_EXT"]),
     *((lab, [VLAN_FILTERING, L3_MASTER]) for lab in IRB_LABS),
 ])
 def test_unknown_kernel_config_warns_without_failing_the_vlan_aware_labs(host, lab, options):
@@ -279,7 +307,7 @@ def test_unknown_kernel_config_warns_without_failing_the_vlan_aware_labs(host, l
 
 def test_only_irb_labs_need_l3_master_devices_for_their_tenant_vrfs(host):
     _, root = host
-    (root / "boot/config-7.0.0").write_text(f"{VLAN_FILTERING}=y\n# {L3_MASTER} is not set\n")
+    (root / "boot/config-7.0.0").write_text(f"{VLAN_FILTERING}=y\n# {L3_MASTER} is not set\nCONFIG_NET_TC_SKB_EXT=y\n")
     for lab in LABS:
         report = preflight.run(lab, root, require_images=False)
         assert failed(report) == ([f"preflight.kernel.{L3_MASTER}"] if lab in IRB_LABS else []), lab

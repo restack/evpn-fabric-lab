@@ -1,6 +1,7 @@
 import json
 import tarfile
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts import render
 
@@ -9,8 +10,11 @@ FIXTURES = Path(__file__).parents[1] / "fixtures" / "multihoming"
 SCENARIOS = {"steady": None, "down1": "member1-down", "down2": "member2-down", "prefer2": "df-preference"}
 
 
-def manifest(tmp_path):
-    return render.render(LAB, "dual", tmp_path)
+def manifest(tmp_path, run_id="dual", dataplane="linux-assist"):
+    data = render.load_inventory()
+    data["multihoming"]["dataplane"] = dataplane
+    with patch.object(render, "load_inventory", return_value=data):
+        return render.render(LAB, run_id, tmp_path)
 
 
 with tarfile.open(FIXTURES / "states.tar.xz") as archive:

@@ -162,18 +162,29 @@ def run(lab: str, root: Path = Path("/"), *, require_images: bool) -> dict:
             checks.append(check(tool, available, version.strip(), observed, " ".join((tool, *args))))
             if tool == "kubectl" and available:
                 checks.append(kubectl_skew(observed, pins["KIND_NODE"]))
-    for module in spec.kernel_modules:
+    modules = spec.kernel_modules
+    options = spec.kernel_options
+    images = ("FRR_IMAGE", "HOST_IMAGE")
+    if spec.multihoming:
+        from scripts import render, render_mh
+
+        if render_mh.settings(render.load_inventory())["dataplane"] == "native":
+            modules += ("cls_fw", "act_skbedit")
+            options += ("CONFIG_NET_TC_SKB_EXT",)
+            images += ("FRR_MH_IMAGE",)
+    for module in modules:
         status = kernel_module(module, host["kernel"], root)
         checks.append(check(f"kernel.{module}", status != "missing", "loaded, builtin or module", status,
                             f"/sys/module/{module}, /lib/modules/{host['kernel']}/modules.{{builtin,dep}}"))
-    for option in spec.kernel_options:
+    for option in options:
         state, observed = kernel_option(option, host["kernel"], root)
         checks.append(check(f"kernel.{option}", state == "enabled", "y or m", observed,
                             f"/boot/config-{host['kernel']}, /proc/config.gz", required=state != "unknown"))
-    for key in ("FRR_IMAGE", "HOST_IMAGE"):
+    for key in images:
         image = pins.get(key, "")
         image_id = output("docker", "image", "inspect", "--format", "{{.Id}}", image) if image else None
-        checks.append(check(f"image.{key}", image_id is not None, f"{image} built (make build-images)",
+        build = f"make build-images LAB={lab}" if key == "FRR_MH_IMAGE" else "make build-images"
+        checks.append(check(f"image.{key}", image_id is not None, f"{image or key} built ({build})",
                             image_id, f"docker image inspect {image}", required=require_images))
     labs = output("docker", "ps", "--filter", "label=containerlab", "--format", '{{.Label "containerlab"}}')
     return {
