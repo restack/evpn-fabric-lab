@@ -160,14 +160,15 @@ In the seventh trial of `f71d0743fc94`, echo ID 39202, sequence 61, appears in f
 
 The runner uses the staggered start. These trials do not establish a kernel cause. The sequence, loss and MTU checks stayed in place.
 
-
 ## Conditional multihoming trials
 
-[Lab 06 measurements](../06-evpn-multihoming/measurements.md) add the
-conditional M4 experiments on a seven-node fabric. They use the same
-probe timing and capture assessment as this lab. Both continuous flows
-start on different LACP members, then follow member loss or a DF
-preference change. Native Linux forwarding did not pass, so those trials
-are explicitly experimental and use the inventory-selected Linux
-assistance. The core and BFD measurements above retain their original
-scope.
+On the separate seven-node [Lab 06 fabric](../06-evpn-multihoming/README.md),
+the [nine native trials](../06-evpn-multihoming/measurements.md) at
+`fb137d5` exercised each member loss and repair and a DF preference
+change three times. The longest measured recovery was 2.792959 s.
+These trials used a local FRR build and shared the probe clock, packet
+checks and recovery criterion with Lab 07. The runner traced requests
+and replies independently.
+The [assisted control](../06-evpn-multihoming/assisted-measurements.md)
+retains the earlier single-source trials. The tables above count only
+the 37 Lab 07 attempts. [Repeat both fabrics](README.md#repeat-the-multihoming-faults).

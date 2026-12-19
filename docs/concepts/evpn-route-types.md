@@ -8,10 +8,10 @@ EVPN carries each route type in the BGP `l2vpn evpn` address family. [RFC 8365 Â
 
 | Type | Name | What it advertises | In this project |
 | --- | --- | --- | --- |
-| 1 | [Ethernet auto-discovery](https://www.rfc-editor.org/rfc/rfc7432.html#section-7.1) | A multihomed Ethernet segment, for aliasing and mass withdrawal | Not in this release |
+| 1 | [Ethernet auto-discovery](https://www.rfc-editor.org/rfc/rfc7432.html#section-7.1) | A multihomed Ethernet segment, for aliasing and mass withdrawal | [Lab 06](../../labs/06-evpn-multihoming/README.md#follow-types-1-and-4-to-leaf3) |
 | 2 | [MAC/IP advertisement](https://www.rfc-editor.org/rfc/rfc7432.html#section-7.2) | A MAC address, optionally with an IP address | Labs 03 and 04 |
 | 3 | [Inclusive multicast Ethernet tag (IMET)](https://www.rfc-editor.org/rfc/rfc7432.html#section-7.3) | A VTEP that wants the VNI's flooded traffic | Labs 03 and 04 |
-| 4 | [Ethernet segment](https://www.rfc-editor.org/rfc/rfc7432.html#section-7.4) | The leaves attached to one segment, for designated forwarder election | Not in this release |
+| 4 | [Ethernet segment](https://www.rfc-editor.org/rfc/rfc7432.html#section-7.4) | The leaves attached to one segment, for designated forwarder election | [Lab 06](../../labs/06-evpn-multihoming/README.md#change-the-designated-forwarder) |
 | 5 | [IP prefix](https://www.rfc-editor.org/rfc/rfc9136.html#section-3) | An IP prefix in an IP-VRF | [Lab 04, case B](symmetric-irb.md#case-b-exchanges-filtered-prefixes-with-a-ce) |
 
 ## Control plane
@@ -132,5 +132,7 @@ Segment Identifier from two attachment PEs. Its [measured walkthrough](multihomi
 follows Type 4 segment discovery and DF preference, then the Type 1 per-ES
 withdrawal when one member goes down. The per-EVI Type 1 and Type 2 MAC
 routes remain in the recorded fault state while leaf3 removes the failed
-VTEP from the active nexthop group. The lab marks its Linux assistance
-experimental and keeps the unassisted failure recordings.
+VTEP from the active nexthop group. The default uses the experimental
+[FRR build](../../images/frr-mh/README.md). Compare the
+[stock FRR recording](../../tests/fixtures/README.md#unassisted-multihoming)
+to see the same election with duplicate delivery.

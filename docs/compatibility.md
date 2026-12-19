@@ -11,10 +11,11 @@ These observations come from one x86-64 Linux host. They cover [Phase 0](../labs
 | Access | Local Docker socket, setuid-root Containerlab with `clab_admins` membership |
 | Automation | Python 3.11.13, GNU Make 4.3, [Python dependencies](../requirements.txt) |
 | Routers | FRR `10.7.1_git` with bgpd and Zebra, plus bfdd on Lab 07's leaf1 and spines, iproute2 6.15.0 |
+| Lab 06 native routers | FRR `10.7.1_git` with three Zebra patches and one bgpd patch, `ip` from iproute2 7.3.0, `tc` and `bridge` from 6.15.0 |
 | Hosts | netshoot v0.15, iproute2 6.18.0, iputils arping 20250605 |
 | Packet tools on both images | iputils ping 20250605, tcpdump 4.99.6, libpcap 1.10.6 |
 
-[versions.env](../versions.env) pins both base image digests. The build copies the packet tools into the FRR image and normalizes timestamps. Docker can show the Unix epoch as the image creation date. Two uncached builds with this builder gave the same local image ID for each target. See `preflight.json` for the base pins and `collect/<timestamp>/metadata.json` for the running image IDs.
+[versions.env](../versions.env) pins both base image digests. The build copies the packet tools into the FRR image and normalizes timestamps. Docker can show the Unix epoch as the image creation date. Two uncached builds of the regular host and FRR targets gave the same local image ID for each target. The [Lab 06 build](../images/frr-mh/README.md) also needs network access for its source and build dependencies. See `preflight.json` for the base pins and `collect/<timestamp>/metadata.json` for the running image IDs.
 
 Preflight checks network namespaces, IPv4 multipath and available kernel modules, including built-in support. Lab 02 uses an ordinary bridge and a fixed VNI. Phase 0 and Labs 03 through 09 use a VLAN-filtering bridge, a VXLAN device with `external vnifilter` and a bridge VLAN tunnel map. A known disabled `CONFIG_BRIDGE_VLAN_FILTERING` blocks these EVPN deployments. An unreadable kernel configuration produces a warning.
 
@@ -321,35 +322,36 @@ A failed attempt stays in the history. Check the last event for the current resu
 ## Experimental multihoming
 
 [Lab 06](../labs/06-evpn-multihoming/README.md) adds an 802.3ad bond, three
-VTEPs and one Ethernet segment to the pinned FRR and Linux stack.
-`multihoming.dataplane` in the inventory selects `linux-assist`
-by default. The CLI labels that mode experimental on every verification
-and fault phase.
+VTEPs and one Ethernet segment. The inventory defaults to `native`.
+All five routers use [FRR 10.7.1 with local changes to Zebra and bgpd](../images/frr-mh/README.md).
+The regular FRR image remains the default in other labs and in assisted mode.
 
-Preflight requires bonding and bridge VLAN filtering. The assisted mode
-also uses the ingress qdisc, flower classifier and drop action. These
-features are checked inside the lab before a passing forwarding result.
+Run `make build-images LAB=06-evpn-multihoming` before the live test.
+Preflight checks for bonding, VLAN filtering, ingress qdiscs, flower
+and gact. The native build also uses `cls_fw`, `act_skbedit` and
+`CONFIG_NET_TC_SKB_EXT`. The host kernel must support flower's `l2_miss`
+and the [bonding driver's `lacp_strict` option](https://www.kernel.org/doc/html/latest/networking/bonding.html).
+The lab sets `min_links 1 lacp_strict on` on the attachment leaves.
+Preflight cannot prove that the kernel understands these options.
+`make verify` checks the installed flags, filters, bond settings and packets.
 
-The unassisted pilot elected one DF in FRR and created an FDB nexthop
-group for the two attachment VTEPs. The kernel rejected the remote MAC
-entry with `A nexthop fdb cannot be dynamic`. Linux also kept
-flooding through the non-DF bond. [Preserved captures](../tests/fixtures/README.md#unassisted-multihoming)
-show duplicate delivery and broadcast reflection.
+| Mode on this host | Who installs the forwarding state? | Evidence |
+| --- | --- | --- |
+| Default `native` | The lab's Zebra programs the remote MAC, bond flood flags and peer filters from EVPN events. | [Native trials](../labs/06-evpn-multihoming/measurements.md) |
+| Optional `linux-assist` | The regular Zebra creates the group. A polling helper binds the MAC and copies the DF result. A static filter drops all traffic from the peer in the VNI. | [Earlier assisted trials](../labs/06-evpn-multihoming/assisted-measurements.md) |
+| Stock FRR without assistance | Linux rejected the dynamic group binding. The bond flooded on both leaves and peer copies returned to the sender. | [Unmodified baseline](../tests/fixtures/README.md#unassisted-multihoming) |
 
-The assisted experiment makes three scoped changes. A local process
-follows the FRR DF result to set the bond's flood flags. On leaf3 it binds
-a Zebra-learned MAC to the existing Zebra-managed nexthop group. An ingress
-filter drops packets arriving from the other PE for this segment's VNI.
-FRR still controls membership and withdrawal. These additions are tested
-for this one isolated Ethernet segment. They do not establish native
-multihoming support or production readiness.
+The [concept guide](concepts/multihoming.md) follows the Type 1 per-ES
+withdrawal while the per-EVI and Type 2 routes remain. Limit the native
+experiment to one ES, one VNI, two IPv4 peers and one access bond per
+attachment leaf. The bridge and filter updates take separate kernel
+requests. A rejected write or daemon restart may require a fresh deployment.
 
-The [measurements](../labs/06-evpn-multihoming/measurements.md) record both
-member failures, DF preference changes and restoration. The related
-[concept guide](concepts/multihoming.md) distinguishes Type 1 per-ES
-withdrawal from the per-EVI and Type 2 routes that remain.
-
-`collect` includes the LACP status, EVPN ES views, detailed FDB
-entries, nexthop groups, bridge flags, ingress filters and FRR and helper
-logs. Fault records retain ten captures, the two continuous ping logs,
-every state poll and all five routers' before and restored configurations.
+`make collect` saves LACP state, EVPN ES views, FDB entries, nexthop groups,
+bridge flags, filters and logs. In native mode, check each leaf's
+`zebra-dplane.txt` for EVPN MAC and bridge-port errors. Use `work-queues.txt`
+to check [queue holds](../images/frr-mh/README.md#how-quickly-the-peer-learns-of-a-df-change).
+Compare router image IDs in `collect/<timestamp>/metadata.json` with
+`preflight.json`. Both builds print the same version. Each fault retains ten packet captures,
+two continuous ping logs, the state polls and all five routers' before
+and restored configurations.

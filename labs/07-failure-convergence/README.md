@@ -150,3 +150,24 @@ With `--require-complete`, each run must start with a successful verification. I
 The report matches each pre- and post-check to the initial check ID and node. If the run records gateway pings, all four hosts must pass them in every trial. It compares sequence ranges with loss counts and checks each recovery time against the phase start and first sustained reply. Rounding both timestamps to milliseconds can change their difference by up to 1 ms.
 
 The report reads saved summaries. It cannot detect coordinated edits to all copies of a value. For an independent check, the integration suite replays the [original captures](../../tests/integration/convergence_paths.py) and [router replies](../../tests/integration/convergence_states.py). Compare the individual attempts, medians and ranges with the [measured results](./measurements.md).
+
+## Repeat the multihoming faults
+
+The single-active move above tests a Type 2 route change. For an
+all-active attachment, use [Lab 06](../06-evpn-multihoming/README.md).
+It needs a host with an LACP bond to two VTEPs and a remote host on a
+third VTEP. The same integration runner uses a separate seven-node fabric
+for those trials.
+
+```bash
+make build-images LAB=06-evpn-multihoming
+EFL_INTEGRATION=1 .venv/bin/python -m pytest -q -s tests/integration/test_labs.py -k '06-evpn-multihoming or 07-failure-convergence'
+```
+
+Set `EFL_BFD=1` to include the BFD comparison. Report the Lab 07 run
+directories with `scripts.convergence_report` as above. For Lab 06,
+[replay the three rounds](../06-evpn-multihoming/README.md#repeat-the-trials)
+with `scripts.mh_report`. Each round cuts and restores both members one
+at a time, then changes the DF preference. Compare the
+[loss and recovery measurements](../06-evpn-multihoming/measurements.md)
+alongside the route and FDB changes. Each fabric has its own denominator.

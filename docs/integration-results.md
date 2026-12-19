@@ -8,6 +8,7 @@ After [preparing the host](../README.md#prepare-the-host), run the following fro
 
 ```bash
 make test-static
+make build-images LAB=06-evpn-multihoming
 EFL_BFD=1 EFL_KUBERNETES=1 make test-integration
 ```
 
@@ -63,7 +64,32 @@ The alternate run used HTTP port `9088`, VRF tables `3001` and `3002` and differ
 
 These paths share one kernel. See [what requires hardware](concepts/ai-fabric.md#what-requires-hardware) before applying the results to a GPU cluster.
 
+## Native multihoming run
+
+At `fb137d5`, the full command above passed 19 integration items on 33 fresh deployments. The totals include the 29 checks from the separate third-VTEP experiment. All deployments ended down with no added host veths. A second pass replayed the saved evidence and checked the inputs and cleanup.
+
+| Scope | Deployments | Faults | Checks |
+| --- | ---: | ---: | ---: |
+| Phase 0 through Lab 05 | 19 | 17 | 3,620 |
+| Lab 06 | 6 | 9 | 2,559 |
+| Lab 07 | 4 | 37 | 10,776 |
+| Lab 08 | 2 | 5 | 1,867 |
+| Lab 09 | 2 | 1 | 351 |
+| Total | 33 | 69 | 19,173 |
+
+The [native Lab 06 measurements](../labs/06-evpn-multihoming/measurements.md) cover three deployments with faults and three clean redeployments for the peer traffic tests. Their nine fault attempts use the same recovery rule as the 37 [Lab 07 trials](../labs/07-failure-convergence/measurements.md). Each report counts only its own fabric.
+
+Two of 19 integration items failed during the earlier full run at `4463325`. Lab 08 saw an empty EndpointSlice with `endpoints: null` in `it58249dd142`. The verifier now validates the Service owner and accepts the empty response. Lab 09 captured a complete HTTP reply in two TCP segments of 17 and 48 bytes in `itfe17bbe33e`. The verifier now checks the contiguous bytes on each hop and times the final segment. The response deadline and path checks stayed in place. Replaying the original samples reproduced both cases. Fresh runs of Labs 08 and 09 passed 2,218 checks at `f1d3ef6`.
+
+The next full run at `aa9d1f2` caught an extra unicast ARP exchange in Lab 05 after restoring the import policy in `it33d85a4081`. Host D's request preceded its broadcast by 944.851 ms. The [gateway check](../scripts/verify_tenants.py) now clears all four hosts' gateway entries before opening the captures. It still requires exactly one broadcast request and one matching reply per port. Four new Lab 05 deployments passed 540 checks. The nine Lab 06 trials at `aa9d1f2` passed with a peak recovery of 2.754915 s. They remain separate from the table above.
+
+The new full run used `it2745fe519f` and `itf8b89aac76` for Lab 08 and `it171b90a1c9` and `ita993ea516b` for Lab 09. The earlier samples in the tables above retain their original run IDs and timings.
+
 ## Combined run
+
+This table records the earlier suite with assisted multihoming. For the
+current six Lab 06 deployments and their checks, see the
+[native measurements](../labs/06-evpn-multihoming/measurements.md).
 
 At `7a566e0` all 17 integration items passed. The table counts each deployment once, including the separate third-VTEP experiment. It excludes walkthroughs, alternate inventories and interrupted trials.
 
@@ -76,7 +102,7 @@ At `7a566e0` all 17 integration items passed. The table counts each deployment o
 | Lab 09 | 2 | 1 | 351 |
 | Total | 29 | 63 | 17,467 |
 
-All deployments reached the `down` state. The teardown checks found no added host veths. Lab 06 used [experimental Linux assistance](../labs/06-evpn-multihoming/measurements.md). Lab 07 completed nine scenarios on each of three fabrics and five pairs of carrier-up cuts on a fourth. The median time to sustained replies after a silent cut was 8.131 seconds with the BGP timers and 1.129 seconds with BFD.
+All deployments reached the `down` state. The teardown checks found no added host veths. Lab 06 used [experimental Linux assistance](../labs/06-evpn-multihoming/assisted-measurements.md). Lab 07 completed nine scenarios on each of three fabrics and five pairs of carrier-up cuts on a fourth. The median time to sustained replies after a silent cut was 8.131 seconds with the BGP timers and 1.129 seconds with BFD.
 
 The first batch at `a700868` passed 11 of 17 items. Four Lab 02 requests received replies only after repair began. Lab 08 saw one second of rounding in the reported FRR session start. Two [incomplete captures](compatibility.md#why-are-there-two-sets-of-packet-counters) in Labs 06 and 07 still fail replay.
 

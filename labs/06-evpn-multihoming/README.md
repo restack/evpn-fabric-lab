@@ -1,20 +1,26 @@
 # Lab 06 · Attach one host to two VTEPs
 
-How can a host use links to two different leaves at the same time? Follow one LACP bond through Type 1 and Type 4 routes to the forwarding entries on a third leaf. Then count each broadcast on the wire.
+How can one host use both links to independent switches and receive a broadcast only once? Follow one 802.3ad bond from LACP through EVPN Types 1 and 4 to the forwarding table on a third leaf. Then cut each member and move the designated forwarder (DF).
 
-This lab is experimental. FRR 10.7.1 advertises the segment and elects the designated forwarder (DF). On the tested host, Linux does not apply three of FRR's results. The default mode is therefore `linux-assist`. It follows FRR for two of those results and installs one static filter from the inventory for the third. The CLI prints `Experimental EVPN multihoming (linux-assist)` before each verification and fault phase. The [concept guide](../../docs/concepts/multihoming.md#why-the-lab-needs-help-from-linux) explains what is missing and what the adapter may do.
+**Experimental.** The default `native` mode uses a [local build of FRR 10.7.1](../../images/frr-mh/README.md) on the three leaves and two spines. Zebra programs the MAC binding, flood flags and peer filters from EVPN events. All five routers schedule BGP route processing on the next event. The [stock control](#compare-stock-frr) shows why the distinction matters.
 
-Start a Bash shell at the repository root with `jq` and `tcpdump` installed. To follow the [recorded trials](../../tests/fixtures/README.md#multihoming-trials) offline, extract them with GNU tar and skip to [Check the bond and the segment](#check-the-bond-and-the-segment).
+## Replay a saved run
 
-```sh
-run=$(mktemp -d) && tar -xJf tests/fixtures/multihoming/trials.tar.xz -C "$run"
+Use Bash, `jq`, `tcpdump` and the project's [Python environment](../../README.md#prepare-the-host). From the repository root, extract the [native recording](../../tests/fixtures/README.md#two-source-native-trials) and replay its three faults. The replay works offline without Docker.
+
+```bash
+run=$(mktemp -d)
+tar -xJf tests/fixtures/multihoming/zebra-dual.tar.xz -C "$run"
+.venv/bin/python -m scripts.mh_report --strict --dataplane native --repetitions 1 "$run"
 ```
+
+Keep the same shell and skip to [Check the bond and the segment](#check-the-bond-and-the-segment). The examples below use run `it2bb575c041`.
 
 ## Deploy the fabric and run three faults
 
-For a live run, [prepare an isolated Linux host](../../README.md#prepare-the-host). Use the default inventory and a dedicated Bash shell. The shell exits on failure.
+For a live run, [prepare an isolated Linux host](../../README.md#prepare-the-host). Use the default inventory and a dedicated Bash shell. The shell exits on error.
 
-Host A (`hosta`) bonds `eth1` to leaf1 and `eth2` to leaf2. Host B (`hostb`) connects to leaf3. All three access ports use VLAN 10 and VNI 10010. Leaf1 offers DF preference 500 and leaf2 offers 100.
+Host A (`hosta`) bonds `eth1` to leaf1 and `eth2` to leaf2. Host B (`hostb`) connects to leaf3. All three access ports use VLAN 10 and VNI 10010. Host B has two source addresses, `192.168.10.12` and `192.168.10.24`, on the same interface. Leaf1 offers DF preference 500 and leaf2 offers 100.
 
 ```mermaid
 flowchart TB
@@ -26,10 +32,10 @@ flowchart TB
     S2 --- L3
     L1 ---|"eth3 to eth1"| A["A · bond0 · 192.168.10.11"]
     L2 ---|"eth3 to eth2"| A
-    L3 ---|"eth3 to eth1"| B["B · 192.168.10.12"]
+    L3 ---|"eth3 to eth1"| B["B · 192.168.10.12 and .24"]
 ```
 
-`make preflight` checks for the `bonding`, `sch_ingress`, `cls_flower` and `act_gact` kernel modules in addition to the bridge and VXLAN requirements.
+The build downloads the [pinned sources](../../versions.env) and Alpine packages. Check [kernel requirements](../../docs/compatibility.md#experimental-multihoming) before deploying.
 
 ```bash
 set -euo pipefail
@@ -38,6 +44,7 @@ RUN_ID=$(python3 -c 'import secrets; print(secrets.token_hex(6))')
 export RUN_ID
 run=artifacts/$LAB/$RUN_ID
 echo "$run"
+make build-images
 make preflight
 make render
 (
@@ -60,11 +67,11 @@ Each fault verifies the baseline, injects one change, repairs it and verifies ag
 | `member2-down` | Set `eth3` down on leaf2, then up. | B reaches A through leaf1 before repair. |
 | `df-preference` | Lower leaf1's preference from 500 to 50, then restore it. | Leaf2 becomes the DF. Unicast continues on both links. |
 
-The current CLI prints these lines for the first verification of run `mhda66c086`, after six underlay lines.
+During verification, look for these lines. The CLI also lists the underlay paths.
 
 ```text
-Experimental EVPN multihoming (linux-assist)
-PASS fault member1-down pre: 87/87 checks passed
+Experimental EVPN multihoming (native)
+PASS verify baseline: 87/87 checks passed
   hosta has 2 active LACP ports with partner 02:00:00:00:06:aa
   leaf3 forwards 02:00:00:00:10:11 on ESI 03:02:00:00:00:06:aa:00:00:0a via 10.254.0.11, 10.254.0.12
   VNI 10010 delivered 17 UDP packets on eth1, 23 UDP packets on eth2. The bond received 3 broadcasts once each via the DF on eth1 and sent 12 with 0 reflections
@@ -83,9 +90,13 @@ jq -c '.[] | select(.id == "mh.lacp") | [.node, .observed.system, .observed.part
 	(.observed.members | map_values([.actor_port, .partner_port]))]' "$v/checks.json"
 jq -c '.[] | select(.id == "mh.control") | .observed | to_entries[]
 	| [.key, .value.segment.dfPreference, .value.segment.df, .value.segment.active]' "$v/checks.json"
+for pe in leaf1 leaf2; do
+    jq -c --arg node "$pe" '.[] | select(.ifname == "bond0") |
+        .linkinfo.info_data | [$node, .min_links, .lacp_strict]' "$v/$pe/mh.lacp/ip-j-d-link-show.json"
+done
 ```
 
-Observed in run `mhda66c086`.
+Observed in run `it2bb575c041`.
 
 ```text
 ["hosta","02:00:00:00:10:11","02:00:00:00:06:aa",{"eth1":[1,1],"eth2":[2,2]}]
@@ -94,11 +105,15 @@ Observed in run `mhda66c086`.
 ["leaf1",500,true,["10.254.0.12"]]
 ["leaf2",100,false,["10.254.0.11"]]
 ["leaf3",0,false,["10.254.0.11","10.254.0.12"]]
+["leaf1",1,true]
+["leaf2",1,true]
 ```
 
-The first three rows give each bond's own system MAC, its partner and the LACP port numbers on both ends of each member. A sees one partner, `02:00:00:00:06:aa`, on both links. The last three rows give each leaf's DF preference, whether it is the DF and the other VTEPs it accepts for the segment. Leaf1 is the DF.
+The first three rows give each bond's own system MAC, its partner and the LACP port numbers on both ends of each member. A sees one partner, `02:00:00:00:06:aa`, on both links. Rows four through six give each leaf's DF preference, whether it is the DF and the other VTEPs it accepts for the segment. Leaf1 is the DF.
 
 Each check saves the raw replies beside it. Read `$v/hosta/mh.lacp/cat-proc-net-bonding-bond0.txt` for the complete bond status.
+
+The last two rows show `min_links 1` and `lacp_strict on`. During repair the PE waits for a usable LACP member before raising carrier. [Compare the timing](measurements.md) with the earlier bond settings.
 
 ## Follow Types 1 and 4 to leaf3
 
@@ -112,7 +127,7 @@ jq -r 'to_entries[] | select(.value | type == "object") | .key as $rd
 	"$v/leaf3/mh.control/show-bgp-l2vpn-evpn-route-detail-json.json"
 ```
 
-Run `mhda66c086` held six routes, three from each attachment leaf. These are leaf1's.
+Run `it2bb575c041` held six routes, three from each attachment leaf. These are leaf1's.
 
 | RD | Prefix | Communities |
 | --- | --- | --- |
@@ -133,18 +148,18 @@ jq -c '.[] | select(has("fdb")) | del(.protocol, .flags, .scope, .fdb)' "$f/ip-j
 jq -c '.[] | {nexthopGroup, vteps}' "$f/show-evpn-es-detail-json.json"
 ```
 
-Observed in run `mhda66c086`.
+Observed in run `it2bb575c041`.
 
 ```text
 {"ifname":"vx0","vlan":10,"flags":["extern_learn"],"master":"br0","state":""}
-{"ifname":"vx0","src_vni":10010,"nhid":536870913,"flags":["self"],"state":"static"}
-{"id":268435458,"gateway":"10.254.0.11"}
-{"id":268435459,"gateway":"10.254.0.12"}
-{"id":536870913,"group":[{"id":268435458},{"id":268435459}]}
-{"nexthopGroup":536870913,"vteps":[{"vtep":"10.254.0.11","nexthopId":268435458},{"vtep":"10.254.0.12","nexthopId":268435459}]}
+{"ifname":"vx0","src_vni":10010,"nhid":536870913,"flags":["self","extern_learn"],"state":"static"}
+{"id":268435458,"gateway":"10.254.0.12"}
+{"id":268435459,"gateway":"10.254.0.11"}
+{"id":536870913,"group":[{"id":268435459},{"id":268435458}]}
+{"nexthopGroup":536870913,"vteps":[{"vtep":"10.254.0.11","nexthopId":268435459},{"vtep":"10.254.0.12","nexthopId":268435458}]}
 ```
 
-The bridge sends the MAC to `vx0`. The `self` entry on `vx0` names group 536870913 in place of one destination address. That group has one member per attachment VTEP, and FRR's segment view lists the same IDs. Zebra owns the group and its members. The adapter added only the static `self` entry. The IDs can differ on your run.
+The bridge's `master` entry sends traffic to `vx0`. The `self` entry on `vx0` names the group by `nhid`. Follow that ID through `ip nexthop` to each VTEP. The IDs can change between runs. The lab's Zebra uses `extern_learn static` on the group binding and changes the group's membership when a leaf withdraws.
 
 ## Count every broadcast
 
@@ -167,7 +182,7 @@ broadcasts() {
 broadcasts "$v/hosta/mh.wire"
 ```
 
-Observed in run `mhda66c086`. The columns are IDs 1100 through 1104.
+Observed in run `it2bb575c041`. The columns are IDs 1100 through 1104.
 
 ```text
 hostb-eth1   3 3 3 3 3
@@ -187,7 +202,7 @@ for tap in leaf1-eth1 leaf1-eth2 leaf2-eth1 leaf2-eth2 leaf3-eth1 leaf3-eth2; do
 done | sort | uniq -c
 ```
 
-The recording has 20 rows of three packets. These four answer the question.
+These four of the twenty rows show where the copies arrived.
 
 ```text
       3 leaf2-eth1 10.254.0.11 > 10.254.0.12 ID 1100
@@ -196,7 +211,45 @@ The recording has 20 rows of three packets. These four answer the question.
       3 leaf2-eth2 10.254.0.14 > 10.254.0.12 ID 1104
 ```
 
-Leaf2 received leaf1's copy of ID 1100 and kept it off `eth3`. Leaf1 did the same with ID 1102. This is split horizon. Leaf3 sent ID 1104 to both leaves, and only the DF delivered it. In this recording every packet to or from leaf3 crossed spine2, so `leaf3-eth1` stays empty.
+Leaf2 received leaf1's copy of ID 1100 and kept it off `eth3`. Leaf1 did the same with ID 1102. This is split horizon. Leaf3 sent ID 1104 to both leaves, and only the DF delivered it. The underlay may choose different uplinks on another run.
+
+## Test split horizon with known unicast
+
+Read the filters on leaf1. The other leaf's address is the tunnel source for priority 100.
+
+```bash
+jq -c '.[] | select(.options) |
+    [.pref, .kind, .options.indev, (.options.keys // .options.fw), .options.actions[0].control_action.type]' \
+    "$v"/leaf1/mh.forwarding/tc-*.json
+for leaf in leaf1 leaf2 leaf3; do
+    echo "$leaf"
+    grep -E '^(EVPN MAC|Bridge port) (updates|errors):' "$run"/collect/*/"$leaf"/zebra-dplane.txt
+done
+for node in leaf1 leaf2 leaf3 spine1 spine2; do
+    echo "$node"
+    awk '/route_node processing|process_queue/ {print $9, $2, "ms"}' "$run"/collect/*/"$node"/work-queues.txt
+done
+```
+
+The collection shows EVPN MAC updates on all three leaves and bridge-port updates on both attachment leaves. Check that both error counters are zero on every leaf. A successful queue operation alone cannot establish delivery.
+
+The second loop reads the Hold column. The BGP process queue waits 0 ms on all five routers. The Zebra route queue waits 0 ms on leaf1 and leaf2 and 10 ms elsewhere. These [queue settings](../../images/frr-mh/README.md#how-quickly-the-peer-learns-of-a-df-change) shorten the time each leaf waits to learn its peer's state. They cannot make two leaves change roles simultaneously.
+
+Zebra marks the peer's packets at VXLAN ingress. At bond egress, priority 101 admits individual destination MACs with `l2_miss 0`. Priority 102 drops the remaining marked frames. The [filter description](../../images/frr-mh/README.md#df-and-split-horizon-on-the-attachment-leaves) explains why the order matters.
+
+The [integration test](../../tests/integration/mh_peer.py) sends four frames to each attachment leaf from the peer and four more from leaf3. Each set includes a known unicast to A, an unknown unicast, a broadcast and an unregistered multicast. These captures come from the separate, clean redeployment.
+
+```bash
+peer=$(mktemp -d)
+tar -xJf tests/fixtures/multihoming/zebra-peer.tar.xz -C "$peer"
+for tap in leaf1-vx0 leaf2-vx0 hosta-eth1 hosta-eth2; do
+    printf '%s ' "$tap"
+    tcpdump -tt -nne -r "$peer/mh-peer/$tap.pcap" 2>/dev/null | grep -c '^[0-9]'
+done
+.venv/bin/python -m pytest -q tests/unit/test_mh_peer.py
+```
+
+Both `vx0` captures have eight frames. A receives five on `eth1` from the DF and two on `eth2`. Each member delivers known unicast from both sources. Only the DF delivers the other three frames from leaf3. The test compares complete frame bytes and multiplicities and rejects a capture that lost packets.
 
 ## Lose one member
 
@@ -213,7 +266,7 @@ for phase in before during after; do
 done
 ```
 
-Run `mhda66c086` recorded these values. Leaf1 is `10.254.0.11` and leaf2 is `10.254.0.12`.
+Run `it2bb575c041` recorded these values. Leaf1 is `10.254.0.11` and leaf2 is `10.254.0.12`.
 
 | Phase | Type 1 per ES | Type 4 | Type 1 per EVI | Type 2 for A | FDB group |
 | --- | --- | --- | --- | --- | --- |
@@ -223,46 +276,39 @@ Run `mhda66c086` recorded these values. Leaf1 is `10.254.0.11` and leaf2 is `10.
 
 Leaf1 withdrew its per-ES and Type 4 routes. Its per-EVI and Type 2 routes stayed. Leaf3 still dropped leaf1 from the group. [One withdrawal covers every MAC on the segment](../../docs/concepts/multihoming.md#one-member-fails).
 
-Now read when each change was first seen and what the two probe flows lost.
+Now read the first matching polls and each stream's losses. Times in `fault` start at the cut. Times in `repair` start at the restore command. A polling result tells you when the check passed, which can be later than the actual change.
 
 ```bash
 jq -c '.[] | select(.id | startswith("fault.detect."))
-	| [.id, .node, .observed.after_s, .observed.attempts]' "$fault/checks.json"
+    | [.id, .node, .observed.after_s, .observed.attempts]' "$fault/checks.json"
 for flow in probe control; do
-	jq -c --arg flow "$flow" '.result | {$flow,
-		fault: (.fault[2] | {lost, probes, lost_seqs, recovery_s}),
-		repair: (.repair[2] | {lost, probes, lost_seqs, recovery_s})}' "$fault/$flow.json"
+    jq -c --arg flow "$flow" '.result | {$flow,
+        fault: (.fault[2] | {lost, probes, lost_seqs, recovery_s}),
+        repair: (.repair[2] | {lost, probes, lost_seqs, recovery_s})}' "$fault/$flow.json"
+    jq -c '[first, last] | map({seq, request, reply})' "$fault/$flow.paths.json"
 done
-jq -c '.[] | select(.seq == 29 or .seq == 30 or .seq == 31 or .seq == 69 or .seq == 93)
-	| {seq, request, reply}' "$fault/probe.paths.json"
 jq -c '.observed' "$fault/fault.wire.json"
 ```
 
-Both flows are pings from B to A, one every 100 ms. They use ICMP IDs 1110 and 1112. Before the fault, leaf3 sent both through leaf1. A answered the probe on `eth1` and the control on `eth2`.
+B sends two continuous pings to A. Each sends once every 100 ms. The probe uses `192.168.10.12` and ID 1110. The control uses `192.168.10.24` and ID 1112. On this host the probe took `eth1` and the control took `eth2` in both directions before the cut.
 
-| Flow | Lost during the fault | First sustained reply | Lost after repair | First sustained reply |
+| Flow | Lost during fault | First sustained reply | Lost after repair | First sustained reply |
 | --- | --- | --- | --- | --- |
-| Probe, ID 1110 | 1 of 38 | 0.208 s after injection | 24 of 45 | 2.658 s after repair |
-| Control, ID 1112 | 2 of 38 | 0.263 s after injection | 23 of 46 | 2.611 s after repair |
+| Probe, ID 1110 | 1 of 38 | 0.146 s | 0 of 39 | no loss |
+| Control, ID 1112 | 0 of 38 | no loss | 0 of 39 | no loss |
 
-Probe request 30 reached leaf1's uplink and went no further. Request 31 arrived on `eth2`. During the fault, all 40 UDP datagrams used `eth2`, and B's three broadcasts arrived there once each. Leaf2 had become the DF.
+With member 1 down, all 40 UDP datagrams used `eth2`, and B's three broadcasts arrived there once each. Leaf2 had become the DF. Repeat the commands with `member2-down` to see the surviving path through leaf1.
 
-The repair lost more probes than the failure. Requests 69 through 89 arrived on A's `eth1`, and A did not answer them. Confirm it for request 69.
+Can a reply leave A and still be lost? Find the control replies that appeared on one of A's members but never reached B.
 
 ```bash
-for tap in hosta-eth1 hosta-bond0; do
-	printf '%s %s\n' "$tap" "$(tcpdump -nn -r "$fault/wire/$tap.pcap" \
-		'icmp[icmptype] == icmp-echo and icmp[4:2] == 1110 and icmp[6:2] == 69' 2>/dev/null | wc -l)"
-done
-jq -r '.[] | [.passed, (.start_s * 1000 | round / 1000), (.error // "")] | @tsv' \
-	"$fault/fault.state.after.json" | cut -c1-110
+jq -c '.[] | select(.reply != null and .replies_s == []) | {seq, request, reply, replies_s}' \
+    "$run"/faults/member2-down/*/control.paths.json
 ```
 
-The request is on `eth1` and not on `bond0`. The state polls list `eth1` as `BACKUP` on A until 9.505 s, and request 93 received the first reply at 9.830 s on the same clock. Leaf3 had returned the flows to leaf1 before A's bond accepted traffic on that link. The poll times count from the runner's origin. Times in `probe.json` count from the first probe, 0.239 s later.
+In the recording, requests 96 and 97 arrived through `eth1`. A sent both replies on the returning `eth2`. B saw neither reply. Your run may have different losses or none at all. Compare [all nine attempts](measurements.md#loss-and-recovery).
 
-Four recorded deployments repaired leaf1's member once each: `mhda66c086`, `it417428bcb7`, `itf8d42a46da` and `sig27e52139`, whose fault a signal interrupted. Both flows lost 23 or 24 probes every time. The first sustained reply came 2.61 s to 2.78 s after the repair command. The bound is 3 s, so the smallest margin was 0.22 s. The lab keeps that bound and reports the gap as a limitation of this experimental stack.
-
-Leaf3 sent both request flows through leaf1 in these recordings. No recording has a request flow that returns to a repaired leaf2. The [measurements](./measurements.md) list every attempt with medians and ranges. See [how the lab measures convergence](../../docs/concepts/convergence.md) for the probe deadlines and recovery criteria.
+The hash can differ on another system. Before injecting a fault, the runner requires both members to carry stable requests and replies. If the flows select the same member, the runner stops before the cut. Inspect `probe.paths.json` and `control.paths.json` when available. Pick a different unused `multihoming.control_ip` on the same subnet and redeploy. Keep both flows in the measurement.
 
 ## Change the designated forwarder
 
@@ -280,7 +326,7 @@ done
 jq -c '.observed | {df_member, udp_by_member, broadcasts_to_bond, reflections}' "$fault/fault.wire.json"
 ```
 
-Run `mhda66c086` recorded these values.
+Run `it2bb575c041` recorded these values.
 
 | Phase | Leaf1 preference | Leaf2 preference | DF | `bond0` floods on |
 | --- | --- | --- | --- | --- |
@@ -288,43 +334,19 @@ Run `mhda66c086` recorded these values.
 | During | 50 | 100 | leaf2 | leaf2 |
 | After | 500 | 100 | leaf1 | leaf1 |
 
-During the change, B's three broadcasts arrived on `eth2`. The 40 UDP datagrams still split 17 and 23 across both links, and neither ping flow lost a probe. Only flooded traffic follows the DF.
+During the change, B's three broadcasts arrived on `eth2`. The UDP split was 17 and 23, and neither ping flow lost a probe. The DF controls flooded delivery. Known unicast continues through both leaves.
 
-The first election poll, 0.106 s after the command began, found both leaves reporting `nonDF`. The second, at 0.380 s, found leaf2 as DF. Read both in `$fault/fault.detect.df/`.
+The election check found leaf2 as DF on poll 1, 0.123 s after the command began. Inspect the individual responses in `$fault/fault.detect.df/`.
 
-## Run without the adapter
+## Compare stock FRR
 
-`multihoming.dataplane` in the inventory selects the mode. Change that one line to `native` in an isolated export, so your working tree and its runs stay untouched.
+The earlier [stock control](../../tests/fixtures/README.md#unassisted-multihoming) `mh5ece8274` ran without the helper and without the Zebra patches. Its manifest also says `native`. Check the image and the recorded forwarding behavior before comparing runs.
 
-```bash
-repo=$PWD
-copy=$(mktemp -d)
-git archive HEAD | tar -x -C "$copy"
-sed -i 's/^  dataplane: linux-assist$/  dataplane: native/' "$copy/inventory/fabric.yaml"
-grep -n 'dataplane:' "$copy/inventory/fabric.yaml"
-if (
-	cd "$copy" || exit
-	export LAB=06-evpn-multihoming PYTHON="$repo/.venv/bin/python"
-	RUN_ID=$("$PYTHON" -c 'import secrets; print(secrets.token_hex(6))') || exit
-	export RUN_ID
-	echo "$copy/artifacts/$LAB/$RUN_ID"
-	make preflight && make render && make up || exit
-	trap 'status=$?; make collect || status=$?; make down || status=$?; exit "$status"' EXIT
-	make verify
-); then
-	echo "native verification passed"
-else
-	echo "native verification failed"
-fi
-```
-
-Expect `native verification failed` on the tested stack, after the subshell collects and removes the run. The `if` keeps your shell open. Do not run a fault there. The runner refuses to inject when the baseline fails.
-
-To study the result offline, extract the [unassisted recording](../../tests/fixtures/README.md#unassisted-multihoming) of run `mh5ece8274` and repeat two earlier steps on it.
+Reuse the `broadcasts` function from [Count every broadcast](#count-every-broadcast).
 
 ```bash
-native=$(mktemp -d) && tar -xJf tests/fixtures/multihoming/native.tar.xz -C "$native"
-snapshots=("$native"/verify/*)
+stock=$(mktemp -d) && tar -xJf tests/fixtures/multihoming/native.tar.xz -C "$stock"
+snapshots=("$stock"/verify/*)
 n=${snapshots[0]}
 jq -r '.[] | select(.passed | not) | [.id, .node] | @tsv' "$n/checks.json"
 jq -c '.[] | select(.mac == "02:00:00:00:10:11") | del(.mac)' "$n/leaf3/mh.forwarding/bridge-j-d-fdb-show.json"
@@ -355,20 +377,21 @@ FRR's control check passed, and leaf2 reported `nonDF`. The forwarding differs i
 - `bond0` on leaf2 kept flooding. Each broadcast from B, ID 1104, reached A on both links.
 - Nothing filtered the peer's copy. Each broadcast from A returned on its other link, which doubles the count on `bond0`.
 
-Remove the temporary directories when you finish.
+The optional `linux-assist` mode uses the regular router image with a [polling helper and a static filter](../../docs/concepts/multihoming.md#the-optional-assisted-control). To try it, set `multihoming.dataplane` to `linux-assist` in a separate copy of [the inventory](../../inventory/fabric.yaml) and follow the deployment steps there. Its peer filter also blocks known unicast from the peer, so it has a different forwarding contract.
 
 ## Repeat the trials
 
-Run the integration test in a fresh Bash shell. It deploys the lab, verifies it, runs all three faults and replays every capture and state poll from the saved files. It then verifies a second clean deployment twice.
+On a prepared Linux host, start a fresh Bash shell at the repository root. Keep other deployments idle for the host-wide teardown check. Each of three rounds includes one deployment for all faults and one clean redeployment for the peer frames between two full verifications.
 
 ```bash
-EFL_INTEGRATION=1 .venv/bin/python -m pytest -q -s tests/integration/test_labs.py -k 06-evpn-multihoming
+set -eo pipefail
+make build-images LAB=06-evpn-multihoming
+log=$(mktemp)
+EFL_INTEGRATION=1 .venv/bin/python -m pytest -q -s tests/integration/test_labs.py -k 06-evpn-multihoming | tee "$log"
+mapfile -t runs < <(sed -nE 's/.* preflight LAB=06-evpn-multihoming RUN_ID=([a-z0-9]+)$/artifacts\/06-evpn-multihoming\/\1/p' "$log")
+.venv/bin/python -m scripts.mh_report --dataplane native --strict "${runs[@]}"
 ```
 
-To replay the recorded trials without a deployment, run `python3 -m pytest -q tests/unit/test_lab06_evidence.py`. Compare your attempts with the [measured results](./measurements.md).
+The report replays the raw evidence and lists every attempt. The three redeployments have zero fault attempts. They contribute verification results only. Use `--format json` for exact values. Strict mode requires three passing repetitions per scenario. A verification or fault that fails on the selected dataplane prevents a complete report. Interrupted trials and runs on the other dataplane appear as controls.
 
-To compare three complete runs, pass their artifact directories to `.venv/bin/python -m scripts.mh_report RUN1 RUN2 RUN3 --strict`. Add `--format json` for machine-readable output. The report replays the raw evidence, lists each attempt and prints medians and ranges. Strict mode requires three passing attempts per scenario.
-
-Select one dataplane with `--dataplane native` or `--dataplane linux-assist`. With no selection the report uses native when all deployments are native or a native fault trial ran. Otherwise it uses the assisted trials. A failed verification or fault on the selected dataplane prevents a complete report. Interrupted trials and the other dataplane appear as controls.
-
-Use the project's Python environment with `requirements.txt` installed. The raw replay imports the verification modules and their Jinja2 and PyYAML dependencies, so this command does not work with site packages disabled.
+Run `make collect` while all routers are up. The report checks the deployed image IDs, input hash and kernel. The current build requires the command index, all five queue reports and all three leaves' Zebra counters with zero MAC and bridge-port errors. Earlier native recordings can use preflight alone and show `preflight` as the source. The report keeps different inventories, builds and kernels in separate trials. Use `--dataplane linux-assist` for the [historical assisted runs](assisted-measurements.md).

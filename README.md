@@ -9,7 +9,7 @@ What happens to a packet when a leaf loses its active uplink? Start with a six-n
 | [Lab 03 · EVPN bridging](labs/03-evpn-l2/README.md) | Watch a Type 3 route populate the flood list before the first ARP. Follow a Type 2 route from a MAC address to a MAC/IP binding, then measure which frames still cross the tunnel. |
 | [Lab 04 · Symmetric IRB](labs/04-symmetric-irb/README.md) | Route between two subnets, follow an approved external prefix through a border leaf, then stretch one subnet and compare the packet headers. |
 | [Lab 05 · Tenant isolation](labs/05-multi-tenancy/README.md) | Two tenants use identical IP addresses. Match the payload in both receivers' captures to identify who replied. Withdraw one tenant's route and watch the other keep forwarding. |
-| [Lab 06 · Experimental multihoming](labs/06-evpn-multihoming/README.md) | Attach one LACP bond to two VTEPs. Follow Types 1 and 4, change the DF and capture each broadcast. The pinned stack needs explicit Linux assistance. |
+| [Lab 06 · Experimental multihoming](labs/06-evpn-multihoming/README.md) | Attach one LACP bond to two VTEPs. Follow Types 1 and 4, change the DF and capture each broadcast. The routers use a [lab build of FRR](images/frr-mh/README.md). |
 | [Lab 07 · Failure and convergence](labs/07-failure-convergence/README.md) | Trace a MAC move, cut the active link and compare the first changed route with the first sustained reply. Repeat nine faults and optionally compare BFD with the BGP hold timer. |
 | [Lab 08 · Kubernetes and Cilium](labs/08-kubernetes-cilium/README.md) | Move a Service backend, withdraw its VIP and compare the ingress leaf with the worker that answered. Requires kind, kubectl, Helm and the Cilium CLI. |
 | [Lab 09 · AI data center networks](labs/09-ai-datacenter-fabric/README.md) | Cut the routed link between two simulated GPU hosts. Trace which probes stop and which API endpoints keep answering. |
@@ -66,6 +66,12 @@ make build-images
 
 Only the Python dependencies are needed for the static tests. The image build pulls the digest-pinned bases in [versions.env](versions.env). Run all commands from the repository root.
 
+For Lab 06 or the full integration suite, use the command below. It builds both regular images and a [separate FRR image](images/frr-mh/README.md) for the five Lab 06 routers. The extra build downloads the pinned FRR and iproute2 sources and Alpine packages. Check the [host's bonding and traffic control requirements](docs/compatibility.md#experimental-multihoming) first.
+
+```bash
+make build-images LAB=06-evpn-multihoming
+```
+
 ## Follow one path
 
 ```bash
@@ -94,6 +100,7 @@ Lab 08 adds a private kind network for Kubernetes control traffic. The runner us
 
 - `make test-static` checks the inventory, deterministic rendering and parsers offline. The [GitHub Actions workflow](.github/workflows/static.yml) is configured to install the Python dependencies and run this target on pull requests and pushes to `main`.
 - `make test-integration` uses the locally built images on a privileged host. It deploys the nine selections from Phase 0 through Lab 05 twice, exercises 17 fault cases and checks teardown and clean redeployment. A separate Lab 03 test adds a third leaf to observe its arrival and departure. The second Lab 04 case B deployment [temporarily admits both CE prefixes](docs/compatibility.md#what-does-the-second-ce-filter-stop) to test the export filter. The second routed Lab 05 deployment [imports a foreign route](tests/integration/tenant_import.py) and checks that verification catches it even when the original path wins. The tests retain their run artifacts.
+- [Lab 06](labs/06-evpn-multihoming/README.md#repeat-the-trials) runs three times. Each round cuts and restores each LACP member, changes the designated forwarder and then checks split horizon on a fresh deployment. The default `native` mode uses the lab's patched Zebra. [Stock FRR on this host](labs/06-evpn-multihoming/README.md#compare-stock-frr) duplicated traffic.
 - The same integration target runs all nine Lab 07 scenarios on each of three fresh deployments. `EFL_BFD=1 make test-integration` adds a fourth with five pairs of silent link failures. To run just Lab 07 and generate the offline report, [follow the repeat procedure](labs/07-failure-convergence/README.md#repeat-all-nine-scenarios).
 - `EFL_KUBERNETES=1 make test-integration` includes [Lab 08's five experiments and clean redeployment](labs/08-kubernetes-cilium/README.md#replay-the-experiment). Its [offline replay](tests/unit/test_kube_recordings.py) runs in the static suite without a cluster.
 - [Lab 09](labs/09-ai-datacenter-fabric/README.md#run-the-experiment) runs twice in the default integration suite. The [offline test](tests/unit/test_ai_recordings.py) checks the two HTTP responses, back-end loss and management traffic against ten captures.
