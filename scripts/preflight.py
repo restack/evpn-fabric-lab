@@ -108,6 +108,19 @@ def check(name: str, passed: bool, expected, observed, evidence: str, required: 
     }
 
 
+def kubectl_skew(client: str, node_image: str) -> dict:
+    server = re.search(r":v(\d+)\.(\d+)\.\d+(?:@|$)", node_image)
+    version = re.fullmatch(r"Client Version: v(\d+)\.(\d+)\.\d+(?:[-+][\w.+-]+)?", client)
+    expected = "kubectl within one minor release of the pinned API server"
+    supported = False
+    if server:
+        expected = f"kubectl within one minor release of Kubernetes {server[1]}.{server[2]}"
+        if version:
+            supported = version[1] == server[1] and abs(int(version[2]) - int(server[2])) <= 1
+    return check("kubectl.skew", supported, expected, client, "kubectl version --client, versions.env KIND_NODE",
+                 required=False)
+
+
 def run(lab: str, root: Path = Path("/"), *, require_images: bool) -> dict:
     check_lab(lab)
     pins = read_versions()
@@ -145,8 +158,10 @@ def run(lab: str, root: Path = Path("/"), *, require_images: bool) -> dict:
             ("cilium", ("version", "--client"), f"cilium-cli: v{pins['CILIUM_CLI_VERSION']} "),
         ):
             observed = (output(tool, *args) or "").partition("\n")[0]
-            checks.append(check(tool, observed.startswith(version), version.strip(),
-                                observed, " ".join((tool, *args))))
+            available = observed.startswith(version)
+            checks.append(check(tool, available, version.strip(), observed, " ".join((tool, *args))))
+            if tool == "kubectl" and available:
+                checks.append(kubectl_skew(observed, pins["KIND_NODE"]))
     for module in spec.kernel_modules:
         status = kernel_module(module, host["kernel"], root)
         checks.append(check(f"kernel.{module}", status != "missing", "loaded, builtin or module", status,

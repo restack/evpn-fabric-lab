@@ -29,6 +29,8 @@ The border sends only the approved VIP to `ce1`. The CE offers two external pref
 
 Prepare the [core images](../../README.md#prepare-the-host) first. This lab also uses [kind](https://kind.sigs.k8s.io/) 0.32.0, kubectl, Helm 3 and the Cilium CLI 0.18.6. Use kubectl 1.36 or [within one minor release](https://kubernetes.io/releases/version-skew-policy/#kubectl) of the 1.36 API server. The [version file](../../versions.env) pins the Kubernetes node, the Cilium 1.20.6 chart and the BusyBox HTTP image. Allow access to the image registries and the Cilium Helm repository.
 
+If `preflight.kubectl.skew` warns, put a supported kubectl first on `PATH` for this shell and repeat `make preflight`. The warning leaves deployment available. A missing client blocks it.
+
 ```bash
 export LAB=08-kubernetes-cilium
 make preflight

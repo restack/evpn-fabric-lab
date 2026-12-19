@@ -84,7 +84,7 @@ def host(monkeypatch, tmp_path):
         ("docker", "image"): "sha256:abc",
         ("docker", "ps"): "fabric\nfabric\n",
         ("kind", "version"): "kind v0.32.0 go1.26.3 linux/amd64",
-        ("kubectl", "version"): "Client Version: v1.34.1",
+        ("kubectl", "version"): "Client Version: v1.36.1",
         ("helm", "version"): "v3.19.0+g3d8990f",
         ("cilium", "version"): "cilium-cli: v0.18.6 compiled with go1.24.5",
     }
@@ -120,6 +120,33 @@ def test_only_lab08_requires_kubernetes_tools(host, tool):
     for lab in LABS:
         report = preflight.run(lab, root, require_images=False)
         assert failed(report) == ([f"preflight.{tool}"] if lab == "08-kubernetes-cilium" else [])
+
+
+@pytest.mark.parametrize("version,supported", [
+    ("1.34.1", False), ("1.35.0", True), ("1.36.1", True), ("1.37.3+vendor.1", True), ("1.38.0", False),
+    ("1.3.1", False), ("1.360.0", False),
+])
+def test_lab08_reports_unsupported_kubectl_skew_without_blocking_deployment(host, version, supported):
+    answers, root = host
+    answers["kubectl", "version"] = f"Client Version: v{version}\nKustomize Version: v5.8.1"
+    report = preflight.run("08-kubernetes-cilium", root, require_images=True)
+    assert report["passed"]
+    skew, = [c for c in report["checks"] if c["id"] == "preflight.kubectl.skew"]
+    assert not skew["required"] and skew["passed"] is supported
+    assert "1.36" in skew["expected"] and version in skew["observed"]
+    assert failed(report) == ([] if supported else ["preflight.kubectl.skew"])
+
+
+def test_kubectl_version_range_follows_the_kind_node_pin(host, monkeypatch):
+    _, root = host
+    pins = preflight.read_versions()
+    pins["KIND_NODE"] = pins["KIND_NODE"].replace(":v1.36.1@", ":v1.39.0@")
+    monkeypatch.setattr(preflight, "read_versions", lambda: pins)
+    report = preflight.run("08-kubernetes-cilium", root, require_images=False)
+    assert failed(report) == ["preflight.kubectl.skew"]
+    assert "1.39" in next(c["expected"] for c in report["checks"] if not c["passed"])
+    standalone = preflight.run("09-ai-datacenter-fabric", root, require_images=False)
+    assert not any("kubectl" in c["id"] for c in standalone["checks"])
 
 
 @pytest.mark.parametrize("lab", list(LABS))
