@@ -1,6 +1,6 @@
 # Compatibility and evidence
 
-These observations come from one x86-64 Linux host. They cover [Phase 0](../labs/00-compatibility/README.md), [Lab 01](../labs/01-l3-clos/README.md), [Lab 02](../labs/02-static-vxlan/README.md), [Lab 03](../labs/03-evpn-l2/README.md), the [three cases of Lab 04](../labs/04-symmetric-irb/README.md), [both cases of Lab 05](../labs/05-multi-tenancy/README.md) and [Lab 07](../labs/07-failure-convergence/README.md). Other kernels and FRR releases remain untested.
+These observations come from one x86-64 Linux host. They cover [Phase 0](../labs/00-compatibility/README.md), [Lab 01](../labs/01-l3-clos/README.md), [Lab 02](../labs/02-static-vxlan/README.md), [Lab 03](../labs/03-evpn-l2/README.md), the [three cases of Lab 04](../labs/04-symmetric-irb/README.md), [both cases of Lab 05](../labs/05-multi-tenancy/README.md), [experimental Lab 06](#experimental-multihoming) and [Lab 07](../labs/07-failure-convergence/README.md). Other kernels and FRR releases remain untested.
 
 ## Tested stack
 
@@ -296,6 +296,10 @@ VTEPs and one Ethernet segment to the pinned FRR and Linux stack.
 `multihoming.dataplane` in the inventory selects `linux-assist`
 by default. The CLI labels that mode experimental on every verification
 and fault phase.
+
+Preflight requires bonding and bridge VLAN filtering. The assisted mode
+also uses the ingress qdisc, flower classifier and drop action. These
+features are checked inside the lab before a passing forwarding result.
 
 The unassisted pilot elected one DF in FRR and created an FDB nexthop
 group for the two attachment VTEPs. The kernel rejected the remote MAC
