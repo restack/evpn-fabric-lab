@@ -1,5 +1,7 @@
 import json
+import signal
 import subprocess
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -160,6 +162,55 @@ def packets(run):
     for path in FIXTURES.glob("*.pcap"):
         result[path.stem] = frames(path.read_bytes())
     return result
+
+
+@pytest.mark.parametrize("failure", ["open", "finish", "save", "interrupt"])
+def test_wire_closes_all_started_taps_on_error_or_interrupt(run, monkeypatch, failure):
+    sources = wire.taps(run.manifest)
+    ce = sources["handoff"]
+    handoff = run.container(ce.node), ce.iface
+    barrier = threading.Barrier(len(sources), timeout=5)
+    closed, requested = [], []
+    session = Session(run, 0)
+    save = session.save
+
+    class Tap:
+        def __init__(self, container, iface, *args, **options):
+            self.key = container, iface
+            barrier.wait()
+            if failure == "open" and self.key == handoff:
+                raise OSError("capture open")
+
+        @property
+        def listening(self):
+            if failure == "interrupt" and self.key == handoff and not closed:
+                signal.raise_signal(signal.SIGINT)
+            return True
+
+        def finish(self):
+            closed.append(self.key)
+            if failure == "finish" and len(closed) == 1:
+                raise RuntimeError("capture finish")
+            return b"", "trace"
+
+    def record(node, name, data):
+        if failure == "save" and node == "wire" and len(closed) == 1:
+            raise OSError("capture save")
+        return save(node, name, data)
+
+    monkeypatch.setattr(wire, "Capture", Tap)
+    monkeypatch.setattr(session, "save", record)
+    monkeypatch.setattr(wire, "request", lambda *argv: requested.append(argv))
+    if failure == "interrupt":
+        with pytest.raises(KeyboardInterrupt):
+            wire.trace(session, {"leaf1"}, FIRST, POD, IPS)
+        assert not requested and len(set(closed)) == len(closed) == len(sources)
+        return
+    result = wire.trace(session, {"leaf1"}, FIRST, POD, IPS)
+    assert not result["passed"] and f"capture {failure}" in result["error"]
+    assert len(requested) == int(failure != "open")
+    assert len(set(closed)) == len(closed) == len(sources) - int(failure == "open")
+    assert len([file for file in result["evidence"].split() if file.endswith(".pcap")]) == len(sources) - 1
 
 
 def test_nonce_and_tcp_sequences_match_from_the_ce_to_the_worker(run, packets):

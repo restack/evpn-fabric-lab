@@ -4,7 +4,8 @@ import json
 import secrets
 import shlex
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import ExitStack
 from typing import TYPE_CHECKING, NamedTuple
 
 from scripts import kube
@@ -181,22 +182,36 @@ def trace(session: Session, origins: set[str], backend: str, pod: str, worker_ip
                        image=image if tap.worker else None, snaplen=512)
 
     def probe():
-        frames, statuses, captures = {}, {}, {}
+        frames, statuses = {}, {}
+
+        def save(key: str, task: Future[Capture]) -> None:
+            if task.exception() is not None:
+                return
+            capture = task.result()
+            pcap, log = capture.finish()
+            session.save("wire", key + ".pcap", pcap)
+            session.save("wire", key + ".log", log)
+            frames[key], statuses[key] = capture_frames_and_status(capture.listening, pcap, log)
+
         start = time.monotonic()
-        with handle_termination(defer=True), ThreadPoolExecutor(max_workers=len(sources)) as pool:
-            try:
-                captures.update(zip(sources, pool.map(open_tap, sources.values())))
-                if not all(c.listening for c in captures.values()):
-                    raise RuntimeError("a Service capture did not start")
-                http = request(session.run, "client", m["kubernetes"]["vip"], secrets.token_hex(6))
-                session.save("client", "curl.json", json.dumps(http, indent=2))
-                elapsed = time.monotonic() - start
-            finally:
-                for key, capture in captures.items():
-                    pcap, log = capture.finish()
-                    session.save("wire", key + ".pcap", pcap)
-                    session.save("wire", key + ".log", log)
-                    frames[key], statuses[key] = capture_frames_and_status(capture.listening, pcap, log)
+        with (
+            handle_termination(defer=True) as pending,
+            ExitStack() as stack,
+            ThreadPoolExecutor(max_workers=len(sources)) as pool,
+        ):
+            tasks = []
+            for key, tap in sources.items():
+                task = pool.submit(open_tap, tap)
+                stack.callback(save, key, task)
+                tasks.append(task)
+            ready = all(task.result().listening for task in tasks)
+            if pending:
+                raise KeyboardInterrupt
+            if not ready:
+                raise RuntimeError("a Service capture did not start")
+            http = request(session.run, "client", m["kubernetes"]["vip"], secrets.token_hex(6))
+            session.save("client", "curl.json", json.dumps(http, indent=2))
+            elapsed = time.monotonic() - start
         observed = {"client": http, "captures": statuses, "request_finished_s": elapsed}
         if elapsed >= WINDOW or not all(status["complete"] for status in statuses.values()):
             return False, observed
