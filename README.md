@@ -9,6 +9,7 @@ What happens to a packet when a leaf loses its active uplink? Start with a six-n
 | [Lab 03 · EVPN bridging](labs/03-evpn-l2/README.md) | Watch a Type 3 route populate the flood list before the first ARP. Follow a Type 2 route from a MAC address to a MAC/IP binding, then measure which frames still cross the tunnel. |
 | [Lab 04 · Symmetric IRB](labs/04-symmetric-irb/README.md) | Route between two subnets, follow an approved external prefix through a border leaf, then stretch one subnet and compare the packet headers. |
 | [Lab 05 · Tenant isolation](labs/05-multi-tenancy/README.md) | Two tenants use identical IP addresses. Match the payload in both receivers' captures to identify who replied. Withdraw one tenant's route and watch the other keep forwarding. |
+| [Lab 06 · Experimental multihoming](labs/06-evpn-multihoming/README.md) | Attach one LACP bond to two VTEPs. Follow Types 1 and 4, change the DF and capture each broadcast. The pinned stack needs explicit Linux assistance. |
 | [Lab 07 · Failure and convergence](labs/07-failure-convergence/README.md) | Trace a MAC move, cut the active link and compare the first changed route with the first sustained reply. Repeat nine faults and optionally compare BFD with the BGP hold timer. |
 | [Phase 0 · EVPN compatibility](labs/00-compatibility/README.md) | Run EVPN and Zebra over the same underlay. Follow a MAC address from the route reflectors to the Linux forwarding database and a VXLAN packet. |
 

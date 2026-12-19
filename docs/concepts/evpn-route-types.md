@@ -123,3 +123,14 @@ jq -c '.[] | .["10.255.0.13:50001"]["[5]:[0]:[24]:[203.0.113.0]"].paths[]?[]
 Both reflectors name the same next hop, border1's VTEP. The AS path still names ce1's AS. The return path depends on a different route. Border1 imports A's Type 2 MAC/IP binding and advertises `192.168.10.11/32` to ce1 as IPv4 unicast. Withdrawing just the approved /24 leaves that return route and the internal path from A to B in place.
 
 [Lab 07 MAC mobility](convergence.md#what-changes-when-a-mac-moves) shows how the Type 2 sequence changes when a host moves and returns.
+
+
+## Types 1 and 4 identify a shared attachment
+
+[Lab 06](../../labs/06-evpn-multihoming/README.md) advertises one Ethernet
+Segment Identifier from two attachment PEs. Its [measured walkthrough](multihoming.md)
+follows Type 4 segment discovery and DF preference, then the Type 1 per-ES
+withdrawal when one member goes down. The per-EVI Type 1 and Type 2 MAC
+routes remain in the recorded fault state while leaf3 removes the failed
+VTEP from the active nexthop group. The lab marks its Linux assistance
+experimental and keeps the unassisted failure recordings.

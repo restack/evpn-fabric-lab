@@ -287,3 +287,36 @@ Each run has its own `artifacts/<lab>/<run-id>/` directory outside Git.
 | `collect/<timestamp>/` | Version and configuration metadata, command index with exit codes and per-node snapshots |
 
 A failed attempt stays in the history. Check the last event for the current result and the earlier events for a failed baseline or recovery. If a fault leaves the fabric degraded, save `make collect`, tear the run down and deploy a fresh ID.
+
+
+## Experimental multihoming
+
+[Lab 06](../labs/06-evpn-multihoming/README.md) adds an 802.3ad bond, three
+VTEPs and one Ethernet segment to the pinned FRR and Linux stack.
+`multihoming.dataplane` in the inventory selects `linux-assist`
+by default. The CLI labels that mode experimental on every verification
+and fault phase.
+
+The unassisted pilot elected one DF in FRR and created an FDB nexthop
+group for the two attachment VTEPs. The kernel rejected the remote MAC
+entry with `A nexthop fdb cannot be dynamic`. Linux also kept
+flooding through the non-DF bond. [Preserved captures](../tests/fixtures/README.md#unassisted-multihoming)
+show duplicate delivery and broadcast reflection.
+
+The assisted experiment makes three scoped changes. A local process
+follows the FRR DF result to set the bond's flood flags. On leaf3 it binds
+a Zebra-learned MAC to the existing Zebra-managed nexthop group. An ingress
+filter drops packets arriving from the other PE for this segment's VNI.
+FRR still controls membership and withdrawal. These additions are tested
+for this one isolated Ethernet segment. They do not establish native
+multihoming support or production readiness.
+
+The [measurements](../labs/06-evpn-multihoming/measurements.md) record both
+member failures, DF preference changes and restoration. The related
+[concept guide](concepts/multihoming.md) distinguishes Type 1 per-ES
+withdrawal from the per-EVI and Type 2 routes that remain.
+
+`collect` includes the LACP status, EVPN ES views, detailed FDB
+entries, nexthop groups, bridge flags, ingress filters and FRR and helper
+logs. Fault records retain ten captures, the two continuous ping logs,
+every state poll and all five routers' before and restored configurations.

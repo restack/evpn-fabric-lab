@@ -159,3 +159,15 @@ I repeated the injection with an additional capture on A's `eth1`. Both streams 
 In the seventh trial of `f71d0743fc94`, echo ID 39202, sequence 61, appears in frame 242 on both A's `eth1` and leaf1's `eth3`. The request is absent from leaf1's `eth1` and `eth2` captures.
 
 The runner uses the staggered start. These trials do not establish a kernel cause. The sequence, loss and MTU checks stayed in place.
+
+
+## Conditional multihoming trials
+
+[Lab 06 measurements](../06-evpn-multihoming/measurements.md) add the
+conditional M4 experiments on a seven-node fabric. They use the same
+probe timing and capture assessment as this lab. Both continuous flows
+start on different LACP members, then follow member loss or a DF
+preference change. Native Linux forwarding did not pass, so those trials
+are explicitly experimental and use the inventory-selected Linux
+assistance. The core and BFD measurements above retain their original
+scope.
