@@ -78,6 +78,12 @@ def undo(line: str) -> str:
     return line[3:] if line.startswith("no ") else f"no {line}"
 
 
+@dataclass(frozen=True)
+class RepairGuard:
+    action: Action
+    wait: Callable[[], object]
+
+
 @dataclass
 class Plan:
     expect: probe.Outcome
@@ -85,6 +91,7 @@ class Plan:
     during: Callable[[], object]
     after: Callable[[], object]
     cleanup: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    guard: RepairGuard | None = None
 
 
 def legs(uplinks) -> list[list[str]]:
@@ -579,6 +586,34 @@ def _await_streaks(lab: FaultRun, streams: dict[str, probe.Stream], phase: str, 
                       f"fault.{name}.{phase}.timeout")
 
 
+def _restore(lab: FaultRun, plan: Plan, applied: list[Action]) -> list[list[str]]:
+    expected = []
+    if not applied:
+        return expected
+
+    def act(node, argv, owned=None):
+        expected.append([node, *argv])
+        lab.act(node, argv, strict=False, owned=owned)
+
+    guard = plan.guard
+    try:
+        if guard:
+            act(guard.action.node, guard.action.apply)
+        for action in reversed(applied):
+            act(action.node, action.restore, action.owned)
+        for node, argv in plan.cleanup:
+            act(node, argv)
+        if guard:
+            try:
+                guard.wait()
+            except Exception as exc:
+                lab.error(exc, "fault.guard.error")
+    finally:
+        if guard:
+            act(guard.action.node, guard.action.restore)
+    return expected
+
+
 def _inject(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan, *, recovery_bound_s: float | None = None) -> None:
     stream = streams["probe"]
     stopped = [name for name, s in streams.items() if s.proc.poll() is not None]
@@ -613,13 +648,9 @@ def _inject(lab: FaultRun, streams: dict[str, probe.Stream], plan: Plan, *, reco
         with handle_termination(defer=True):
             lab.since = stream.mark("repair")
             first = len(lab.events)
-            undo = [(a.node, a.restore, a.owned) for a in reversed(applied)]
-            undo += [(node, argv, None) for node, argv in plan.cleanup] if applied else []
-            for node, argv, owned in undo:
-                lab.act(node, argv, strict=False, owned=owned)
+            expected = _restore(lab, plan, applied)
             stream.mark("repaired")
             done = lab.events[first:]
-            expected = [[node, *argv] for node, argv, _ in undo]
             restored = [[e["node"], *e["argv"]] for e in done if e["ok"]]
             lab.add("fault.restore", restored == expected, nodes, {"restored": expected},
                     {"restored": restored, "events": done})

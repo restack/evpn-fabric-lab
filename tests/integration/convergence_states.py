@@ -160,8 +160,10 @@ def check_states(path: Path, manifest: dict, event: dict) -> None:
                  for k in detect.goals(manifest, scenario, spine)}
         actions, cleanup = plan.changes(manifest, scenario, spine, harness)
         bfd_nodes = {p.node for p in harness.ports} if scenario in tc.SILENT else set()
+    guard = access.hold_source(manifest) if scenario == "vni-mismatch" else None
     wanted = ["fault.config.before", *(["fault.tc.preflight"] if install else []), "fault.state.before",
-              "fault.inject", *("fault.detect." + goal for goal in goals), "fault.state.during", "fault.restore",
+              "fault.inject", *("fault.detect." + goal for goal in goals), "fault.state.during",
+              *(["fault.state.relearn"] if guard else []), "fault.restore",
               "fault.state.after", *(["fault.tc.cleanup"] if teardown else []), "fault.config.restored"]
     prefixes = ("fault.config.", "fault.tc.", "fault.state.", "fault.detect.", "fault.inject", "fault.restore")
     assert [key for key in checks if key.startswith(prefixes)] == wanted
@@ -170,6 +172,8 @@ def check_states(path: Path, manifest: dict, event: dict) -> None:
     routers = ",".join(sorted({a.node for a in actions}))
     apply = [[a.node, *cmd] for a in actions for cmd in a.commands]
     undo = [[a.node, *a.restore] for a in reversed(actions)] + [[node, *cmd] for node, cmd in cleanup]
+    if guard:
+        undo = [[guard.node, *guard.apply], *undo, [guard.node, *guard.restore]]
     events = deque(read(path / folder / "events.json"))
 
     def commands(wanted, earliest, latest):
@@ -251,6 +255,10 @@ def check_states(path: Path, manifest: dict, event: dict) -> None:
                 previous = interval(sample, previous, repair)
     phase("during", previous, repair, inject)
     restored = commands(undo, repair, repaired)
+    if guard:
+        _, samples = poll("fault.state.relearn", access.relearn, repair, repaired, repair, state.STATE_TIMEOUT_S)
+        assert restored[-2]["end_s"] <= round(samples[0]["start_s"], 3)
+        assert round(samples[-1]["end_s"], 3) <= restored[-1]["start_s"]
     check("fault.restore", routers, {"restored": undo}, {"restored": undo, "events": restored})
     phase("after", repaired, stop, repair)
     commands(teardown, stopped, math.inf)

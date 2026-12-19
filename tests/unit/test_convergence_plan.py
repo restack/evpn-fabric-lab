@@ -46,6 +46,40 @@ def test_actions_bound_to_selected_path_and_lab(lab, scenario):
         assert not cleanup and len({a.node for a in actions}) == 1
 
 
+@pytest.mark.parametrize("damage", ["", "early", "missing", "wrong-vtep", "wrong-vni", "extra"])
+def test_wait_for_both_remote_mac_entries_on_the_restored_vni(lab, damage):
+    m = lab.run.manifest
+    link(m, "leaf1", "hoste")["a_if"] = "eth7"
+    guard = plan.access.hold_source(m)
+    assert guard.apply == ("bridge", "vlan", "set", "dev", "eth7", "vid", "210", "state", "learning")
+    assert guard.restore == (*guard.apply[:-1], "forwarding")
+    state = "forwarding" if damage == "early" else "learning"
+    rows = {}
+    for leaf, mac, vtep in (("leaf1", "02:00:00:00:07:12", "10.254.0.12"), ("leaf2", "02:00:00:00:07:11", "10.254.0.11")):
+        rows[leaf] = [
+            {"mac": mac, "ifname": "vx0", "vlan": 210, "master": "br0", "flags": ["extern_learn"], "state": ""},
+            {"mac": mac, "ifname": "vx0", "dst": vtep, "src_vni": 10210, "flags": ["self", "extern_learn"], "state": ""},
+        ]
+    if damage == "missing":
+        rows["leaf1"].pop(0)
+    if damage == "wrong-vtep":
+        rows["leaf2"][1]["dst"] = "10.254.0.13"
+    if damage == "wrong-vni":
+        rows["leaf1"][1]["src_vni"] = 10211
+    if damage == "extra":
+        rows["leaf2"].append(rows["leaf2"][0])
+
+    def show(node, *args):
+        if args == ("bridge", "-d", "vlan", "show", "dev", "eth7"):
+            assert node == "leaf1"
+            return [{"ifname": "eth7", "vlans": [{"vlan": 210, "flags": ["PVID", "Egress Untagged"], "state": state}]}]
+        assert args == ("bridge", "fdb", "show")
+        return rows[node]
+
+    want, seen = plan.access.relearn(SimpleNamespace(manifest=m, iproute_json=show))
+    assert (seen == want) == (not damage)
+
+
 def test_mtu_probe_requires_only_affected_spine_egress_reduced(lab):
     m = lab.run.manifest
     rows = {s: [{"ifname": a["a_if"], "mtu": a["mtu"]} for a in m["links"] if a["a"] == s]

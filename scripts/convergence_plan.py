@@ -72,6 +72,8 @@ def measure(session, scenario: str, spine: str, phase: str, before: dict | None,
             expected, observed = mtus(session, spine, phase == "during")
         else:
             expected, observed = access.measure(session, scenario, spine, phase, before)
+            expected["hoste"] = "forwarding"
+            observed["hoste"] = access.source_state(session)
         return {**expected, "leaf1.ecmp": want}, {**observed, "leaf1.ecmp": seen}
     expected, observed = fabric.measure(session, scenario, spine, phase, before)
     if scenario in OPTIONAL_CONVERGENCE:
@@ -105,4 +107,9 @@ def prepare(lab: fault.FaultRun, tc: Harness, spine: str, flow: Flow, stream: pi
     before = check("before", time.monotonic())
     if before is None:
         return None
-    return fault.Plan(flow.expect, actions, during, lambda: check("after", stream.marks["repair"]), cleanup)
+    def wait_for_macs():
+        start = stream.marks["repair"]
+        return state.poll(lab, "fault.state.relearn", access.relearn, since=start, deadline=start + state.STATE_TIMEOUT_S)
+
+    guard = fault.RepairGuard(access.hold_source(m), wait_for_macs) if scenario == "vni-mismatch" else None
+    return fault.Plan(flow.expect, actions, during, lambda: check("after", stream.marks["repair"]), cleanup, guard)

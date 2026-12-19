@@ -119,6 +119,37 @@ def test_deadline_expiry_is_not_erased_by_subsequent_forwarding(trial, stream, h
     assert all(s.closed for s in trial.streams)
 
 
+@pytest.mark.parametrize("problem", ["none", "missing", "error", "interrupt"])
+def test_vni_repair_waits_for_both_mac_paths_and_always_releases_host_e(trial, monkeypatch, problem):
+    poll = runner.state.poll
+
+    def observe(lab, key, *args, **kwargs):
+        if key == "fault.state.relearn" and problem != "none":
+            trial.seen.append(key)
+            if problem == "interrupt":
+                raise KeyboardInterrupt
+            if problem == "error":
+                raise RuntimeError("cannot read FDB")
+            lab.add(key, False, "leaf1,leaf2", {"macs": 2}, {"macs": 1})
+            return None
+        return poll(lab, key, *args, **kwargs)
+
+    monkeypatch.setattr(runner.state, "poll", observe)
+    if problem == "interrupt":
+        with pytest.raises(runtime.Interrupted):
+            fault.fault(trial, "vni-mismatch")
+    else:
+        checks = fault.fault(trial, "vni-mismatch")
+        assert all(c["passed"] for c in checks) == (problem == "none")
+    port = ("leaf1", "bridge", "vlan", "set", "dev", "eth5", "vid", "210", "state")
+    hold, release = trial.seen.index((*port, "learning")), trial.seen.index((*port, "forwarding"))
+    assert trial.seen.index("fault.state.during") < hold
+    assert trial.seen[hold + 1][:4] == ("leaf1", "bridge", "fdb", "del")
+    assert trial.seen[release - 2] == ("leaf1", "bridge", "vni", "del", "dev", "vx0", "vni", "10211")
+    assert trial.seen[release - 1] == "fault.state.relearn"
+    assert all(s.closed for s in trial.streams)
+
+
 def test_real_dispatch_orders_evidence_around_the_selected_link(trial):
     checks = fault.fault(trial, "active-uplink-down")
     folder, by_id = loaded(trial)

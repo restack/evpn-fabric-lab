@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from scripts.convergence import matches
+from scripts.convergence import link, matches
 from scripts.convergence_fabric import _selected
 from scripts.verify_irb_routes import _counted, _evpn_table, _flag, _sorted
 from scripts.verify_overlay import ZERO_MAC, _path, reflected_paths
@@ -61,6 +61,37 @@ def cleanup(m: dict, scenario: str, spine: str) -> tuple[tuple[str, tuple[str, .
     if scenario == "vni-mismatch":
         return ()
     raise ValueError(f"unknown access fault {scenario}")
+
+
+def hold_source(m: dict) -> Action:
+    from scripts.fault import Action
+
+    port = link(m, "leaf1", "hoste")["a_if"]
+    cmd = ("bridge", "vlan", "set", "dev", port, "vid", str(m["convergence"]["vlan"]), "state")
+    return Action("leaf1", (*cmd, "learning"), (*cmd, "forwarding"))
+
+
+def source_state(session) -> str:
+    m = session.manifest
+    port = link(m, "leaf1", "hoste")["a_if"]
+    row, = session.iproute_json("leaf1", "bridge", "-d", "vlan", "show", "dev", port)
+    vlan, = row["vlans"]
+    if row["ifname"] != port or vlan["vlan"] != m["convergence"]["vlan"] or "PVID" not in vlan["flags"]:
+        raise ValueError(f"unexpected hoste VLAN membership on leaf1/{port}")
+    return vlan["state"]
+
+
+def relearn(session) -> tuple[dict, dict]:
+    m = session.manifest
+    segment = m["convergence"]
+    expected, observed = {"hoste": "learning"}, {"hoste": source_state(session)}
+    for leaf, remote, host in (("leaf1", "leaf2", "hostf"), ("leaf2", "leaf1", "hoste")):
+        mac, vtep = m["nodes"][host]["mac"], m["nodes"][remote]["vtep"]
+        entries = _remote_fdb(m, mac, vtep, segment["vlan"], segment["vni"])
+        expected[leaf] = _sorted({**entry, "state": ""} for entry in entries)
+        rows = session.iproute_json(leaf, "bridge", "fdb", "show")
+        observed[leaf] = _sorted(row for row in rows if row["mac"] == mac)
+    return expected, observed
 
 
 def _mappings(m: dict, leaf: str, vni: int) -> dict[int, int]:

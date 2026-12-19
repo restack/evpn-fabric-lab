@@ -65,6 +65,25 @@ at both ends of the selected leaf1 uplink. Check both drop counters.
 Compare BGP peer loss, next-hop removal, and probe gaps with BFD disabled
 and enabled. A carrier-down test would give the routers another signal.
 
+## Why wait for both MAC entries on VNI repair?
+
+Changing the tunnel mapping back to VNI 10210 can restore one direction
+first. In the [recorded repair](../../tests/fixtures/README.md#lab-07-reply-on-the-wrong-path),
+request 71 reached F. Leaf2 sent the reply to border1. The next reply
+reached E. The timing check passed and the path check failed.
+
+The runner now puts E's access VLAN on leaf1 into `learning` while it
+restores the mapping. The bridge can learn E's source MAC, and requests
+remain visible on the access capture. Forwarding resumes after leaf1 has
+F's remote bridge and tunnel entries and leaf2 has both entries for E.
+Inspect `fault.state.relearn.json` for the polls and `fault.restore.json`
+for the commands. The control flow keeps running on its own VLAN.
+
+The wait counts toward recovery. If either MAC path stays incomplete,
+the check fails and cleanup still attempts to restore forwarding. The
+[earlier timing samples](../../labs/07-failure-convergence/measurements.md)
+predate this step.
+
 ## Why can small packets still pass?
 
 The MTU fault reduces the selected spine's link toward leaf2 from 1600

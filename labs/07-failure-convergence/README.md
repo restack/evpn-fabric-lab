@@ -112,7 +112,7 @@ Repeat the deployment block with a fresh ID. Replace `mac-move` in `SCENARIO` an
 | `overlay-peer-down` | A keeps reaching B. One EVPN path remains alongside two IPv4 next hops. | C → local gateway |
 | `vtep-down` | A loses B until leaf2 returns. | A → ce1 |
 | `l3rt-mismatch` | A loses B. B's route remains in global EVPN but disappears from tenant-a on leaf1. | C → D |
-| `vni-mismatch` | E loses F on the mismatched VNI. | A → B |
+| `vni-mismatch` | E loses F on the mismatched VNI. Repair [waits for both remote MACs](../../docs/concepts/convergence.md#why-wait-for-both-mac-entries-on-vni-repair). | A → B |
 | `mtu-too-small` | Full-size packets from A to B with outer DF set fail. | A → B, small packets |
 | `mac-move` | E reaches F through border1 after the move. | A → B |
 | `type5-withdraw` | A loses the approved CE prefix. | A → B |
