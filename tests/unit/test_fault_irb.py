@@ -1,7 +1,6 @@
 import copy
 import json
 import signal
-import threading
 import time
 from ipaddress import ip_network
 from pathlib import Path
@@ -261,7 +260,7 @@ class Irb:
                 raise self.during_fail
         match argv:
             case ("kill", "-INT", pid):
-                self.streams[int(pid)].stopped.set()
+                self.streams[int(pid)].stop()
                 return ""
             case ("ping", "-c", "2", "-i", "0.2", "-W", "1", "-I", _, _):
                 return "2 packets transmitted, 2 received, 0% packet loss\n"
@@ -287,43 +286,51 @@ class Ping:
     def __init__(self, fabric, argv, stdout=None, **_):
         self.fabric, self.node, self.dst = fabric, argv[2].rsplit("-", 1)[1], argv[-1]
         self.payload, self.log = int(argv[argv.index("-s") + 1]), Path(stdout.name)
-        self.src, self.returncode, self.stopped = argv[argv.index("-I") + 1], None, threading.Event()
+        self.src, self.returncode = argv[argv.index("-I") + 1], None
         self.pid = 100 + len(fabric.streams)
         fabric.streams[self.pid] = self
-        self.thread = threading.Thread(target=self.ping, daemon=True)
-        self.thread.start()
+        self.log.write_text(f"pid {self.pid}\n")
+        self.seq, self.answered = 0, True
+        self.start = fault_probe.time.monotonic()
 
-    def ping(self):
+    def sample_until(self, end):
         with self.log.open("a") as out:
-            out.write(f"pid {self.pid}\n")
-            seq, answered = 0, True
-            while not self.stopped.is_set():
-                seq += 1
-                now = time.time()
-                if not answered:
-                    out.write(f"[{now:.6f}] no answer yet for icmp_seq={seq - 1}\n")
-                answered = self.fabric.answer(self.node, self.dst)
-                if answered:
-                    out.write(f"[{now + 0.00005:.6f}] {self.payload + 8} bytes from {self.dst}: icmp_seq={seq} ttl=62 "
+            while (sent := self.start + (self.seq + 0.5) * fault_probe.INTERVAL_S) < end:
+                if not self.answered:
+                    out.write(f"[{sent:.6f}] no answer yet for icmp_seq={self.seq}\n")
+                self.seq += 1
+                self.answered = self.fabric.answer(self.node, self.dst)
+                if self.answered:
+                    out.write(f"[{sent + 0.00005:.6f}] {self.payload + 8} bytes from {self.dst}: icmp_seq={self.seq} ttl=62 "
                               "time=0.05 ms\n")
-                out.flush()
-                time.sleep(fault_probe.INTERVAL_S)
-            out.write(f"\n{seq} packets transmitted\n")
+
+    def stop(self):
+        with self.log.open("a") as out:
+            out.write(f"\n{self.seq} packets transmitted\n")
         self.returncode = 0
 
     def poll(self):
         return self.returncode
 
     def wait(self, timeout=None):
-        self.thread.join(timeout)
+        assert self.returncode is not None
         return self.returncode
 
-    def kill(self):
-        self.stopped.set()
 
+def simulate_pings(monkeypatch, fabric):
+    now = 0.0
 
-@pytest.fixture
-def make(tmp_path, monkeypatch):
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+        for stream in fabric.streams.values():
+            if stream.poll() is None:
+                stream.sample_until(now)
+
+    clock = SimpleNamespace(time=lambda: now, monotonic=lambda: now, sleep=advance,
+                            strftime=time.strftime, gmtime=time.gmtime)
+    monkeypatch.setattr(fault, "time", clock)
+    monkeypatch.setattr(fault_probe, "time", clock)
     for name, value in dict(INTERVAL_S=0.01, REPLY_DEADLINE_S=0.1, SUSTAINED_REPLIES=5, RECOVERY_BOUND_S=0.5,
                             RESTORE_BOUND_S=1.0, SETTLE_S=0.05).items():
         monkeypatch.setattr(fault_probe, name, value)
@@ -331,8 +338,12 @@ def make(tmp_path, monkeypatch):
                             EVPN_WITHDRAW_DEADLINE_S=0.5).items():
         monkeypatch.setattr(fault, name, value)
 
+
+@pytest.fixture
+def make(tmp_path, monkeypatch):
     def make(m):
         fabric = Irb(tmp_path, m)
+        simulate_pings(monkeypatch, fabric)
         monkeypatch.setattr(fault_probe.subprocess, "Popen", lambda argv, **kw: Ping(fabric, argv, **kw))
         return fabric
 
@@ -681,7 +692,7 @@ def test_each_fault_breaks_its_probe_beside_an_unbroken_control_and_restores_eve
     assert checks["fault.restore"]["expected"]["restored"] == [list(call) for call in APPLIED[scenario][half:]]
     streams = sorted(fabric.streams.values(), key=lambda s: s.pid)
     assert [(s.node, s.src, s.dst) for s in streams] == list(FLOWS[scenario])
-    assert all(s.stopped.is_set() for s in streams)
+    assert all(s.poll() == 0 for s in streams)
     warm = [call for call in fabric.calls if call[1] == "ping"]
     assert warm == [("hosta", "ping", "-c", "2", "-i", "0.2", "-W", "1", "-I", "192.168.10.11", "192.168.10.1"),
                     ("hostb", "ping", "-c", "2", "-i", "0.2", "-W", "1", "-I", "192.168.20.12", "192.168.20.1")]
@@ -767,7 +778,7 @@ def test_an_interrupt_while_the_fault_holds_restores_and_hands_over_the_checks(m
     with pytest.raises(KeyboardInterrupt) as interrupted:
         run_fault(fabric, scenario)
     assert restored(fabric) and fabric.changes() == APPLIED[scenario]
-    assert all(s.stopped.is_set() for s in fabric.streams.values())
+    assert all(s.poll() == 0 for s in fabric.streams.values())
     checks = by_id(interrupted.value.checks)
     assert checks["fault.restore"]["passed"] and "fault.state.after" not in checks
     assert saved(fabric, scenario, "checks.json") == json.loads(json.dumps(interrupted.value.checks))

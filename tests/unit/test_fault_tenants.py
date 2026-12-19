@@ -5,7 +5,7 @@ import signal
 import pytest
 
 from scripts import fault, fault_probe, fault_tenants
-from tests.unit.test_fault_irb import Irb, Ping, by_id, manifest as irb_manifest
+from tests.unit.test_fault_irb import Irb, Ping, by_id, manifest as irb_manifest, simulate_pings
 
 SCENARIO = "tenant-import-withdraw"
 LEAVES = ("leaf1", "leaf2")
@@ -112,7 +112,7 @@ class FabricRun:
             if self.during_fail:
                 raise self.during_fail
         if argv[:2] == ("kill", "-INT"):
-            self.streams[int(argv[2])].stopped.set()
+            self.streams[int(argv[2])].stop()
             return ""
         if argv[0] == "ping":
             return "2 packets transmitted, 2 received, 0% packet loss\n"
@@ -133,15 +133,9 @@ class FabricRun:
 
 @pytest.fixture
 def make(tmp_path, monkeypatch):
-    for name, value in dict(INTERVAL_S=0.01, REPLY_DEADLINE_S=0.1, SUSTAINED_REPLIES=5, RECOVERY_BOUND_S=0.5,
-                            RESTORE_BOUND_S=1.0, SETTLE_S=0.05).items():
-        monkeypatch.setattr(fault_probe, name, value)
-    for name, value in dict(OUTAGE_HOLD_S=0.2, POLL_S=0.01, BASELINE_DEADLINE_S=2.0, CONVERGENCE_TIMEOUT_S=0.3,
-                            EVPN_WITHDRAW_DEADLINE_S=0.5).items():
-        monkeypatch.setattr(fault, name, value)
-
     def make(m=None):
         run = FabricRun(tmp_path, m or manifest())
+        simulate_pings(monkeypatch, run)
 
         def spawn(argv, **kw):
             run.patterns.append(argv[argv.index("-p") + 1] if "-p" in argv else None)
@@ -373,7 +367,7 @@ def test_signals_restore_both_changes_and_always_compare_raw_configs(make, signu
     checks = by_id(interrupted.value.checks)
     assert checks["fault.restore"]["passed"] and checks["fault.config.restored"]["passed"]
     assert {node: run.config(node) for node in LEAVES} == run.baseline
-    assert all(s.stopped.is_set() for s in run.streams.values())
+    assert all(s.poll() == 0 for s in run.streams.values())
     assert signal.getsignal(signum) == original
     saved = next((run.path / "faults" / SCENARIO).glob("*/checks.json"))
     assert json.loads(saved.read_text()) == json.loads(json.dumps(interrupted.value.checks))
