@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 from scripts import convergence_report as report, mh_paths
-from scripts.multihoming import Segment
+from scripts.multihoming import LEAVES, Segment
 from scripts.runtime import MH_FAULTS
 from tests.integration import lab06
 
@@ -182,8 +182,11 @@ def native_stack(run):
     stack = dict(leaf_image_id=ids["preflight.image.FRR_MH_IMAGE"], kernel=preflight["host"]["kernel"],
                  source="preflight")
     inputs = load(path / "run.json")["input_hash"]
-    for file in sorted(path.glob("collect/*/metadata.json")):
+    for snapshot in sorted(path.glob("collect/*/")):
+        file = snapshot / "metadata.json"
         metadata = load(file)
+        if metadata is None:
+            raise ValueError(f"missing {file}")
         if metadata["not_running"]:
             continue
         if metadata["inputs_changed"] or metadata["input_hash_now"] != inputs:
@@ -192,8 +195,12 @@ def native_stack(run):
                 LAB, run["run_id"], inputs, stack["kernel"]):
             raise ValueError(f"{file} differs from the deployed run or kernel")
         lab06.check_images(path, manifest, metadata)
-        if any(file.parent.glob("*/zebra-dplane.txt")):
-            lab06.check_updates(file.parent)
+        index = load(snapshot / "index.json") or []
+        commands = [(c["file"], c["returncode"]) for c in index if Path(c["file"]).name == "zebra-dplane.txt"]
+        if commands and sorted(commands) != sorted((f"{leaf}/zebra-dplane.txt", 0) for leaf in LEAVES):
+            raise ValueError(f"{snapshot} has incomplete Zebra commands")
+        if commands or any(snapshot.glob("*/zebra-dplane.txt")):
+            lab06.check_updates(snapshot)
         stack["source"] = "collect"
     return stack
 
@@ -328,10 +335,11 @@ def markdown(result):
     print("interrupted commands are supporting controls. They never count, and their failures do not block")
     print("completeness.")
     need = result["repetitions"]
+    passes = "pass" if need == 1 else "passes"
     if result["complete"]:
-        print(f"\nComplete. Every scenario has at least {need} counted passes and no repetition is excluded.")
+        print(f"\nComplete. Every scenario has at least {need} counted {passes} and no repetition is excluded.")
     else:
-        print(f"\nIncomplete against {need} counted passes per scenario.\n")
+        print(f"\nIncomplete against {need} counted {passes} per scenario.\n")
         for reason in result["incomplete"]:
             print("- " + reason.replace("\n", " "))
     print("\n## Runs")

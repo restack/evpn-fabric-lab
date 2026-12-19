@@ -72,7 +72,7 @@ def test_complete_recording_satisfies_strict_report_and_preserves_measurements(c
                 key = f"{flow}.{window}.lost"
                 assert group["metrics"][key] == dict(n=1, median=observed["lost"], min=observed["lost"], max=observed["lost"])
     assert report.main([str(complete), "--strict", "--repetitions", "1"]) == 0
-    assert "Complete. Every scenario has at least 1 counted passes" in capsys.readouterr().out
+    assert "Complete. Every scenario has at least 1 counted pass and" in capsys.readouterr().out
 
 
 @pytest.fixture
@@ -109,6 +109,25 @@ def test_native_report_before_collect_uses_the_preflight_image(zebra, capsys):
     code, result, _ = judge(capsys, str(zebra), "--strict", "--repetitions", "1")
     assert code == 0
     assert result["runs"][0]["stack"]["source"] == "preflight"
+
+
+@pytest.mark.parametrize("damage", ["metadata", "outputs", "command"])
+def test_partial_collection_cannot_pass_as_an_older_native_recording(zebra, capsys, damage):
+    [snapshot] = (zebra / "collect").iterdir()
+    index = [{"file": f"{node}/zebra-dplane.txt", "returncode": 0} for node in ("leaf1", "leaf2", "leaf3")]
+    if damage == "metadata":
+        (snapshot / "metadata.json").unlink()
+    if damage == "command":
+        index[1]["returncode"] = 1
+        for row in index:
+            (snapshot / row["file"]).parent.mkdir(exist_ok=True)
+            (snapshot / row["file"]).write_text(
+                "EVPN MAC updates: 2\nEVPN MAC errors: 0\nBridge port updates: 1\nBridge port errors: 0\n"
+            )
+    save(snapshot / "index.json", index)
+    code, result, rows = judge(capsys, str(zebra), "--strict", "--repetitions", "1")
+    assert code == 1 and "native stack" in result["incomplete"][0]
+    assert all(not row["counted"] for row in rows.values())
 
 
 @pytest.mark.parametrize("change", ["stock", "kernel", "run", "deployment", "current"])
