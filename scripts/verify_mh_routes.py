@@ -94,6 +94,7 @@ def routes(s: Segment, leaf: str, table: dict, local_rds: dict | None = None) ->
     summary = {"ead_per_es": [], "ead_per_evi": [], "esr": {}, "macs": defaultdict(list), "imet": []}
     es_rds = dict(local_rds or {})
     count = paths = 0
+    learned_origin = False
     for rd, entry in table.items():
         if rd in ("numPrefix", "numPaths") or entry == {}:
             continue
@@ -123,9 +124,16 @@ def routes(s: Segment, leaf: str, table: dict, local_rds: dict | None = None) ->
             elif kind == "macs":
                 mac = s.nodes["hosta" if origin in PES else "hostb"]["mac"]
                 summary[kind][mac].append(vtep)
+                if origin in PES:
+                    proxies = {"ND:Proxy" in group[0]["extendedCommunity"]["string"].split() for group in data["paths"]}
+                    if len(proxies) != 1:
+                        raise ValueError(f"{leaf} reflectors disagree on the proxy flag for {origin}")
+                    learned_origin |= proxies == {False}
             else:
                 summary[kind].append(vtep)
     _require(table, {"numPrefix": count, "numPaths": paths}, leaf)
+    if not learned_origin:
+        raise ValueError(f"{leaf} has no non-proxy origin for the shared MAC")
     for group in (summary["ead_per_es"], summary["ead_per_evi"], summary["imet"], *summary["macs"].values()):
         group.sort()
     return summary

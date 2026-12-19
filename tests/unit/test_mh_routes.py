@@ -160,3 +160,18 @@ def test_proxy_community_only_on_multihomed_mac_routes(fabric, rd):
         assert rejected(segment, "leaf3", table)
     else:
         assert matches(routes.expected_routes(segment), routes.routes(segment, "leaf3", table))
+
+
+@pytest.mark.parametrize("leaf", LEAVES)
+def test_shared_mac_needs_a_non_proxy_origin(fabric, leaf):
+    table = sample("steady", leaf, ROUTES)
+    for rd in ("10.255.0.11:10010", "10.255.0.12:10010"):
+        for group in prefix(table, rd, 2)["paths"]:
+            group[0]["extendedCommunity"]["string"] += " ND:Proxy"
+    assert rejected(Segment(fabric), leaf, table)
+
+
+def test_reflectors_must_agree_whether_an_origin_is_a_proxy(fabric):
+    table = sample("steady", "leaf3", ROUTES)
+    path(table, EVI_RD, 2)["extendedCommunity"]["string"] += " ND:Proxy"
+    assert rejected(Segment(fabric), "leaf3", table)
