@@ -94,14 +94,20 @@ def test_ids_are_allocated_by_zebra(fabric):
 
 
 @pytest.mark.parametrize("mode", ["native", "linux-assist"])
-@pytest.mark.parametrize("learned", [False, True])
-def test_binding_ownership_matches_the_selected_dataplane(fabric, mode, learned):
+@pytest.mark.parametrize(("flags", "state", "owner"), [
+    (["self"], "static", "linux-assist"),
+    (["extern_learn", "self"], "", "native"),
+    (["self", "extern_learn"], "static", "native"),
+    (["self"], "", None),
+    (["self", "extern_learn"], "permanent", None),
+    (["self", "extern_learn", "sticky"], "static", None),
+])
+def test_binding_ownership_matches_the_selected_dataplane(fabric, mode, flags, state, owner):
     data = inputs()
     m = copy.deepcopy(fabric)
     m["multihoming"]["dataplane"] = mode
-    if learned:
-        row(data, A, "nhid").update(flags=["extern_learn", "self"], state="")
-    assert rejected(Segment(m), data) is (learned != (mode == "native"))
+    row(data, A, "nhid").update(flags=flags, state=state)
+    assert rejected(Segment(m), data) is (mode != owner)
 
 
 @pytest.mark.parametrize("mutate", [

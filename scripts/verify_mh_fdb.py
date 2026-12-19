@@ -97,6 +97,8 @@ def _bridge(s: Segment, leaf: str, rows: list, es: list) -> None:
         flags = sorted(row["flags"])
         if leaf in s.active and row["mac"] == a and flags == ["extern_learn"]:
             flags = []
+        if leaf == REMOTE and row["mac"] == a and flags == ["extern_learn", "self"] and row["state"] == "static":
+            row = {**row, "state": ""}
         seen.append({**row, "flags": flags})
     _same(sorted(wanted, key=_entry_key), sorted(seen, key=_entry_key), f"{leaf} bridge MACs")
 
