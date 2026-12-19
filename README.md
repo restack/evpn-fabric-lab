@@ -11,6 +11,7 @@ What happens to a packet when a leaf loses its active uplink? Start with a six-n
 | [Lab 05 · Tenant isolation](labs/05-multi-tenancy/README.md) | Two tenants use identical IP addresses. Match the payload in both receivers' captures to identify who replied. Withdraw one tenant's route and watch the other keep forwarding. |
 | [Lab 06 · Experimental multihoming](labs/06-evpn-multihoming/README.md) | Attach one LACP bond to two VTEPs. Follow Types 1 and 4, change the DF and capture each broadcast. The pinned stack needs explicit Linux assistance. |
 | [Lab 07 · Failure and convergence](labs/07-failure-convergence/README.md) | Trace a MAC move, cut the active link and compare the first changed route with the first sustained reply. Repeat nine faults and optionally compare BFD with the BGP hold timer. |
+| [Lab 08 · Kubernetes and Cilium](labs/08-kubernetes-cilium/README.md) | Move a Service backend, withdraw its VIP and compare the ingress leaf with the worker that answered. Requires kind, kubectl, Helm and the Cilium CLI. |
 | [Phase 0 · EVPN compatibility](labs/00-compatibility/README.md) | Run EVPN and Zebra over the same underlay. Follow a MAC address from the route reflectors to the Linux forwarding database and a VXLAN packet. |
 
 Each lab starts independently. Lab 01 keeps the hosts idle. Labs 02 and 03 send traffic between the same hosts in VNI 10010. [Compare the captures](docs/concepts/vxlan.md) to see what changes when EVPN supplies the remote destinations. In Lab 03, withdraw one loopback to see [why an EVPN session can stay up when the tunnel fails](docs/concepts/underlay-overlay.md).
@@ -51,7 +52,7 @@ Lab 07 combines both routed tenants with the filtered border on a fresh 12-node 
 
 Use a dedicated x86-64 Linux host or VM with Docker Engine, [Containerlab 0.78.0](https://containerlab.dev/install/), GNU Make, Python 3.11 or newer, `venv` and `pip`. The live labs run privileged containers. Use trusted code and an account with access to the local Docker daemon and permission to deploy with Containerlab. Preflight checks for root or [sudo-less Containerlab](https://containerlab.dev/install/) with the setuid binary and `clab_admins` membership.
 
-The host kernel supplies network namespaces, veth pairs and IPv4 multipath routing. All labs except Lab 01 also use Linux bridges and VXLAN. EVPN needs bridge VLAN filtering and VXLAN VNI filtering. Labs 03, 04, 05 and 07 use 802.1Q VLAN interfaces. Labs 04, 05 and 07 need Linux VRF and L3 master device support. The stretched cases of Labs 04 and 05 require macvlan. Lab 07 uses Linux traffic control for the MTU and optional BFD experiments. See the [compatibility matrix](docs/compatibility.md) for tested versions and limitations.
+The host kernel supplies network namespaces, veth pairs and IPv4 multipath routing. All labs except Lab 01 also use Linux bridges and VXLAN. EVPN needs bridge VLAN filtering and VXLAN VNI filtering. Labs 03, 04, 05, 07 and 08 use 802.1Q VLAN interfaces. Labs 04, 05, 07 and 08 need Linux VRF and L3 master device support. The stretched cases of Labs 04 and 05 require macvlan. Lab 07 uses Linux traffic control for the MTU and optional BFD experiments. See the [compatibility matrix](docs/compatibility.md) for tested versions and limitations.
 
 ```bash
 python3 -m venv .venv
@@ -84,12 +85,15 @@ Look for two next hops before the cut, one during the outage and two after resto
 
 Each run keeps its configuration, versions, checks and packet evidence under `artifacts/<lab>/<run-id>/`. Start with `results.json`. If a check fails, run `make collect` while the nodes are up and examine the recorded commands. Run `make down` even after an error. Teardown keeps the evidence and can run again safely.
 
-The nodes have no Docker management interface. All control commands use `docker exec`. A missing lab route cannot use a Docker default gateway. Containerlab may log an offload warning about the absent `eth0`. Check the numbered data interfaces if a probe fails.
+Containerlab nodes have no Docker management interface or default gateway through Docker. Containerlab may log an offload warning about the absent `eth0`. Check the numbered data interfaces if a probe fails.
+
+Lab 08 adds a private kind network for Kubernetes control traffic. The runner uses a temporary kubeconfig. [Follow the Service packet](docs/concepts/kubernetes-integration.md) to see how the captures distinguish the worker's fabric, Pod and management interfaces.
 
 ## Test changes
 
 - `make test-static` checks the inventory, deterministic rendering and parsers offline. The [GitHub Actions workflow](.github/workflows/static.yml) is configured to install the Python dependencies and run this target on pull requests and pushes to `main`.
 - `make test-integration` uses the locally built images on a privileged host. It deploys the nine selections from Phase 0 through Lab 05 twice, exercises 17 fault cases and checks teardown and clean redeployment. A separate Lab 03 test adds a third leaf to observe its arrival and departure. The second Lab 04 case B deployment [temporarily admits both CE prefixes](docs/compatibility.md#what-does-the-second-ce-filter-stop) to test the export filter. The second routed Lab 05 deployment [imports a foreign route](tests/integration/tenant_import.py) and checks that verification catches it even when the original path wins. The tests retain their run artifacts.
 - The same integration target runs all nine Lab 07 scenarios on each of three fresh deployments. `EFL_BFD=1 make test-integration` adds a fourth with five pairs of silent link failures. To run just Lab 07 and generate the offline report, [follow the repeat procedure](labs/07-failure-convergence/README.md#repeat-all-nine-scenarios).
+- `EFL_KUBERNETES=1 make test-integration` includes [Lab 08's five experiments and clean redeployment](labs/08-kubernetes-cilium/README.md#replay-the-experiment). Its [offline replay](tests/unit/test_kube_recordings.py) runs in the static suite without a cluster.
 
-[The BGP decision](docs/adr/0001-bgp-peering.md) explains the mixed-AS experiment and its FRR version dependency. [The VXLAN decision](docs/adr/0002-vxlan-device.md) explains the Linux device model. Lab 07 moves a single active attachment. Multihoming and Kubernetes are outside this release. The measurements apply to this software lab. Performance on physical switches and hardware offload remain untested.
+[The BGP decision](docs/adr/0001-bgp-peering.md) explains the mixed-AS experiment and its FRR version dependency. [The VXLAN decision](docs/adr/0002-vxlan-device.md) explains the Linux device model. Lab 07 moves a single active attachment. [Lab 06](labs/06-evpn-multihoming/README.md) remains experimental. The measurements apply to this software lab. Performance on physical switches and hardware offload remain untested.

@@ -1,6 +1,6 @@
 # Lab 08. Follow a Kubernetes Service into EVPN
 
-A client at `203.0.113.2` asks for `172.30.80.10:8080`. Which worker receives the request, and which Pod answers?
+A client at `203.0.113.2` asks for `172.30.80.10:8080`. [Which worker receives the request, and which Pod answers?](../../docs/concepts/kubernetes-integration.md)
 
 ## Inspect the configuration
 
@@ -67,6 +67,15 @@ The runner scales Deployments and patches the existing Service. The UID and VIP 
 
 During the Cluster move, both FRR peers must keep the same session start, connection counts and received UPDATE counts. A withdrawal followed by a new advertisement would change the counters. A request can enter either worker under Cluster policy. Compare the ingress leaf with the node named in the response.
 
+With `jq` installed, set `RUN_ID` to the ID from `make up` and read the policy, VIP and ready node at each stage.
+
+```bash
+run=artifacts/$LAB/$RUN_ID
+jq -r '.[] | select(.id=="kube.service") |
+    [.stage,.observed.policy,.observed.vip,(.observed.backend // "none")] | @tsv' \
+    "$run"/faults/service-withdraw/*/checks.json
+```
+
 ## Isolate each failure
 
 ```bash
@@ -85,7 +94,7 @@ make down
 | `worker-down` | Docker pauses worker 1's processes until FRR loses the peer and the client loses the VIP. | Worker 2 keeps its session. The client still reaches the border. |
 | `active-uplink-down` | Cut leaf1's uplink to the spine seen in the preceding request. | A fresh request and reply traverse the remaining spine. Both ECMP paths return after repair. |
 
-Under `faults/<scenario>/<attempt>/`, compare `contract.json`, `commands.json`, `*-http.json` and the phase directories. Each change starts with three successful requests. For deliberate outages, sampling continues through withdrawal and repair. A separate ICMP stream probes the border every 100 ms.
+Under `faults/<scenario>/<attempt>/`, compare `contract.json`, `commands.json`, `*-http.json` and the phase directories. Each measurement starts with three successful requests. For deliberate outages, sampling continues through withdrawal and repair. A separate ICMP stream probes the border every 100 ms. Each phase's `checks.json` records when each check finished. A successful route observation puts an upper bound on when that route changed.
 
 HTTP requests use new connections at least 500 ms apart. A slow request delays the next one. curl allows one second to connect and two seconds in total. The lab requires three consecutive expected outcomes within 45 seconds of the change. The timer for recovery from an outage starts at repair. The recorded times include Docker and client overhead. They describe this run on this host.
 

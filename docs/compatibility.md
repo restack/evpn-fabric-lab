@@ -1,6 +1,6 @@
 # Compatibility and evidence
 
-These observations come from one x86-64 Linux host. They cover [Phase 0](../labs/00-compatibility/README.md), [Lab 01](../labs/01-l3-clos/README.md), [Lab 02](../labs/02-static-vxlan/README.md), [Lab 03](../labs/03-evpn-l2/README.md), the [three cases of Lab 04](../labs/04-symmetric-irb/README.md), [both cases of Lab 05](../labs/05-multi-tenancy/README.md), [experimental Lab 06](#experimental-multihoming) and [Lab 07](../labs/07-failure-convergence/README.md). Other kernels and FRR releases remain untested.
+These observations come from one x86-64 Linux host. They cover [Phase 0](../labs/00-compatibility/README.md), [Lab 01](../labs/01-l3-clos/README.md), [Lab 02](../labs/02-static-vxlan/README.md), [Lab 03](../labs/03-evpn-l2/README.md), the [three cases of Lab 04](../labs/04-symmetric-irb/README.md), [both cases of Lab 05](../labs/05-multi-tenancy/README.md), [experimental Lab 06](#experimental-multihoming), [Lab 07](../labs/07-failure-convergence/README.md) and [Lab 08](../labs/08-kubernetes-cilium/README.md). Other kernels and FRR releases remain untested.
 
 ## Tested stack
 
@@ -16,9 +16,9 @@ These observations come from one x86-64 Linux host. They cover [Phase 0](../labs
 
 [versions.env](../versions.env) pins both base image digests. The build copies the packet tools into the FRR image and normalizes timestamps. Docker can show the Unix epoch as the image creation date. Two uncached builds with this builder gave the same local image ID for each target. See `preflight.json` for the base pins and `collect/<timestamp>/metadata.json` for the running image IDs.
 
-Preflight checks network namespaces, IPv4 multipath and available kernel modules, including built-in support. Lab 02 uses an ordinary bridge and a fixed VNI. Phase 0 and Labs 03, 04, 05 and 07 use a VLAN-filtering bridge, a VXLAN device with `external vnifilter` and a bridge VLAN tunnel map. A known disabled `CONFIG_BRIDGE_VLAN_FILTERING` blocks these EVPN deployments. An unreadable kernel configuration produces a warning.
+Preflight checks network namespaces, IPv4 multipath and available kernel modules, including built-in support. Lab 02 uses an ordinary bridge and a fixed VNI. Phase 0 and Labs 03 through 08 use a VLAN-filtering bridge, a VXLAN device with `external vnifilter` and a bridge VLAN tunnel map. A known disabled `CONFIG_BRIDGE_VLAN_FILTERING` blocks these EVPN deployments. An unreadable kernel configuration produces a warning.
 
-Labs 03, 04, 05 and 07 check for `8021q` before creating VLAN interfaces. Labs 04, 05 and 07 also need `vrf` and `CONFIG_NET_L3_MASTER_DEV`. The stretched cases in Labs 04 and 05 require `macvlan` for the shared gateway. Lab 07 moves a host between two ports on a VLAN-filtering bridge. Its [MTU and silent-link faults](../labs/07-failure-convergence/README.md#change-the-fault) need additional Linux traffic control features. The runner checks the interfaces before it adds filters.
+Labs 03, 04, 05, 07 and 08 check for `8021q` before creating VLAN interfaces. Labs 04, 05, 07 and 08 also need `vrf` and `CONFIG_NET_L3_MASTER_DEV`. The stretched cases in Labs 04 and 05 require `macvlan` for the shared gateway. Lab 07 moves a host between two ports on a VLAN-filtering bridge. Its [MTU and silent-link faults](../labs/07-failure-convergence/README.md#change-the-fault) need additional Linux traffic control features. The runner checks the interfaces before it adds filters.
 
 ## Read one packet
 
@@ -255,6 +255,18 @@ Two experiments on the tested host show how to interpret the cleanup result.
 | `f7493f19b52d` at `1c822d5` | Simulated a lost success response after the second real `clsact` install | The runner removed the confirmed install on leaf1 `eth1`. It left the unconfirmed one on `eth2` untouched. The MTU change never ran. All 127 post-checks passed, but `fault.tc.cleanup` failed and the CLI refused the next fault. |
 
 In a third run, `f783d59e581a` at `1c822d5`, the [MAC move](../labs/07-failure-convergence/README.md#move-f-from-leaf2-to-border1), VNI mismatch, MTU reduction and Type 5 withdrawal passed with changed ports, VLAN 123, VNI 12345, an external /32 and a 1,280-byte access MTU. The oversized request reached the spine as a 1,330-byte IPv4 packet. The spine's ICMP error advertised 1,280 bytes. Subsequent errors at A's access port advertised 1,230 bytes, leaving 50 bytes for encapsulation. All 38 small control probes returned while the MTU was reduced. These separate experiments stay outside the [repeated measurements](../labs/07-failure-convergence/measurements.md).
+
+## How does a Service reach the CE?
+
+[Lab 08](../labs/08-kubernetes-cilium/README.md) ran with kind 0.32.0, Kubernetes and kubectl 1.36.1, Helm 3.19.0, Cilium 1.20.6 and Cilium CLI 0.18.6. The runner checks the downloaded Helm chart against [its SHA-256 digest](../versions.env). kind runs without its default CNI and kube-proxy. Cilium uses native IPv4 routing, Kubernetes Pod allocation and kube-proxy replacement.
+
+The 11 Containerlab nodes and three kind nodes used about 3.2 GiB in one `docker stats --no-stream` sample during the experiment. That observation excludes the host, image pulls and tools outside the containers. Leave room for startup and peak demand.
+
+In [the recorded withdrawal](../tests/fixtures/README.md#kubernetes), the external client reached worker 2 after the Local move. Removing the last ready Pod withdrew the VIP from both the border and the CE. All 11 connection attempts in the zero-backend window failed. Two more failed after repair began, before three consecutive successful requests. The same Service UID and VIP survived every stage. The first Cluster capture entered leaf2 and reached worker 1. Both worker peers retained the same UPDATE counts across the Cluster move.
+
+The request and reply can take different spines. In a separate uplink trial on that deployment the request crossed spine2 and the reply crossed spine1. With leaf1's uplink to spine2 down, both directions crossed spine1. Each probe opens a new TCP connection. This experiment tests new connections during convergence. It cannot establish whether a long-lived connection would survive.
+
+The worker fault pauses userspace in the kind container. The namespace, kernel and attached interfaces remain present. The separate administrative session fault leaves the worker running. The [packet walkthrough](concepts/kubernetes-integration.md) explains the worker return routes and the per-tenant filters.
 
 ## Find the raw results
 
