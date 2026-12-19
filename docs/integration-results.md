@@ -4,6 +4,8 @@ In [Lab 08](../labs/08-kubernetes-cilium/README.md), the external client lost ac
 
 ## Repeat the checks
 
+Starting from an empty Ubuntu VM? Follow the [installation and first deployment](clean-host.md) before running the suite. The measurements on this page refer to the original test host.
+
 After [preparing the host](../README.md#prepare-the-host), run the following from the repository root. Keep other Docker deployments idle until teardown finishes. Both integration options are needed to reproduce the full batch.
 
 ```bash

@@ -4,6 +4,8 @@ These observations come from one x86-64 Linux host. They cover [Phase 0](../labs
 
 ## Tested stack
 
+For a fresh installation, use the [Ubuntu VM walkthrough](clean-host.md). It records a separate Lab 01 trial on the same kernel release.
+
 | Component | Observed during the run |
 | --- | --- |
 | Host | Ubuntu 24.04.5 LTS, Linux `7.0.0-44-generic`, x86-64, iproute2 6.1.0 |
@@ -15,7 +17,7 @@ These observations come from one x86-64 Linux host. They cover [Phase 0](../labs
 | Hosts | netshoot v0.15, iproute2 6.18.0, iputils arping 20250605 |
 | Packet tools on both images | iputils ping 20250605, tcpdump 4.99.6, libpcap 1.10.6 |
 
-[versions.env](../versions.env) pins both base image digests. The build copies the packet tools into the FRR image and normalizes timestamps. Docker can show the Unix epoch as the image creation date. Two uncached builds of the regular host and FRR targets gave the same local image ID for each target. The [Lab 06 build](../images/frr-mh/README.md) also needs network access for its source and build dependencies. See `preflight.json` for the base pins and `collect/<timestamp>/metadata.json` for the running image IDs.
+[versions.env](../versions.env) pins both base image digests. The build copies the packet tools into the FRR image and normalizes timestamps. Docker can show the Unix epoch as the image creation date. Two uncached builds of the regular host and FRR targets on the original machine gave the same local image ID for each target. On the [clean VMs](clean-host.md#compare-image-ids), the image indexes differed. The [Lab 06 build](../images/frr-mh/README.md) also needs network access for its source and build dependencies. See `preflight.json` for the base pins and `collect/<timestamp>/metadata.json` for the running image IDs.
 
 Preflight checks network namespaces, IPv4 multipath and available kernel modules, including built-in support. Lab 02 uses an ordinary bridge and a fixed VNI. Phase 0 and Labs 03 through 09 use a VLAN-filtering bridge, a VXLAN device with `external vnifilter` and a bridge VLAN tunnel map. A known disabled `CONFIG_BRIDGE_VLAN_FILTERING` blocks these EVPN deployments. An unreadable kernel configuration produces a warning.
 

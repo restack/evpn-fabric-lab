@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1120 432" width="1120" height="432" role="img" aria-labelledby="title desc">
+  <title id="title">EVPN Fabric Lab</title>
+  <desc id="desc">Lab 01. A cut on the link from leaf1 to spine2 leaves one path through spine1 to leaf2. Two paths return after repair. Hosts A and B are idle.</desc>
+  <defs>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="1.2" fill="#35515e"/>
+    </pattern>
+    <linearGradient id="fade">
+      <stop offset="0.38" stop-color="#0b1e28"/>
+      <stop offset="0.62" stop-color="#0b1e28" stop-opacity="0"/>
+    </linearGradient>
+    <g id="switch">
+      <rect x="-94" y="-36" width="188" height="72" rx="10" fill="#132e3a" stroke="currentColor" stroke-width="2.5"/>
+      <path d="M-78 22h156" stroke="#071922" stroke-width="10"/>
+      <path d="M-75 22h150" stroke="#547383" stroke-width="5" stroke-dasharray="10 10"/>
+    </g>
+    <g id="port">
+      <rect x="-11" y="-7" width="22" height="14" rx="3" fill="currentColor"/>
+      <path d="M-5 0H5" stroke="#0b1e28" stroke-width="4"/>
+    </g>
+    <g id="host" stroke="#99b4c0" stroke-width="3.5" fill="none" stroke-linejoin="round">
+      <rect x="-82" y="-18" width="44" height="33" rx="4" fill="#0b1e28"/>
+      <path d="M-72 -9l7 7-7 7m11 0h12m-11 10v7m-14 0h28"/>
+    </g>
+  </defs>
+
+  <rect width="1120" height="432" rx="16" fill="#0b1e28"/>
+  <rect width="1120" height="432" rx="16" fill="url(#grid)"/>
+  <rect width="1120" height="432" rx="16" fill="url(#fade)"/>
+
+  <g font-family="Arial, 'Liberation Sans', sans-serif" font-weight="700" fill="#f4f7f6">
+    <text x="57" y="78" fill="#65eec9" font-size="25" letter-spacing="4">LINUX  /  FRR  /  VXLAN</text>
+    <text x="48" y="207" font-size="144" letter-spacing="-3">EVPN</text>
+    <text x="52" y="295" font-size="82" letter-spacing="-3">Fabric Lab</text>
+    <g font-size="35" font-family="'Liberation Mono', Consolas, monospace">
+      <text x="55" y="379" fill="#bbced6" font-size="29" letter-spacing="2">PATHS</text>
+      <text x="205" y="380">2</text>
+      <text x="298" y="380" fill="#65eec9">1</text>
+      <text x="391" y="380">2</text>
+    </g>
+  </g>
+  <path d="M241 368h39l-9-9m9 9-9 9m63-9h39l-9-9m9 9-9 9" fill="none" stroke="#91aebc" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <g fill="none" stroke-width="6" stroke-linejoin="round">
+    <path d="M1020 107V239M614 313v44M960 313v44" stroke="#567683"/>
+    <path d="M674 239v-13L900 120v-13" stroke="#ff956c" stroke-dasharray="12 10"/>
+    <path d="M554 239V107M674 107v13L900 226v13" stroke="#0b1e28" stroke-width="18"/>
+    <path d="M554 239V107M674 107v13L900 226v13" stroke="#65eec9"/>
+  </g>
+  <path d="M540 181l14-22 14 22zM829 176l14 22-26 3z" fill="#65eec9"/>
+  <circle cx="852" cy="143" r="23" fill="#0b1e28"/>
+  <path d="M840 131l24 24m0-24-24 24" stroke="#ff956c" stroke-width="7" stroke-linecap="round"/>
+
+  <g color="#65eec9">
+    <use xlink:href="#switch" x="614" y="71"/>
+    <use xlink:href="#switch" x="960" y="71" color="#7898a7"/>
+    <use xlink:href="#switch" x="614" y="275"/>
+    <use xlink:href="#switch" x="960" y="275"/>
+    <use xlink:href="#port" x="554" y="107"/>
+    <use xlink:href="#port" x="674" y="107"/>
+    <use xlink:href="#port" x="900" y="107" color="#ff956c"/>
+    <use xlink:href="#port" x="1020" y="107" color="#7898a7"/>
+    <use xlink:href="#port" x="554" y="239"/>
+    <use xlink:href="#port" x="674" y="239" color="#ff956c"/>
+    <use xlink:href="#port" x="900" y="239"/>
+    <use xlink:href="#port" x="1020" y="239" color="#7898a7"/>
+  </g>
+  <g text-anchor="middle" font-family="'Liberation Mono', Consolas, monospace" font-size="36" fill="#f4f7f6">
+    <text x="614" y="77">spine1</text>
+    <text x="960" y="77">spine2</text>
+    <text x="614" y="281">leaf1</text>
+    <text x="960" y="281">leaf2</text>
+    <g fill="#bbced6" font-size="32">
+      <use xlink:href="#host" x="614" y="376"/>
+      <use xlink:href="#host" x="960" y="376"/>
+      <text x="642" y="386">hosta</text>
+      <text x="988" y="386">hostb</text>
+    </g>
+  </g>
+</svg>
