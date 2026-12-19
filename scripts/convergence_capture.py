@@ -183,8 +183,8 @@ class Capture:
     def _finish(self, processes: dict[str, subprocess.Popen]) -> None:
         for proc in processes.values():
             try:
-                tcpdump.control(proc, b"stop")
-                proc.stdin.close()
+                with proc.stdin:
+                    tcpdump.control(proc, b"stop")
             except BrokenPipeError:
                 pass
         deadline = time.monotonic() + 5

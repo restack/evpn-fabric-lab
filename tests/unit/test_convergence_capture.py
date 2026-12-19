@@ -231,6 +231,7 @@ def test_startup_failure_stops_healthy_sibling_and_retains_error(tmp_path, run):
             pytest.fail("started without every tap")
     assert capture.status["leaf1-eth1"]["complete"]
     assert not capture.status["leaf1-broken"]["complete"]
+    assert all(proc.stdin.closed for proc in capture._procs.values())
     assert capture.status == status(tmp_path, taps)
 
 
@@ -241,6 +242,7 @@ def test_early_clean_exit_is_not_a_healthy_capture(tmp_path, run):
         with capture:
             pytest.fail("one tcpdump exited before the others started")
     assert not capture.status["leaf1-early"]["complete"]
+    assert all(proc.stdin.closed for proc in capture._procs.values())
     assert capture.status == status(tmp_path, taps)
 
 
