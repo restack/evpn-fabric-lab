@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from scripts import convergence_capture, convergence_state, convergence_timing, fault, fault_probe, mh_paths, verify_mh_wire
+from scripts import convergence_capture, convergence_state, convergence_timing, fault, fault_probe, lab, mh_paths, verify_mh_wire
 from scripts.runtime import Interrupted, MH_FAULTS
 from tests.unit.mh_samples import manifest
 
@@ -101,6 +101,30 @@ def run(tmp_path, monkeypatch):
 def attempt(run, scenario):
     directory, = (run.path / "faults" / scenario).iterdir()
     return directory, {row["id"]: row for row in json.loads((directory / "checks.json").read_text())}
+
+
+def test_missing_inject_and_restore_records_cannot_authorize_another_fault(run, monkeypatch):
+    run.restore_error = RuntimeError("restore command failed")
+    save = fault.FaultRun.save
+
+    def lose_action_record(self, name, value):
+        if name in ("fault.inject.json", "fault.restore.json"):
+            raise OSError("evidence disk full")
+        return save(self, name, value)
+
+    monkeypatch.setattr(fault.FaultRun, "save", lose_action_record)
+    results = fault.fault(run, "member1-down")
+    ids = {c["id"]: c["passed"] for c in results}
+    assert "fault.inject" not in ids and "fault.restore" not in ids
+    assert ids["fault.config.restored"] and ids["fault.path-confirmation"]
+    assert not ids["fault.error"] and all(stream.closed for stream in run.streams)
+    step = {"command": "fault", "scenario": "member1-down", "attempt": "first"}
+    lab.write_json(run.path / "results.json", {"events": [
+        {**step, "phase": "pre", "passed": True},
+        {**step, "phase": "inject", "passed": False, "checks": results},
+    ]})
+    with pytest.raises(RuntimeError, match="unconfirmed cleanup"):
+        lab.require_repaired(run)
 
 
 @pytest.mark.parametrize("scenario", MH_FAULTS)

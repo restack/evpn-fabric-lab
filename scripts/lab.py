@@ -1123,7 +1123,7 @@ def require_repaired(run: Run) -> None:
             continue
         checks = {c["id"]: c["passed"] for c in event["checks"] if isinstance(c, dict) and "id" in c and "passed" in c}
         required = {"fault.config.restored"}
-        if "fault.inject" in checks or "fault.restore" in checks:
+        if "fault.inject" in checks or "fault.restore" in checks or checks.get("fault.path-confirmation") is True:
             required.update(("fault.restore", "fault.state.after"))
         if checks.get("fault.tc.preflight"):
             required.add("fault.tc.cleanup")
