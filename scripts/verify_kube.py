@@ -61,7 +61,12 @@ def endpoints(slices: dict, uid: str, port: int) -> dict[str, str]:
         owner, = item["metadata"]["ownerReferences"]
         if owner["kind"] != "Service" or owner["uid"] != uid or item["addressType"] != "IPv4":
             raise ValueError("EndpointSlice does not belong to the IPv4 api Service")
-        for endpoint in item["endpoints"]:
+        entries = item["endpoints"]
+        if entries is None:
+            continue
+        if not isinstance(entries, list):
+            raise ValueError("expected an EndpointSlice endpoint list or null")
+        for endpoint in entries:
             if endpoint["conditions"]["ready"] is not True:
                 continue
             if endpoint["conditions"].get("terminating") or endpoint["targetRef"]["kind"] != "Pod":

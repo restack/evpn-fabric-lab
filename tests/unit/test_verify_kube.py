@@ -117,10 +117,22 @@ def test_service_requires_the_same_vip_uid_and_one_ready_backend(api, change):
     assert not verify._service(Session(api.run, 0), api, Phase(), read("cluster"))["passed"]
 
 
-def test_empty_endpoint_slice_requires_explicit_scale_to_zero(api):
-    api.data["endpoints"]["items"][0]["endpoints"] = []
+@pytest.mark.parametrize("endpoints", [[], None])
+def test_empty_endpoint_slice_requires_explicit_scale_to_zero(api, endpoints):
+    item = api.data["endpoints"]["items"][0]
+    item["endpoints"] = endpoints
+    if endpoints is None:
+        item["ports"] = None
     assert verify._service(Session(api.run, 0), api, Phase(None), read("cluster"))["passed"]
     assert not verify._service(Session(api.run, 0), api, Phase(), read("cluster"))["passed"]
+    item["metadata"]["ownerReferences"][0]["uid"] = "foreign"
+    assert not verify._service(Session(api.run, 0), api, Phase(None), read("cluster"))["passed"]
+
+
+@pytest.mark.parametrize("bad", [{}, "", False, 0])
+def test_malformed_endpoint_list_cannot_prove_withdrawal(api, bad):
+    api.data["endpoints"]["items"][0]["endpoints"] = bad
+    assert not verify._service(Session(api.run, 0), api, Phase(None), read("cluster"))["passed"]
 
 
 @pytest.mark.parametrize("change", [
