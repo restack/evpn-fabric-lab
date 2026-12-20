@@ -1,10 +1,10 @@
-# Service withdrawal and back-end isolation
+# Integration results
 
-In [Lab 08](../labs/08-kubernetes-cilium/README.md), the external client lost access to the Service when the last ready backend disappeared. In [Lab 09](../labs/09-ai-datacenter-fabric/README.md), both tenant APIs and the management path stayed reachable when the back-end link to host B went down. All measurements came from [one Linux host](compatibility.md#tested-stack).
+In [Lab 08](../labs/08-kubernetes-cilium/README.md), the external client lost access to the Service when the last ready backend disappeared. In [Lab 09](../labs/09-ai-datacenter-fabric/README.md), both tenant APIs and the management path stayed reachable when the back-end link to host B went down. These Lab 08 and Lab 09 measurements came from [one Linux host](compatibility.md#tested-stack).
 
 ## Repeat the checks
 
-Starting from an empty Ubuntu VM? Follow the [installation and first deployment](clean-host.md) before running the suite. The measurements on this page refer to the original test host.
+Starting from an empty Ubuntu VM? Follow the [installation and first deployment](clean-host.md) before running the suite. The [VM runs](#ubuntu-vm-runs) below are separate from the earlier measurements on the original host.
 
 After [preparing the host](../README.md#prepare-the-host), run the following from the repository root. Keep other Docker deployments idle until teardown finishes. Both integration options are needed to reproduce the full batch.
 
@@ -19,6 +19,31 @@ To replay the [Service experiments](../tests/fixtures/README.md#kubernetes) and 
 ```bash
 .venv/bin/python -m pytest -q tests/unit/test_kube_recordings.py tests/unit/test_ai_recordings.py
 ```
+
+## Ubuntu VM runs
+
+The [three guests](clean-host.md) ran Ubuntu 24.04.5 with Linux `7.0.0-44-generic`, Python 3.12.3, Docker Engine 29.9.2 and Containerlab 0.78.0. They ran on one physical machine with the same kernel release, not on hosted CI. These runs test repeatable installation and forwarding on that stack.
+
+| Guest | Revision | Command | Items | Deployments | Faults | Checks |
+| --- | --- | --- | --- | ---: | ---: | ---: |
+| A | runtime of `8b0ec75` | `EFL_BFD=1 EFL_KUBERNETES=1 make test-integration` | 16 passed, 3 failed | 30 | | |
+| B | runtime of `8b0ec75` | `make test-integration` | 11 passed, 6 failed, 1 skipped | 26 | | |
+| B | `4d8bb84` | `make test-integration` | 17 passed, 1 skipped | 30 | 54 | 14,393 |
+| C | `ba43da9` | `EFL_BFD=1 EFL_KUBERNETES=1 make test-integration` | 19 passed | 33 | 69 | 19,182 |
+
+The skipped items are optional. B had no Kubernetes tools for its second batch. Each check total includes the 29 checks from the third-VTEP experiment. Every deployment in the two passing batches ended down with no added or removed host veths and no leftover containers. A second pass replayed the saved evidence and checked the inputs and cleanup. In each of those batches all nine native Lab 06 trials passed. The runner chose control address `192.168.10.25` on B and `192.168.10.24` on C. The caveats on transitions in the [Lab 06](../labs/06-evpn-multihoming/measurements.md) and [Lab 07](../labs/07-failure-convergence/measurements.md) measurements still apply.
+
+The only runtime change from `ba43da9` to `4d8bb84` is the order of Lab 07 capture copies during replay. No full live run used `4d8bb84`. At that revision, replay rechecked all 27 Lab 07 fault attempts from B and all 37 from C against the unmodified original evidence. The convergence reports were identical. The offline tests at `4d8bb84` passed 4,546 tests on each of Python 3.11, 3.12 and 3.13.
+
+### First attempts
+
+The first batches on A and B remain failed. These issues came up in the walkthroughs and those batches.
+
+- **Lab 01.** A type-filtered link dump on a fresh boot could hide interface details. The [cold boot and negative control](clean-host.md#one-uplink-cut) cover the cases with no tunnel and with an unexpected tunnel.
+- **Lab 05.** In `ita582d816df` on B, leaf2 asked for B's address 289.460 ms before B pinged its gateway. B learned the gateway MAC before the test and skipped its broadcast. Repeating the exchange on two tenant interfaces reproduced the failure. [Clearing the same gateway entry just before each ping](../scripts/verify_tenants.py) restored one broadcast and one local reply in four controlled trials.
+- **Lab 06.** In three attempts on each of A and B, the two fixed sources shared one request path. The runner stopped before cutting a link. It now [chooses the control address from member captures](../labs/06-evpn-multihoming/README.md#choose-the-control-address) and checks both directions again under timed traffic.
+- **Lab 07 limit.** The nine live scenarios in `it4e9acdff30` on B passed but replay rejected the 20 s limit recorded as `19.999999999999773`. At `ba43da9` the [poller](../scripts/convergence_state.py) saves the configured limit directly. Both the live deadline and the exact replay comparison still apply.
+- **Lab 07 tie.** In `it015c02f95e` on B, two copies of the sequence 32 reply on distinct taps shared one microsecond capture stamp. Leaf enumeration placed them in reverse path order. At `4d8bb84` [path ordering](../scripts/convergence_paths.py) breaks such exact ties by path step. The other checks and the order of copies with different stamps are unchanged. Replaying the raw evidence at `4d8bb84` passed that trace.
 
 ## Lab 08
 

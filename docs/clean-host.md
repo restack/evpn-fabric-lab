@@ -2,7 +2,13 @@
 
 For the [offline exercises](../README.md#read-a-packet), skip Docker, Containerlab and Kubernetes. The following setup is for **live deployments** on a dedicated Ubuntu 24.04 amd64 guest. It grants the lab account administrative control over the guest. Use a trusted checkout and keep unrelated Docker workloads off this machine.
 
-Two guests started from the same [Ubuntu Server cloud image](https://cloud-images.ubuntu.com/releases/24.04/release/) on one KVM host. Each booted its own kernel and started without Docker, Containerlab or the Python environment. The first guest had eight virtual CPUs, 14 GiB of RAM and a 60 GiB disk. The second had four virtual CPUs, 8 GiB of RAM and a 32 GiB disk. These are tested configurations. Both used the same kernel release.
+Three guests started from the same [Ubuntu Server cloud image](https://cloud-images.ubuntu.com/releases/24.04/release/) on one KVM host. Each booted its own kernel and started without Docker, Containerlab or the Python environment. The table gives the sizes used for the [suite runs](integration-results.md#ubuntu-vm-runs).
+
+| Guest | Virtual CPUs | RAM | Disk | Suite |
+| --- | ---: | ---: | ---: | --- |
+| A | 8 | 14 GiB | 60 GiB | Full |
+| B | 4 | 8 GiB | 32 GiB | Default, without Kubernetes tools |
+| C | 8 | 14 GiB | 60 GiB | Full, independent installation |
 
 ## Install the host tools
 
@@ -104,7 +110,7 @@ The [Lab 08 runner](../labs/08-kubernetes-cilium/README.md#start-a-private-clust
 
 ## One uplink cut
 
-The [opening diagram](../README.md) shows run `l11797719837` in the first guest. The initial Lab 01 run on `3294421` passed 26 of 30 baseline checks. With no VXLAN module loaded, `ip -j -d link show type vxlan` returned four empty objects on each leaf and three on each spine. Those objects could not establish the absence of a tunnel. The [updated check](../scripts/verify_underlay.py) reads the full link inventory and checks the link kinds and the presence of the expected data ports. The rerun passed all 30 baseline checks with the module still unloaded.
+The [opening diagram](../README.md) shows run `l11797719837` on guest A. The initial Lab 01 run on `3294421` passed 26 of 30 baseline checks. With no VXLAN module loaded, `ip -j -d link show type vxlan` returned four empty objects on each leaf and three on each spine. Those objects could not establish the absence of a tunnel. The [updated check](../scripts/verify_underlay.py) reads the full link inventory and checks the link kinds and the presence of the expected data ports. The rerun passed all 30 baseline checks with the module still unloaded.
 
 The captured ping used leaf1 `eth2`. The runner took down the opposite end, spine2 `eth1`. FRR and Linux both retained the next hop through spine1. The fault passed 30 checks before the cut, 13 during the experiment and 30 after restoration. Collection and teardown completed.
 
@@ -114,7 +120,15 @@ The captured ping used leaf1 `eth2`. The runner took down the opposite end, spin
 | Link down | `10.0.0.0` | 21/21 | 0 |
 | Repair | Both returned | 86/98 | 12 |
 
-The first poll showing both next hops was 0.114 s after repair began. The first reply in the sustained sequence arrived 1.333 s after repair began. The second VM ran the [README commands](../README.md#follow-one-path) from a clean boot. Run `l11797720634` also lost 0 of 21 during the cut and 12 of 98 during repair. Its first sustained reply arrived after 1.332 s. One send time per repair window was estimated. See [how the probe clock works](compatibility.md#how-recovery-is-measured) before comparing trials.
+The [README experiment](../README.md#follow-one-path) produced the same packet counts on all three guests. In each run the route showed both next hops more than a second before replies resumed consistently. Times below start at the repair command. One send time per repair window was estimated. See [how the probe clock works](compatibility.md#how-recovery-is-measured) before comparing trials.
+
+| Guest | Run ID | First poll with both next hops | First sustained reply |
+| --- | --- | ---: | ---: |
+| A | `l11797719837` | 0.114 s | 1.333 s |
+| B | `l11797720634` | 0.115 s | 1.332 s |
+| C | `l11797722944` | 0.108 s | 1.328 s |
+
+In a separate control run (`nooverlay1`), adding a VXLAN device named `surprise` on leaf1 failed only `underlay.no-overlay`. The verifier named the device. All 30 checks passed before adding it and after removing it.
 
 To inspect your run, set `RUN_ID` to the ID printed by `make up` and run this at the repository root.
 
@@ -126,11 +140,11 @@ jq '.events[] | select(.phase == "inject") | .checks[]
 
 ## Compare image IDs
 
-The regular image builds on the two guests produced matching platform manifests and image configurations. The [BuildKit attestation manifests](https://docs.docker.com/build/metadata/attestations/) differed, so Docker reported different image index digests. Keep the local image ID with each run. Compare the platform manifest and the base pins when comparing builds across hosts.
+The regular image builds on the three guests produced matching platform manifests and image configurations. The [BuildKit attestation manifests](https://docs.docker.com/build/metadata/attestations/) differed, so Docker reported different image index digests. Keep the local image ID with each run. Compare the platform manifest and the base pins when comparing builds across hosts.
 
-| Regular image | Platform manifest SHA-256 prefix | Index on first guest | Index on second guest |
-| --- | --- | --- | --- |
-| Host | `8943e8e5d4c2` | `c37a9f83ee90` | `bab8aa623fd6` |
-| FRR | `79a518e7f11b` | `67c783b0819a` | `69a9fae2e816` |
+| Image | Platform SHA-256 prefix | Index A | Index B | Index C |
+| --- | --- | --- | --- | --- |
+| Host | `8943e8e5d4c2` | `c37a9f83ee90` | `bab8aa623fd6` | `0723d002986f` |
+| FRR | `79a518e7f11b` | `67c783b0819a` | `69a9fae2e816` | `7d170c4fd8b2` |
 
 The table uses the first `make build-images` on each guest. Building Lab 06 also rebuilds both regular tags. Read the image ID from the running container's collection when identifying a later deployment.

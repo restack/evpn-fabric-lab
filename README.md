@@ -4,7 +4,7 @@
 
 In the [Lab 01 run shown above](docs/clean-host.md#one-uplink-cut), leaf1 lost its link to spine2. The route through spine1 survived and all 21 probes during the outage got replies. **The loss came during repair.** Twelve of 98 probes went unanswered as the second path returned.
 
-[Packet](#read-a-packet) · [Quickstart](#prepare-the-host) · [Labs](#choose-a-lab) · [Results](docs/integration-results.md#native-multihoming-run)
+[Packet](#read-a-packet) · [Quickstart](#prepare-the-host) · [Labs](#choose-a-lab) · [Results](docs/integration-results.md#ubuntu-vm-runs)
 
 ## Read a packet
 

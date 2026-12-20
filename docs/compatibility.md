@@ -4,7 +4,7 @@ These observations come from one x86-64 Linux host. They cover [Phase 0](../labs
 
 ## Tested stack
 
-For a fresh installation, use the [Ubuntu VM walkthrough](clean-host.md). It records a separate Lab 01 trial on the same kernel release.
+For a fresh installation, use the [Ubuntu VM walkthrough](clean-host.md). The [separate VM trials](integration-results.md#ubuntu-vm-runs) use the same kernel release and include the first deployment before Linux loaded VXLAN.
 
 | Component | Observed during the run |
 | --- | --- |
