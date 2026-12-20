@@ -31,9 +31,11 @@ The [three guests](clean-host.md) ran Ubuntu 24.04.5 with Linux `7.0.0-44-generi
 | B | `4d8bb84` | `make test-integration` | 17 passed, 1 skipped | 30 | 54 | 14,393 |
 | C | `ba43da9` | `EFL_BFD=1 EFL_KUBERNETES=1 make test-integration` | 19 passed | 33 | 69 | 19,182 |
 
-The skipped items are optional. B had no Kubernetes tools for its second batch. Each check total includes the 29 checks from the third-VTEP experiment. Every deployment in the two passing batches ended down with no added or removed host veths and no leftover containers. A second pass replayed the saved evidence and checked the inputs and cleanup. In each of those batches all nine native Lab 06 trials passed. The runner chose control address `192.168.10.25` on B and `192.168.10.24` on C. The caveats on transitions in the [Lab 06](../labs/06-evpn-multihoming/measurements.md) and [Lab 07](../labs/07-failure-convergence/measurements.md) measurements still apply.
+In both B batches the skipped item was Lab 08, which runs only with `EFL_KUBERNETES=1`. B had no Kubernetes tools for its second batch. Without `EFL_BFD=1` the suite also leaves out the BFD variant of Lab 07, so B collected 18 items and C collected 19. Each check total includes the 29 checks from the third-VTEP experiment. Every deployment in the two passing batches ended down with no added or removed host veths and no leftover containers. A second pass replayed the saved evidence and checked the inputs and cleanup.
 
-The only runtime change from `ba43da9` to `4d8bb84` is the order of Lab 07 capture copies during replay. No full live run used `4d8bb84`. At that revision, replay rechecked all 27 Lab 07 fault attempts from B and all 37 from C against the unmodified original evidence. The convergence reports were identical. The offline tests at `4d8bb84` passed 4,546 tests on each of Python 3.11, 3.12 and 3.13.
+In each of those batches all nine native Lab 06 trials passed. The runner chose control address `192.168.10.25` on B and `192.168.10.24` on C. The caveats on transitions in the [Lab 06](../labs/06-evpn-multihoming/measurements.md) and [Lab 07](../labs/07-failure-convergence/measurements.md) measurements still apply.
+
+The only runtime change from `ba43da9` to `4d8bb84` is the order of Lab 07 capture copies during replay. No full live run used `4d8bb84`. At that revision, replay rechecked all 27 Lab 07 fault attempts from B and all 37 from C against the unmodified original evidence. Each convergence report matched the original report from the same batch. The offline tests at `4d8bb84` passed 4,546 tests on each of Python 3.11, 3.12 and 3.13.
 
 ### First attempts
 
