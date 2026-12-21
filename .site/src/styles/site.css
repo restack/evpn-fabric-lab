@@ -487,11 +487,6 @@ svg {
   height: auto;
 }
 
-/* Mermaid's base theme shadows each node from an ID selector inside the SVG. */
-.diagram-scroll svg .node * {
-  filter: none !important;
-}
-
 .diagram-source {
   margin: 0;
   font-size: 0.8125rem;

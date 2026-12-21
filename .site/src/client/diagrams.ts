@@ -78,6 +78,7 @@ async function draw(): Promise<void> {
       clusterBkg: token('surface-sunken'),
       clusterBorder: token('border'),
       titleColor: token('text-secondary'),
+      dropShadow: 'none',
     },
   });
 
