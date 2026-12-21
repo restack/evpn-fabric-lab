@@ -6,6 +6,7 @@ import json
 import os
 import platform
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -83,14 +84,28 @@ def kernel_option(name: str, release: str, root: Path = Path("/")) -> tuple[Kern
     return "unknown", f"unknown: no readable /{sources[0]} or /{sources[1]}"
 
 
-def strict_lacp_readback(argv: tuple[str, ...]) -> tuple[bool, str]:
+def remove_probe(label: str) -> str:
+    containers = output("docker", "ps", "-aq", "--no-trunc", "--filter", f"label={label}")
+    if containers is None:
+        return f"; could not look for a probe container labelled {label}"
+    notes = []
+    for container in containers.split():
+        outcome = "removed" if output("docker", "rm", "-f", container) is not None else "could not remove"
+        notes.append(f"; {outcome} probe container {container}")
+    return "".join(notes)
+
+
+def strict_lacp_readback(argv: tuple[str, ...], label: str) -> tuple[bool, str]:
     try:
         proc = subprocess.run(argv, input=STRICT_BOND, capture_output=True, text=True, errors="replace",
                               timeout=PROBE_TIMEOUT, check=False)
     except subprocess.TimeoutExpired:
-        return False, f"probe timed out after {PROBE_TIMEOUT}s"
+        return False, f"probe timed out after {PROBE_TIMEOUT}s{remove_probe(label)}"
     except OSError as exc:
         return False, f"probe failed: {exc}"
+    except BaseException:
+        remove_probe(label)
+        raise
     if proc.returncode:
         error = proc.stderr.strip().partition("\n")[0]
         return False, f"probe exited {proc.returncode}: {error}"
@@ -218,9 +233,11 @@ def run(lab: str, root: Path = Path("/"), *, require_images: bool) -> dict:
         checks.append(check(f"image.{key}", image_ids[key] is not None, f"{image or key} built ({build})",
                             image_ids[key], f"docker image inspect {image}", required=require_images))
     if image_ids.get("FRR_MH_IMAGE") is not None and all(c["passed"] for c in checks if c["required"]):
-        argv = ("docker", "run", "--rm", "-i", "--pull", "never", "--network", "none", "--cap-drop", "ALL",
-                "--cap-add", "NET_ADMIN", "--entrypoint", "ip", image_ids["FRR_MH_IMAGE"], "-j", "-d", "-batch", "-")
-        supported, observed = strict_lacp_readback(argv)
+        label = f"efl.preflight={secrets.token_hex(16)}"
+        argv = ("docker", "run", "--rm", "-i", "--label", label, "--pull", "never", "--network", "none",
+                "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--entrypoint", "ip", image_ids["FRR_MH_IMAGE"],
+                "-j", "-d", "-batch", "-")
+        supported, observed = strict_lacp_readback(argv, label)
         checks.append(check("bond.lacp_strict", supported, STRICT_LACP, observed,
                             f"{' '.join(argv)} with stdin:\n{STRICT_BOND}"))
     labs = output("docker", "ps", "--filter", "label=containerlab", "--format", '{{.Label "containerlab"}}')

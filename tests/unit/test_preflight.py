@@ -407,9 +407,10 @@ def test_probe_runs_ip_from_the_inspected_native_image_without_host_access(host,
     _, root = host
     pins = preflight.read_versions()
     ids = {pins[key]: f"sha256:{n:064x}" for n, key in enumerate(("FRR_IMAGE", "HOST_IMAGE", "FRR_MH_IMAGE"), 1)}
-    fake, probes = subprocess.run, []
+    fake, probes, commands = subprocess.run, [], []
 
     def docker(argv, **kwargs):
+        commands.append(tuple(argv[:3]))
         if tuple(argv[:3]) == ("docker", "image", "inspect"):
             return subprocess.CompletedProcess(argv, 0, ids[argv[-1]] + "\n", "")
         if tuple(argv[:2]) == ("docker", "run"):
@@ -421,8 +422,9 @@ def test_probe_runs_ip_from_the_inspected_native_image_without_host_access(host,
     assert report["passed"], failed(report)
     [(argv, kwargs)] = probes
     image = argv.index(ids[pins["FRR_MH_IMAGE"]])
+    label = argv[argv.index("--label") + 1]
     assert argv[:image] == (
-        "docker", "run", "--rm", "-i", "--pull", "never", "--network", "none",
+        "docker", "run", "--rm", "-i", "--label", label, "--pull", "never", "--network", "none",
         "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--entrypoint", "ip",
     )
     assert argv[image + 1:] == ("-j", "-d", "-batch", "-")
@@ -430,8 +432,112 @@ def test_probe_runs_ip_from_the_inspected_native_image_without_host_access(host,
     assert add.startswith("link add bond0 type bond mode 802.3ad ") and add.endswith(" min_links 1 lacp_strict on")
     assert show == "link show dev bond0"
     assert 0 < kwargs["timeout"] <= 60
+    assert ("docker", "rm", "-f") not in commands and ("docker", "ps", "-aq") not in commands
     evidence = bond_check(report)["evidence"]
     assert evidence.startswith(" ".join(argv)) and evidence.endswith(kwargs["input"])
+
+
+TIMEOUT = subprocess.TimeoutExpired("docker", 30)
+DAEMON_DOWN = subprocess.CompletedProcess((), 1, "", "Cannot connect to the Docker daemon\n")
+
+
+class Daemon:
+    def __init__(self, monkeypatch, abort):
+        self.abort, self.creates, self.broken = abort, True, {}
+        self.containers = {"c" * 64: "containerlab=fabric", "d" * 64: ""}
+        self.labels, self.created, self.cleanup = [], [], []
+        self.fake = subprocess.run
+        monkeypatch.setattr(subprocess, "run", self.run)
+
+    def run(self, argv, **kwargs):
+        argv = tuple(argv)
+        command = argv[1] if argv[0] == "docker" else None
+        if command == "run":
+            label = argv[argv.index("--label") + 1] if "--label" in argv else ""
+            self.labels.append(label)
+            if self.creates:
+                self.created.append(f"{len(self.containers):064x}")
+                self.containers[self.created[-1]] = label
+            raise self.abort
+        if command == "rm" or (command == "ps" and not {"-a", "-aq", "--all"}.isdisjoint(argv)):
+            self.cleanup.append(argv)
+            broken = self.broken.get(command)
+            if isinstance(broken, BaseException):
+                raise broken
+            if broken:
+                return broken
+            if command == "ps":
+                label = argv[argv.index("--filter") + 1].removeprefix("label=")
+                listed = "".join(f"{c}\n" for c, owner in self.containers.items() if owner == label)
+                return subprocess.CompletedProcess(argv, 0, listed, "")
+            [container] = argv[-1:]
+            self.containers.pop(container)
+            return subprocess.CompletedProcess(argv, 0, f"{container}\n", "")
+        return self.fake(argv, **kwargs)
+
+
+def test_a_timed_out_probe_removes_only_its_own_container(host, monkeypatch):
+    _, root = host
+    docker = Daemon(monkeypatch, TIMEOUT)
+    others = dict(docker.containers)
+    report = preflight.run(LAB06, root, require_images=False)
+    [container] = docker.created
+    assert docker.containers == others
+    assert failed(report) == [BOND]
+    assert bond_check(report)["observed"] == f"probe timed out after 30s; removed probe container {container}"
+
+
+def test_each_probe_reclaims_by_its_own_random_label(host, monkeypatch):
+    _, root = host
+    docker = Daemon(monkeypatch, TIMEOUT)
+    docker.broken["ps"] = DAEMON_DOWN
+    preflight.run(LAB06, root, require_images=False)
+    stranded = dict(docker.containers)
+    del docker.broken["ps"]
+    preflight.run(LAB06, root, require_images=False)
+    assert docker.containers == stranded
+    first, second = (label.partition("=") for label in docker.labels)
+    assert first[0] == second[0] and first[2] != second[2]
+    assert all(len(bytes.fromhex(token)) >= 16 for token in (first[2], second[2]))
+
+
+def test_a_probe_that_left_no_container_reports_no_cleanup(host, monkeypatch):
+    _, root = host
+    docker = Daemon(monkeypatch, TIMEOUT)
+    docker.creates = False
+    others = dict(docker.containers)
+    report = preflight.run(LAB06, root, require_images=False)
+    assert docker.containers == others
+    assert not [argv for argv in docker.cleanup if argv[1] == "rm"]
+    assert bond_check(report)["observed"] == "probe timed out after 30s"
+
+
+def test_an_interrupted_probe_removes_its_container_and_keeps_the_interrupt(host, monkeypatch):
+    _, root = host
+    docker = Daemon(monkeypatch, KeyboardInterrupt())
+    others = dict(docker.containers)
+    with pytest.raises(KeyboardInterrupt):
+        preflight.run(LAB06, root, require_images=False)
+    assert docker.created and docker.containers == others
+
+
+@pytest.mark.parametrize(("command", "trouble"), [
+    ("ps", DAEMON_DOWN),
+    ("ps", subprocess.TimeoutExpired("docker", 30)),
+    ("ps", FileNotFoundError(2, "No such file or directory")),
+    ("rm", DAEMON_DOWN),
+])
+def test_cleanup_trouble_keeps_the_original_failure_without_claiming_removal(host, monkeypatch, command, trouble):
+    _, root = host
+    docker = Daemon(monkeypatch, TIMEOUT)
+    docker.broken[command] = trouble
+    observed = bond_check(preflight.run(LAB06, root, require_images=False))["observed"]
+    [container] = docker.created
+    assert container in docker.containers
+    assert observed.startswith("probe timed out after 30s; could not ") and "removed" not in observed
+    docker.abort = KeyboardInterrupt()
+    with pytest.raises(KeyboardInterrupt):
+        preflight.run(LAB06, root, require_images=False)
 
 
 def test_only_native_lab06_probes_the_bond(host, monkeypatch):
