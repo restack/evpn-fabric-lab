@@ -89,6 +89,20 @@ The strict native report was complete on 7.0.0-44-generic and counted all nine a
 
 In a separate copy of the disk, `make build-images LAB=06-evpn-multihoming` rebuilt the images and changed all three local image IDs. The regular images kept their platform manifests and configurations. The Lab 06 image got a different configuration digest. None of the runs above used that rebuild.
 
+### Native preflight recheck
+
+A separate guest series on the same physical machine reran the Lab 06 preflight at `d4a3668`. It booted the same three kernel builds once each from a new prepared disk. The images were exported from the host instead of rebuilt, so their IDs differ from guest E's (host `72b8eecde733`, FRR `9da685a1a8e4`, Lab 06 FRR `a9439279c2fd`). Only Lab 06 ran. The table above is unchanged.
+
+| Kernel | `make preflight` | `make up` | Lab 06 items |
+| --- | --- | --- | --- |
+| `7.0.0-44-generic` | Passed, `min_links 1, lacp_strict true` | Through the integration items | 3 passed |
+| `6.8.0-155-generic` | Failed, `min_links 1, lacp_strict absent` | Refused, no run directory | Not run |
+| `6.12.117+deb13-amd64` | Failed on `CONFIG_NET_TC_SKB_EXT`, no probe | Refused, no run directory | Not run |
+
+Nothing deployed after the two refusals, and neither refusal changed the guest state. On 7.0.0-44, `it0caeb1baf9`, `it0d8ed48e60` and `it385fa53351` ran three fault attempts each. `it6d0548c49b`, `it6e1c35d23c` and `ita5d19e8281` were clean redeployments. All six run preflights passed the check. The strict native report was complete and counted all nine attempts. Afterwards the guest had no containers, veths or extra network namespaces.
+
+In 12 extra runs on 7.0.0-44, a test driver shortened the deadline to 0.04 to 0.08 s. Each reported a timeout, and Docker still removed the probe container. In 22 `make preflight` or `make up` runs interrupted with SIGINT, 6 of them twice, no probe container or run directory remained. Lab 06 faults still have not run on 6.8.0-155. Untested are a daemon that stays unavailable past the extra 10 s, SIGTERM or SIGKILL of the CLI, and timeouts or interrupts on the other two kernels.
+
 ## Lab 08
 
 Each run moved the only ready backend from worker 1 to worker 2 without replacing the Service.

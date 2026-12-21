@@ -51,7 +51,7 @@ Each cold deployment started with the veth and VXLAN modules unloaded. Preflight
 
 On 6.8.0-155, `ip` from iproute2 7.3.0 created each attachment bond with `min_links 1 lacp_strict on` and exited successfully. The Netlink readback listed `min_links` and had no `lacp_strict` attribute. The verifier stops when the option is missing, so the runner never cut a member. All other checks passed in all three rounds, including the forwarding, flood and packet checks. The option controls carrier during [member repair](../images/frr-mh/README.md#member-repair). No trial on 6.8.0-155 cut or restored a member, so carrier behavior during failure and repair remains untested on that kernel.
 
-The preflight at `24b0fbd` did not read the bond back, so it passed on 6.8.0-155. Later revisions add the [strict readback check](#experimental-multihoming). Guest E did not run that check.
+The preflight at `24b0fbd` did not read the bond back, so it passed on 6.8.0-155. Later revisions add the [strict readback check](#experimental-multihoming). Guest E did not run that check. A separate [native recheck](integration-results.md#native-preflight-recheck) did.
 
 On the Debian build, every preflight module check passed. Debian's configuration leaves `CONFIG_NET_TC_SKB_EXT` unset, and the native preflight requires it, so Lab 06 never deployed.
 
@@ -400,7 +400,20 @@ The check `preflight.bond.lacp_strict` passes only for `min_links 1` and `lacp_s
 A failed command, a timeout or an unreadable reply also fails it.
 If `bonding` is not loaded yet, the kernel may load the module on the host.
 On the [tested stack](#tested-stack) with `7.0.0-44-generic`, the check read back `min_links 1, lacp_strict true`.
-The unit tests replay the 6.8.0-155 readback, and the check fails with `min_links 1, lacp_strict absent`.
+In the [live recheck at `d4a3668`](integration-results.md#native-preflight-recheck), 6.8.0-155 failed it with `min_links 1, lacp_strict absent`.
+
+The probe has 30 s to produce a verdict. A reply after that still counts as a timeout.
+Preflight then gives the Docker client up to 10 s more, so `docker run --rm` can finish and remove the container.
+A Ctrl-C waits for the same allowance before preflight stops.
+If the client exits with an error in that time, or preflight has to kill it, preflight removes any container listed under the run's exact `efl.preflight` label.
+That lookup and each removal can take up to 30 s more.
+A daemon that is still unavailable, or a create that appears only after the lookup, can leave a probe container behind.
+The label is in the check's `evidence` in `artifacts/$LAB/preflight.json` and in its `observed` text whenever preflight looked for a container.
+List only that probe and remove the IDs it shows, rather than pruning containers:
+
+```bash
+docker ps -a --filter label=efl.preflight=<token>
+```
 
 Standalone `make preflight` warns and skips the probe while the native image is missing.
 `make up` requires the image and the check before it creates a run directory.

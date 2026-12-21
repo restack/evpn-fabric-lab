@@ -43,7 +43,11 @@ The build downloads the [pinned sources](../../versions.env) and Alpine packages
 ok   preflight.bond.lacp_strict: min_links 1, lacp_strict true (expected min_links 1, lacp_strict true)
 ```
 
-With the readback recorded on Ubuntu's GA kernel `6.8.0-155-generic`, the line starts with `FAIL` and shows `lacp_strict absent`. `make preflight` then fails, and `set -e` stops the commands below before `make up`. `make up` repeats the check and refuses before it creates a run directory. If the native image is missing, preflight prints `warn preflight.image.FRR_MH_IMAGE` and skips the probe. Run `make build-images` with `LAB=06-evpn-multihoming` exported, as below, and run preflight again. A pass proves only the bond setting. `make verify` checks the deployed bonds, filters and packets. The [compatibility notes](../../docs/compatibility.md#experimental-multihoming) list the limits.
+On Ubuntu's GA kernel `6.8.0-155-generic`, the line starts with `FAIL` and shows `lacp_strict absent`. `make preflight` then fails, and `set -e` stops the commands below before `make up`. `make up` repeats the check and refuses before it creates a run directory.
+
+If the native image is missing, preflight prints `warn preflight.image.FRR_MH_IMAGE` and skips the probe. Run `make build-images` with `LAB=06-evpn-multihoming` exported, as below, and run preflight again.
+
+A pass proves only the bond setting. `make verify` checks the deployed bonds, filters and packets. The [compatibility notes](../../docs/compatibility.md#experimental-multihoming) list the limits and explain what to check after a probe timeout.
 
 ```bash
 set -euo pipefail
