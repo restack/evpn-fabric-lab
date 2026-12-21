@@ -8,10 +8,11 @@
   },
   "scripts": {
     "dev": "astro dev",
-    "build": "astro build",
+    "build": "astro build && node scripts/verify-dist.ts",
     "preview": "astro preview",
     "test": "node --test tests/*.test.ts",
-    "typecheck": "tsc --noEmit -p ."
+    "typecheck": "tsc --noEmit -p .",
+    "check": "npm run typecheck && npm test && SITE_BASE=/evpn-fabric-lab/ npm run build && npm run build"
   },
   "dependencies": {
     "@fontsource/dm-sans": "5.3.0",
