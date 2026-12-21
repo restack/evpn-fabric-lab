@@ -14,7 +14,7 @@ make build-images LAB=06-evpn-multihoming
 EFL_BFD=1 EFL_KUBERNETES=1 make test-integration
 ```
 
-Each integration item compares the host veths before and after its deployments. After a reboot, the [kernel comparison](#kernel-comparison) guest had no veth module loaded. iproute2 6.1 then printed one empty object per link for `ip -j link show type veth`, and the check refused to start because those entries had no interface index. This happened on all three kernels. Load the module first. On 7.0.0-44-generic, the Phase 0 item then passed in `it0446806e8a` and `itbc416d2adb`.
+Each integration item compares the host veths before and after its deployments. After a reboot, the [kernel comparison](#kernel-comparison) guest had no veth module loaded. iproute2 6.1 then printed one empty object per link for `ip -j link show type veth`, and the check refused to start because those entries had no interface index. This happened on all three kernels. After a cold boot, load the module before running a selected item directly with pytest. On 7.0.0-44-generic, the Phase 0 item then passed in `it0446806e8a` and `itbc416d2adb`.
 
 ```bash
 sudo modprobe veth
@@ -71,13 +71,15 @@ The first batches on A and B remain failed. These issues came up in the walkthro
 
 Guest E ran only the Phase 0 and Lab 06 items at `24b0fbd`, once per kernel, plus the separate veth test above. It built the images once (host `d6952d385658`, FRR `3be61a436b06`, Lab 06 FRR `5e03a1da452b`). Each kernel booted a separate copy of that disk. See [other kernels](compatibility.md#other-kernels) for the packages, results and probes.
 
-| Kernel | Phase 0 item | Lab 06 items | Deployments | Faults | Checks |
+| Kernel | Phase 0 item | Lab 06 items | Deployments | Faults | Checks run |
 | --- | --- | --- | ---: | ---: | ---: |
 | `7.0.0-44-generic` | Passed | 3 passed | 8 | 13 | 3,052 |
-| `6.8.0-155-generic` | Passed | 3 failed at the first verification | 5 | 4 | 745 |
+| `6.8.0-155-generic` | Passed | 3 failed at the first verification | 5 | 4 | 745, 6 failed |
 | `6.12.117+deb13-amd64` | Passed | 3 failed at preflight | 2 | 4 | 484 |
 
-On 7.0.0-44-generic the strict native report counted all nine attempts. The table excludes the cold Phase 0 deployments and the historical stock controls. Every deployment ended down. The integration deployments added and removed no host veths. A second pass on the host replayed the saved evidence. Its strict reports matched the guest's reports byte for byte.
+The last three columns count the integration deployments only. The table excludes the cold Phase 0 deployments and the historical stock controls. Every deployment ended down. Each of the 15 integration deployments saved a host veth snapshot before and after. All 30 snapshots of `ip -j link show type veth` were empty lists, so the comparison found no veth added or removed.
+
+The strict native report was complete on 7.0.0-44-generic and counted all nine attempts. On 6.8.0-155-generic it was incomplete because no fault ran. The 6.12 build had no Lab 06 run to report. A second pass on the host replayed the saved 7.0.0-44 and 6.8.0-155 evidence. Both strict reports matched the guest's reports byte for byte.
 
 | Kernel | Cold Phase 0 | Phase 0 item | Lab 06 native | Stock control |
 | --- | --- | --- | --- | --- |

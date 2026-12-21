@@ -25,7 +25,7 @@ Labs 03, 04, 05, 07, 08 and 09 check for `8021q` before creating VLAN interfaces
 
 ## Other kernels
 
-Guest E in the [clean host guide](clean-host.md) ran Phase 0 and Lab 06 at `24b0fbd` on three kernel builds. It built the images once. Each kernel then booted its own copy of that disk with the same command line, Ubuntu 24.04.5 userspace, Docker, Containerlab and image IDs. Only the kernel changed.
+Guest E in the [clean host guide](clean-host.md) ran Phase 0 and Lab 06 at `24b0fbd` on three kernel builds. It built the images once. Each kernel then booted its own copy of that disk with the same command line, Ubuntu 24.04.5 userspace, Docker, Containerlab and image IDs. Each kernel build came with its own modules, configuration and initramfs. Everything else on the disk stayed the same.
 
 | Kernel | Package | Origin |
 | --- | --- | --- |
@@ -35,18 +35,21 @@ Guest E in the [clean host guide](clean-host.md) ran Phase 0 and Lab 06 at `24b0
 
 The [GA kernel](https://ubuntu.com/kernel/lifecycle) is Ubuntu's supported kernel for 24.04, not an upstream long-term release. The [kernel.org list](https://www.kernel.org/category/releases.html) includes 6.12 as a long-term series. The Debian package uses Debian's patches and configuration, so these results apply to that build only. It requires Debian's `linux-base`. We unpacked it into its copy of the disk and generated its initramfs inside the guest instead of installing it with dpkg.
 
+Fractions count passed checks out of checks run. The other cells give outcomes.
+
 | Step | 7.0.0-44 | 6.8.0-155 | 6.12.117+deb13 |
 | --- | --- | --- | --- |
-| Phase 0 from a cold boot, stock FRR | 39/39 | 39/39 | 39/39 |
+| Phase 0 checks from a cold boot, stock FRR | 39/39 | 39/39 | 39/39 |
 | Phase 0 integration item, stock FRR | Passed, 4 faults | Passed, 4 faults | Passed, 4 faults |
 | Lab 06 native preflight | Passed | Passed | Refused, `CONFIG_NET_TC_SKB_EXT` not set |
-| Lab 06 native first verification | 87/87 in each round | 85/87 in each round, `mh.lacp` on leaf1 and leaf2 | Not deployed |
-| Lab 06 faults and [strict report](../labs/06-evpn-multihoming/README.md#repeat-the-trials) | 9 of 9 attempts counted | No fault ran, incomplete | No fault ran |
-| Historical stock control, second verification | 83/87 | 83/87 | 83/87 |
+| Lab 06 native first verification checks, each of three rounds | 87/87 | 85/87, `mh.lacp` failed on leaf1 and leaf2 | Not deployed |
+| Lab 06 native fault attempts | 9 | None | None |
+| Lab 06 [strict report](../labs/06-evpn-multihoming/README.md#repeat-the-trials) | Complete, 9 of 9 attempts counted | Incomplete, no attempt counted | No run to report |
+| Historical stock control, second verification checks | 83/87 | 83/87 | 83/87 |
 
 Each cold deployment started with the veth and VXLAN modules unloaded. Preflight reported them as available modules. The integration runs are listed under [kernel comparison](integration-results.md#kernel-comparison).
 
-On 6.8.0-155, `ip` from iproute2 7.3.0 created each attachment bond with `min_links 1 lacp_strict on` and exited successfully. The kernel's reply included `min_links` but not `lacp_strict`. The verifier stops when the option is missing, so the runner never cut a member. All other checks passed in all three rounds, including the forwarding, flood and packet checks. The option controls carrier during [member repair](../images/frr-mh/README.md#member-repair). This experiment did not test repair without it.
+On 6.8.0-155, `ip` from iproute2 7.3.0 created each attachment bond with `min_links 1 lacp_strict on` and exited successfully. The Netlink readback listed `min_links` and had no `lacp_strict` attribute. The verifier stops when the option is missing, so the runner never cut a member. All other checks passed in all three rounds, including the forwarding, flood and packet checks. The option controls carrier during [member repair](../images/frr-mh/README.md#member-repair). No trial on 6.8.0-155 cut or restored a member, so carrier behavior during failure and repair remains untested on that kernel.
 
 On the Debian build, every preflight module check passed. Debian's configuration leaves `CONFIG_NET_TC_SKB_EXT` unset, and the native preflight requires it, so Lab 06 never deployed.
 
@@ -382,7 +385,7 @@ and gact. The native build also uses `cls_fw`, `act_skbedit` and
 and the [bonding driver's `lacp_strict` option](https://www.kernel.org/doc/html/latest/networking/bonding.html).
 The lab sets `min_links 1 lacp_strict on` on the attachment leaves.
 Preflight cannot prove that the kernel understands these options.
-Ubuntu's `6.8.0-155-generic` accepted `lacp_strict` without applying it.
+On Ubuntu's `6.8.0-155-generic` the command with `lacp_strict` succeeded and the Netlink readback omitted the option.
 See [other kernels](#other-kernels).
 `make verify` checks the installed flags, filters, bond settings and packets.
 

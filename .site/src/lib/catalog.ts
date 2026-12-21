@@ -262,7 +262,7 @@ export const REFERENCE = [
     title: 'Evidence',
     docs: [
       { file: 'docs/compatibility.md', blurb: 'The tested stack, how recovery is measured and what each lab’s probes saw.' },
-      { file: 'docs/integration-results.md', blurb: 'Results from four Ubuntu guests and how to repeat the checks.' },
+      { file: 'docs/integration-results.md', blurb: 'Ubuntu VM runs, a kernel comparison and how to repeat the checks.' },
       { file: 'tests/fixtures/README.md', blurb: 'The recorded routes, captures and runs that the offline tests replay.' },
     ],
   },
