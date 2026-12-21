@@ -9,8 +9,7 @@ interface Rule {
   section: Section;
 }
 
-// Each repository document that becomes a page, and where it lives on the site.
-const RULES: Rule[] = [
+const DOC_ROUTES: Rule[] = [
   { pattern: /^labs\/([^/]+)\/README\.md$/, route: (m) => `/labs/${m[1]}/`, section: 'labs' },
   { pattern: /^labs\/([^/]+)\/([^/]+)\.md$/, route: (m) => `/labs/${m[1]}/${m[2]}/`, section: 'labs' },
   { pattern: /^docs\/concepts\/([^/]+)\.md$/, route: (m) => `/concepts/${m[1]}/`, section: 'concepts' },
@@ -22,7 +21,7 @@ const RULES: Rule[] = [
 ];
 
 export function docRoute(file: string): { route: string; section: Section } | null {
-  for (const rule of RULES) {
+  for (const rule of DOC_ROUTES) {
     const m = file.match(rule.pattern);
     if (m) return { route: rule.route(m), section: rule.section };
   }
@@ -33,7 +32,6 @@ export function renderedDocs(): string[] {
   return listRepoFiles(/\.md$/).filter((f) => docRoute(f));
 }
 
-// The start page renders these README sections in place, so links to them stay on the site.
 export const README = 'README.md';
 export const START_SECTIONS = ['read-a-packet', 'prepare-the-host', 'follow-one-path', 'inspect-a-run', 'test-changes'] as const;
 
@@ -51,7 +49,6 @@ export type Target =
 
 export class LinkError extends Error {}
 
-// Resolves a link written in repository Markdown at `from` the way GitHub would, then points it at the site.
 export function resolveLink(from: string, url: string): Target {
   if (/^[a-z][a-z0-9+.-]*:/i.test(url)) return { kind: 'external', url };
   const hash = url.indexOf('#');

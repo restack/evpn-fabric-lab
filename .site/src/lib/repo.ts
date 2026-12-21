@@ -5,7 +5,6 @@ import path from 'node:path';
 export const GITHUB = 'https://github.com/restack/evpn-fabric-lab';
 const BRANCH = 'main';
 
-// astro.config.mjs sets this before any page module loads. Scripts and tests run from .site/.
 export const repoRoot = process.env.EFL_SITE_REPO_ROOT ?? path.resolve(process.cwd(), '..');
 
 export function readRepoFile(file: string): string {
@@ -14,7 +13,6 @@ export function readRepoFile(file: string): string {
 
 let tracked: Set<string> | undefined;
 
-// Pages and source links come from committed files only, so a local scratch file never reaches the site.
 function trackedFiles(): Set<string> {
   tracked ??= new Set(
     execFileSync('git', ['-C', repoRoot, 'ls-files', '-z'], { encoding: 'utf8' }).split('\0').filter(Boolean),

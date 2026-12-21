@@ -1,12 +1,10 @@
-import { markOverflow } from './scroll.ts';
+import { makeScrollingRegionsFocusable } from './scroll.ts';
 
-// Draws the repository's Mermaid flowcharts in the page's own colours. Until Mermaid loads, and if it
-// fails, the reader sees the diagram source. The source stays available under each drawing.
 const figures = [...document.querySelectorAll<HTMLElement>('[data-diagram]')];
-// A wide diagram may shrink this far to fit its column before it scrolls instead. Below it the text is too small.
-const MIN_SCALE = 0.75;
+const MIN_READABLE_SCALE = 0.75;
+const MIN_FULL_SIZE_SCALE = 0.6;
 
-function size(svg: SVGSVGElement, minScale = MIN_SCALE): void {
+function size(svg: SVGSVGElement, minScale = MIN_READABLE_SCALE): void {
   const natural = svg.viewBox.baseVal.width;
   const box = svg.parentElement!;
   const pad = parseFloat(getComputedStyle(box).paddingLeft) * 2;
@@ -15,10 +13,9 @@ function size(svg: SVGSVGElement, minScale = MIN_SCALE): void {
 
 function fit(): void {
   for (const svg of document.querySelectorAll<SVGSVGElement>('.diagram-scroll svg')) size(svg);
-  markOverflow();
+  makeScrollingRegionsFocusable();
 }
 
-// One dialog shows any diagram as large as the window allows. The drawing moves in and back out.
 let viewer: HTMLDialogElement | undefined;
 
 function expand(figure: HTMLElement): void {
@@ -37,8 +34,8 @@ function expand(figure: HTMLElement): void {
   const home = svg.parentElement!;
   body.append(svg);
   viewer.showModal();
-  size(svg, 0.6);
-  markOverflow(viewer);
+  size(svg, MIN_FULL_SIZE_SCALE);
+  makeScrollingRegionsFocusable(viewer);
   viewer.addEventListener(
     'close',
     () => {
@@ -87,10 +84,9 @@ async function draw(): Promise<void> {
     const scroll = figure.querySelector('.diagram-scroll');
     if (!source || !scroll) continue;
     const text = source.textContent ?? '';
-    // A long left-to-right chain is unreadable on a phone. Draw the same nodes and edges top to bottom there.
-    const turned = narrow && /^\s*flowchart\s+(LR|RL)\b/.test(text);
+    const drawTopDown = narrow && /^\s*flowchart\s+(LR|RL)\b/.test(text);
     try {
-      const { svg } = await mermaid.render(`diagram-${i}`, turned ? text.replace(/^(\s*flowchart\s+)(LR|RL)\b/, '$1TB') : text);
+      const { svg } = await mermaid.render(`diagram-${i}`, drawTopDown ? text.replace(/^(\s*flowchart\s+)(LR|RL)\b/, '$1TB') : text);
       scroll.innerHTML = svg;
       const drawn = scroll.querySelector('svg');
       drawn?.removeAttribute('width');
@@ -110,7 +106,7 @@ async function draw(): Promise<void> {
       hint.className = 'scroll-hint';
       hint.textContent = 'Scroll sideways to see the whole diagram.';
       figure.append(hint);
-      if (turned) {
+      if (drawTopDown) {
         const note = document.createElement('p');
         note.className = 'scroll-hint turned';
         note.textContent = 'Drawn top to bottom to fit this screen. The source runs left to right.';

@@ -1,4 +1,3 @@
-// Regression tests against the repository itself: they fail when a document changes in a way the site can no longer show.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { LABS } from '../src/lib/catalog.ts';

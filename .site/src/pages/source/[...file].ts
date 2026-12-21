@@ -3,7 +3,6 @@ import path from 'node:path';
 import { model } from '../../lib/content.ts';
 import { repoRoot } from '../../lib/repo.ts';
 
-// Images that rendered documents embed, served from their repository path.
 export function getStaticPaths() {
   const m = model(import.meta.env.BASE_URL);
   const images = new Set([...m.docs.values(), m.readme].flatMap((d) => d.images));

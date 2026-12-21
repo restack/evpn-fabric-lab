@@ -1,5 +1,5 @@
 ---
-import CodeBlock from '../components/CodeBlock.astro';
+import CuratedCode from '../components/CuratedCode.astro';
 import DocLayout from '../layouts/DocLayout.astro';
 import { MAKE_TARGETS, model } from '../lib/content.ts';
 import { sectionHeadingHtml } from '../lib/markdown.ts';
@@ -90,7 +90,7 @@ const optional = [
 
     <Fragment set:html={heading('get-the-source')} />
     <p>Every command on this site runs from the root of a checkout.</p>
-    <CodeBlock code={clone} />
+    <CuratedCode code={clone} />
     <p><code>tcpdump</code> reads the saved packet captures. Python 3.11 or newer runs the offline tests. Neither needs Docker.</p>
 
     <Fragment set:html={heading('before-you-go-live')} />

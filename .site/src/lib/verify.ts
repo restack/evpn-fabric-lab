@@ -1,11 +1,7 @@
-// Checks on the built site. Pure functions over the files in dist/, so the tests can feed them small pages.
-
 export interface Built {
   base: string;
-  // Route such as /labs/01-l3-clos/ mapped to its HTML.
-  pages: Map<string, string>;
-  // Every file in dist/, as a path from the site root such as /_astro/x.css.
-  files: Set<string>;
+  htmlByRoute: Map<string, string>;
+  distPaths: Set<string>;
   styles: Map<string, string>;
   tracked: (path: string) => boolean;
   github: string;
@@ -31,7 +27,7 @@ export function checkLinks(site: Built): string[] {
   const problems: string[] = [];
   const idCache = new Map<string, Set<string>>();
   const idsOf = (route: string) => {
-    if (!idCache.has(route)) idCache.set(route, ids(site.pages.get(route) ?? ''));
+    if (!idCache.has(route)) idCache.set(route, ids(site.htmlByRoute.get(route) ?? ''));
     return idCache.get(route)!;
   };
   const sourcePrefix = new RegExp(`^${site.github.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/(?:blob|tree)/main/([^#]+)`);
@@ -42,14 +38,14 @@ export function checkLinks(site: Built): string[] {
     const [path, anchor] = decode(url).slice(base.length).split('#');
     const route = path.split('?')[0];
     if (route.endsWith('/')) {
-      if (!site.pages.has(route)) return problems.push(`${from}: ${url} has no page`);
+      if (!site.htmlByRoute.has(route)) return problems.push(`${from}: ${url} has no page`);
       if (anchor && !idsOf(route).has(anchor)) problems.push(`${from}: ${url} has no #${anchor}`);
-    } else if (!site.files.has(route)) {
+    } else if (!site.distPaths.has(route)) {
       problems.push(`${from}: ${url} is not a built file`);
     }
   };
 
-  for (const [route, html] of site.pages) {
+  for (const [route, html] of site.htmlByRoute) {
     for (const [, raw] of html.matchAll(ATTR)) {
       const url = decode(raw);
       if (url.startsWith('#')) {
@@ -74,7 +70,6 @@ export function checkLinks(site: Built): string[] {
   return problems;
 }
 
-// Every fenced block in the source must reach the page unchanged, so a copied command is the command in Git.
 export function checkCode(route: string, html: string, expected: { lang: string | null; value: string }[]): string[] {
   const shown = [
     ...[...html.matchAll(/<figure class="code"(?![^>]*data-curated)[^>]*>[\s\S]*?<code[^>]*>([\s\S]*?)<\/code>/g)].map((m) => ({ mermaid: false, text: decode(m[1]) })),

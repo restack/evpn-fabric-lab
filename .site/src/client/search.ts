@@ -1,4 +1,3 @@
-// Topic search over page titles, section headings and lab questions. The index loads on first open.
 interface Entry {
   t: string;
   u: string;

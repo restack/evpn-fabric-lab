@@ -7,8 +7,8 @@ const GITHUB = 'https://github.com/restack/evpn-fabric-lab';
 function site(pages: Record<string, string>, base = '/sub/', extra: Partial<Built> = {}): Built {
   return {
     base,
-    pages: new Map(Object.entries(pages)),
-    files: new Set(['/_astro/a.css', '/favicon.svg']),
+    htmlByRoute: new Map(Object.entries(pages)),
+    distPaths: new Set(['/_astro/a.css', '/favicon.svg']),
     styles: new Map(),
     tracked: (p) => p === 'README.md',
     github: GITHUB,

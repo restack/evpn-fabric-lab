@@ -35,8 +35,6 @@ export interface Model {
 
 const cache = new Map<string, Model>();
 
-// Everything a page needs, checked against the repository once per build: lab directories, CLI selections,
-// concept files, reference documents, make targets and every anchor the teaching layer points into.
 export function model(base: string): Model {
   let m = cache.get(base);
   if (!m) {
@@ -123,7 +121,6 @@ function build(base: string): Model {
     link,
   };
 
-  // A link from a curated page into a rendered document. A missing page or heading stops the build.
   function link(file: string, anchor?: string): string {
     const doc = docOf(file);
     if (!doc) throw new Error(`${file} is not rendered on the site`);
@@ -133,7 +130,6 @@ function build(base: string): Model {
   }
 }
 
-// One line per target in the root Makefile's .PHONY list, in its order.
 export const MAKE_TARGETS: Record<string, string> = {
   help: 'List the targets, every LAB name and each lab’s SCENARIO names.',
   'test-static': 'Run the offline unit suite. No Docker needed.',
@@ -155,8 +151,6 @@ export function makeTargets(): string[] {
   return phony[1].trim().split(/\s+/);
 }
 
-
-// The pinned versions a reader will install, read from versions.env.
 export function pinnedStack(): { name: string; version: string }[] {
   const env = readRepoFile('versions.env');
   const pin = (pattern: RegExp, name: string) => {

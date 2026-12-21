@@ -1,6 +1,3 @@
-// The teaching layer over the repository: one ordered entry per directory under labs/.
-// Procedures stay in each lab's README. These entries frame them and point into them.
-
 export const CONCEPTS = [
   { id: 'underlay-overlay', short: 'Underlay and overlay' },
   { id: 'vxlan', short: 'VXLAN tunnels' },
@@ -26,7 +23,6 @@ export const STAGES = [
 
 export type StageId = (typeof STAGES)[number]['id'];
 
-// A place in a repository document. `doc` defaults to the lab's own README.
 export interface Ref {
   doc?: string;
   anchor?: string;
@@ -257,7 +253,6 @@ export function refDoc(lab: Lab, ref: Ref): string {
   return ref.doc ?? labReadme(lab);
 }
 
-// Reference pages, grouped for the index. Every rendered document outside labs/ and concepts/ belongs to one group.
 export const REFERENCE = [
   {
     title: 'Set up a host',

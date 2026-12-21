@@ -1,7 +1,7 @@
 ---
 import { STAGES } from '../lib/catalog.ts';
 import { model } from '../lib/content.ts';
-import { pageTitle } from '../lib/search.ts';
+import { withoutLabPrefix } from '../lib/search.ts';
 
 interface Props {
   level?: 2 | 3;
@@ -28,7 +28,7 @@ const faults = (n: number) => (n === 0 ? 'no faults' : n === 1 ? '1 fault' : `${
                 <span class="num mono" aria-hidden="true">{lab.number}</span>
                 <span class="body">
                   <span class="short">{lab.number === '00' ? 'Phase 0' : `Lab ${lab.number}`} · {lab.short}</span>
-                  <span class="title">{pageTitle(lab.doc.title)}</span>
+                  <span class="title">{withoutLabPrefix(lab.doc.title)}</span>
                   <span class="question">{lab.question}</span>
                 </span>
                 <span class="meta">

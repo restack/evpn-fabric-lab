@@ -1,4 +1,3 @@
-// Marks the contents entry for the section being read.
 const links = [...document.querySelectorAll<HTMLAnchorElement>('[data-toc] a[href^="#"]')];
 
 if (links.length) {

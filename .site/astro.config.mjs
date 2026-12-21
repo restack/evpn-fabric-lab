@@ -2,11 +2,8 @@ import { defineConfig } from 'astro/config';
 import { fileURLToPath } from 'node:url';
 import { siteBase } from './src/lib/base.ts';
 
-// Page modules read repository files from here at build time.
 process.env.EFL_SITE_REPO_ROOT ??= fileURLToPath(new URL('..', import.meta.url));
 
-// SITE_BASE serves the site under a path such as /evpn-fabric-lab/. SITE_URL is optional and only adds
-// absolute canonical URLs; nothing else assumes a domain.
 const base = siteBase(process.env.SITE_BASE);
 
 export default defineConfig({

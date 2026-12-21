@@ -42,7 +42,7 @@ export interface RenderedDoc {
 }
 
 const parser = unified().use(remarkParse).use(remarkGfm);
-const toHtml = unified().use(remarkRehype).use(rehypeEnhance).use(rehypeStringify);
+const toHtml = unified().use(remarkRehype).use(rehypeReadingBlocks).use(rehypeStringify);
 
 export function parseMarkdown(text: string): Root {
   return parser.parse(text);
@@ -131,7 +131,7 @@ export function renderMarkdown(file: string, text: string, base: string): Render
         code.push({ lang: node.lang ?? null, value: node.value });
         break;
       case 'html':
-        // GitHub tables need <br> for a line break inside a cell. Any other HTML is a mistake to surface.
+        // GitHub tables need <br> for a line break inside a cell.
         if (!/^<br\s*\/?>$/i.test(node.value)) throw new Error(`${file}: raw HTML is not rendered on the site: ${node.value.slice(0, 60)}`);
         (node as unknown as { type: string }).type = 'break';
         break;
@@ -186,15 +186,13 @@ function textOf(node: HastContent | ElementContent): string {
   return 'children' in node ? node.children.map((c) => textOf(c as ElementContent)).join('') : '';
 }
 
-// Turns plain Markdown HTML into the site's reading components: section links on headings,
-// scrollable tables, copyable code and diagrams that the browser draws from their source.
-function rehypeEnhance() {
+function rehypeReadingBlocks() {
   return (tree: HastRoot) => {
-    tree.children = tree.children.map((node) => enhance(node));
+    tree.children = tree.children.map((node) => readingBlock(node));
   };
 }
 
-function enhance(node: HastContent): HastContent {
+function readingBlock(node: HastContent): HastContent {
   if (node.type !== 'element') return node;
   if (/^h[2-4]$/.test(node.tagName) && node.properties.id) {
     const id = String(node.properties.id);
@@ -225,6 +223,6 @@ function enhance(node: HastContent): HastContent {
       el('pre', { className: ['scroll'] }, node.children),
     ]);
   }
-  node.children = node.children.map((c) => enhance(c as HastContent) as ElementContent);
+  node.children = node.children.map((c) => readingBlock(c as HastContent) as ElementContent);
   return node;
 }

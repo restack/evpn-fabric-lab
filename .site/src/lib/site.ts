@@ -9,7 +9,6 @@ export interface SiteDocs {
 
 const cache = new Map<string, SiteDocs>();
 
-// Renders every repository document once per base path and proves that each link and anchor in them lands.
 export function siteDocs(base: string): SiteDocs {
   let site = cache.get(base);
   if (!site) {

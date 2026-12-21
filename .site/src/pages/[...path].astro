@@ -7,7 +7,7 @@ import { STAGES } from '../lib/catalog.ts';
 import { model } from '../lib/content.ts';
 import { sourceUrl } from '../lib/repo.ts';
 import { docRoute } from '../lib/routes.ts';
-import { labLabel, pageTitle } from '../lib/search.ts';
+import { labLabel, withoutLabPrefix } from '../lib/search.ts';
 
 export function getStaticPaths() {
   const m = model(import.meta.env.BASE_URL);
@@ -41,16 +41,16 @@ if (lab) {
   crumbs = [{ href: m.href('/labs/'), label: 'Labs' }];
   if (isLabGuide) {
     eyebrow = `${labLabel(lab)} · ${stage.title}`;
-    title = pageTitle(doc.title);
+    title = withoutLabPrefix(doc.title);
     lead = lab.question;
     const p = m.labs[i - 1];
     const n = m.labs[i + 1];
-    prev = p && { href: m.href(p.route), label: labLabel(p), title: pageTitle(p.doc.title) };
-    next = n && { href: m.href(n.route), label: labLabel(n), title: pageTitle(n.doc.title) };
+    prev = p && { href: m.href(p.route), label: labLabel(p), title: withoutLabPrefix(p.doc.title) };
+    next = n && { href: m.href(n.route), label: labLabel(n), title: withoutLabPrefix(n.doc.title) };
   } else {
     crumbs.push({ href: m.href(lab.route), label: `${labLabel(lab)} · ${lab.short}` });
     eyebrow = `${labLabel(lab)} · Evidence`;
-    prev = { href: m.href(lab.route), label: labLabel(lab), title: pageTitle(lab.doc.title) };
+    prev = { href: m.href(lab.route), label: labLabel(lab), title: withoutLabPrefix(lab.doc.title) };
   }
   rail = {
     title: 'Labs',

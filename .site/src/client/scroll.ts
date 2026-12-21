@@ -1,5 +1,4 @@
-// A region that scrolls sideways needs a tab stop so keyboard users can scroll it. One that fits does not.
-export function markOverflow(root: ParentNode = document): void {
+export function makeScrollingRegionsFocusable(root: ParentNode = document): void {
   for (const el of root.querySelectorAll<HTMLElement>('.scroll')) {
     const overflows = el.scrollWidth > el.clientWidth + 1;
     if (overflows) el.setAttribute('tabindex', '0');
@@ -8,11 +7,10 @@ export function markOverflow(root: ParentNode = document): void {
   }
 }
 
-markOverflow();
-// Web fonts change text widths after the first layout.
-void document.fonts?.ready.then(() => markOverflow());
+makeScrollingRegionsFocusable();
+void document.fonts?.ready.then(() => makeScrollingRegionsFocusable());
 let frame = 0;
 addEventListener('resize', () => {
   cancelAnimationFrame(frame);
-  frame = requestAnimationFrame(() => markOverflow());
+  frame = requestAnimationFrame(() => makeScrollingRegionsFocusable());
 });

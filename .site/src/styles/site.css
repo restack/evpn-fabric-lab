@@ -115,7 +115,6 @@ svg {
   padding-inline: var(--gutter);
 }
 
-/* The uppercase mono label above a page or section. One per section. */
 .eyebrow {
   display: inline-flex;
   align-items: center;
@@ -203,15 +202,12 @@ svg {
   font-family: var(--restack-font-family-mono);
 }
 
-/* Scroll regions get a tab stop only while they overflow (src/client/scroll.ts). */
 .scroll {
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scrollbar-color: var(--restack-color-border-strong) transparent;
   scrollbar-width: thin;
 }
-
-/* Rendered repository Markdown */
 
 .prose {
   font-size: 1rem;
@@ -337,7 +333,6 @@ svg {
   border-top: 1px solid var(--restack-color-border-subtle);
 }
 
-/* Tables */
 .table-scroll {
   margin-block: 1.25rem 1.5rem;
   border: 1px solid var(--restack-color-border);
@@ -394,7 +389,6 @@ svg {
   overflow-wrap: normal;
 }
 
-/* Code */
 .code {
   margin: 1.25rem 0 1.5rem;
   border: 1px solid var(--restack-color-border);
@@ -468,7 +462,6 @@ svg {
   color: var(--restack-color-text-secondary);
 }
 
-/* Diagrams drawn from the repository's Mermaid source */
 .diagram {
   margin: 1.5rem 0;
   border: 1px solid var(--restack-color-border);
@@ -573,9 +566,8 @@ svg {
   display: block;
 }
 
-/* A short duration here would give every element a transition on every property, since transition-property
-   defaults to all. Code that styles an element and measures it at once, as Mermaid does, would then read
-   the old size. Turning motion off outright keeps measurements exact. */
+/* transition-property defaults to all, so a short duration would still animate every property, and Mermaid,
+   which measures labels as soon as it styles them, would read their old size. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

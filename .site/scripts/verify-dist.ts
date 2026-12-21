@@ -1,4 +1,3 @@
-// Runs after `astro build`: proves the built site against the repository. Exits 1 with a list of problems.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -37,14 +36,12 @@ for (const f of files) {
 }
 
 const problems: string[] = [];
-problems.push(...checkLinks({ base, pages, files: new Set(files), styles, tracked: (p) => repoEntry(p) !== null, github: GITHUB }));
+problems.push(...checkLinks({ base, htmlByRoute: pages, distPaths: new Set(files), styles, tracked: (p) => repoEntry(p) !== null, github: GITHUB }));
 
-// Search results are links too.
 const index = JSON.parse(readFileSync(path.join(dist, 'search.json'), 'utf8')) as { u: string }[];
 const searchPage = `<html>${index.map((e) => `<a href="${e.u}"></a>`).join('')}</html>`;
-problems.push(...checkLinks({ base, pages: new Map([...pages, ['/search.json', searchPage]]), files: new Set(files), styles: new Map(), tracked: () => true, github: GITHUB }).filter((p) => p.startsWith('/search.json')));
+problems.push(...checkLinks({ base, htmlByRoute: new Map([...pages, ['/search.json', searchPage]]), distPaths: new Set(files), styles: new Map(), tracked: () => true, github: GITHUB }).filter((p) => p.startsWith('/search.json')));
 
-// Each lab directory and each rendered document has a page, and its code reaches the page unchanged.
 const wanted = new Map(renderedDocs().map((f) => [docRoute(f)!.route, f]));
 for (const lab of LABS) if (!pages.has(`/labs/${lab.id}/`)) problems.push(`labs/${lab.id} has no page`);
 for (const [route, file] of wanted) {
@@ -56,13 +53,9 @@ for (const [route, file] of wanted) {
   problems.push(...checkCode(route, html, fences([parseMarkdown(readRepoFile(file))])));
 }
 
-// The start page shows these README sections in full.
 const startSections = sourceSections(parseMarkdown(readRepoFile(README))).filter((s) => (START_SECTIONS as readonly string[]).includes(s.id));
 problems.push(...checkCode('/start/', pages.get('/start/') ?? '', fences(startSections.flatMap((s) => s.nodes))));
 
-// Nothing from the build machine reaches the site or its sources: the checkout path, the home directory and
-// the Git identity. EFL_SITE_PRIVATE_TERMS can name a file outside the repository with more terms, one per line,
-// so the list of private names never has to be written into the repository itself.
 const forbidden = [repoRoot.replace(/\/$/, ''), homedir()];
 if (process.env.EFL_SITE_PRIVATE_TERMS) {
   forbidden.push(...readFileSync(process.env.EFL_SITE_PRIVATE_TERMS, 'utf8').split('\n').map((t) => t.trim()).filter(Boolean));

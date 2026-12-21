@@ -15,8 +15,7 @@ export function labLabel(lab: Pick<Lab, 'number'>): string {
   return lab.number === '00' ? 'Phase 0' : `Lab ${lab.number}`;
 }
 
-// "Lab 01 · Keep a VTEP loopback reachable" reads as "Keep a VTEP loopback reachable" under a Lab 01 label.
-export function pageTitle(title: string): string {
+export function withoutLabPrefix(title: string): string {
   return title.replace(/^(Lab \d+|Phase 0)\s*[·.]\s*/, '');
 }
 
@@ -37,7 +36,7 @@ export function searchIndex(m: Model): Entry[] {
 
   for (const lab of m.labs) {
     const s = labLabel(lab);
-    const title = pageTitle(lab.doc.title);
+    const title = withoutLabPrefix(lab.doc.title);
     out.push({ t: title, u: m.href(lab.route), s, x: lab.question });
     for (const run of lab.runs) {
       for (const scenario of run.scenarios) {
