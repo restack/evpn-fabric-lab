@@ -18,6 +18,14 @@ npm run dev       # live reload while editing
 
 `npm run dev` reloads the site's own code as you edit it. It does not watch repository Markdown, the inventory, `versions.env` or `scripts/runtime.py`, so restart it or rebuild after you change those. When Astro runs the dev server in the background, `npx astro dev stop` in `.site` stops it.
 
+## Deploy to Cloudflare Pages
+
+[GitHub Actions](../.github/workflows/static.yml) runs `make test-static` and `make site` on pull requests and pushes to `main`. Pull requests stop after the checks. On a push to `main`, both checks must pass before Wrangler uploads the verified `.site/dist/` artifact to the `evpn-fabric-lab` Pages project at [evpn.restack.tech](https://evpn.restack.tech/).
+
+The `cloudflare-pages` GitHub environment allows deployments from the `main` branch only. It holds `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. To rotate the token, create an account token with only **Pages Write**, replace the environment secret and verify a deployment before revoking the old token.
+
+If an upload fails, rerun the failed job while the commit is still at the tip of `main`. The build artifact expires after seven days. After that, rerun all jobs on the latest commit.
+
 ## Serve under a path
 
 The site assumes no domain. Set `SITE_BASE` to serve it under a path, and use the same value for the preview. `SITE_URL` is optional and only adds canonical links.
