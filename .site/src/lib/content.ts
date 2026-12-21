@@ -1,6 +1,6 @@
 import { CONCEPTS, LABS, REFERENCE, labReadme, refDoc, type Lab, type Ref } from './catalog.ts';
 import type { RenderedDoc } from './markdown.ts';
-import { labSelections } from './registry.ts';
+import { runnerScenarios } from './registry.ts';
 import { README, START_SECTIONS, docRoute, renderedDocs, withBase } from './routes.ts';
 import { siteDocs } from './site.ts';
 import { listRepoFiles, readRepoFile } from './repo.ts';
@@ -56,7 +56,7 @@ function build(base: string): Model {
   const ids = LABS.map((l) => l.id);
   if (dirs.join() !== ids.join()) problems.push(`catalog labs [${ids}] differ from labs/ directories [${dirs}]`);
 
-  const registry = new Map(labSelections().map((s) => [s.lab, s.scenarios]));
+  const registry = runnerScenarios();
   const listed = LABS.flatMap((l) => l.selections.map((s) => s.lab));
   for (const name of registry.keys()) if (!listed.includes(name)) problems.push(`LAB=${name} from scripts/runtime.py has no catalog entry`);
   for (const name of listed) if (!registry.has(name)) problems.push(`catalog LAB=${name} is not in scripts/runtime.py`);

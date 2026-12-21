@@ -16,6 +16,8 @@ test('the catalog, the CLI selections and every anchor match the repository', ()
   const selections = m.labs.flatMap((l) => l.runs);
   assert.equal(selections.length, 13);
   assert.equal(selections.reduce((n, r) => n + r.scenarios.length, 0), 37);
+  assert.equal(selections.find((r) => r.lab === '00-compatibility')!.scenarios.length, 4);
+  assert.deepEqual(selections.filter((r) => !r.scenarios.length).map((r) => r.lab), ['04-irb-stretched', '05-multi-tenancy-stretched']);
   assert.ok(m.labs.find((l) => l.id === '06-evpn-multihoming')!.supporting.some((s) => s.file.endsWith('assisted-measurements.md')));
 });
 
