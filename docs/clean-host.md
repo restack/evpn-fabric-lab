@@ -2,13 +2,14 @@
 
 For the [offline exercises](../README.md#read-a-packet), skip Docker, Containerlab and Kubernetes. The following setup is for **live deployments** on a dedicated Ubuntu 24.04 amd64 guest. It grants the lab account administrative control over the guest. Use a trusted checkout and keep unrelated Docker workloads off this machine.
 
-Three guests started from the same [Ubuntu Server cloud image](https://cloud-images.ubuntu.com/releases/24.04/release/) on one KVM host. Each booted its own kernel and started without Docker, Containerlab or the Python environment. The table gives the sizes used for the [suite runs](integration-results.md#ubuntu-vm-runs).
+All four guests started from the same [Ubuntu Server cloud image](https://cloud-images.ubuntu.com/releases/24.04/release/) on one KVM host. Each booted its own kernel and started without Docker, Containerlab or the Python environment. The table gives the sizes used for the [suite runs](integration-results.md#ubuntu-vm-runs).
 
 | Guest | Virtual CPUs | RAM | Disk | Suite |
 | --- | ---: | ---: | ---: | --- |
 | A | 8 | 14 GiB | 60 GiB | Full |
 | B | 4 | 8 GiB | 32 GiB | Default, without Kubernetes tools |
 | C | 8 | 14 GiB | 60 GiB | Full, independent installation |
+| D | 8 | 14 GiB | 60 GiB | Full, [verifier regression](integration-results.md#verifier-regression) |
 
 ## Install the host tools
 
@@ -120,7 +121,7 @@ The captured ping used leaf1 `eth2`. The runner took down the opposite end, spin
 | Link down | `10.0.0.0` | 21/21 | 0 |
 | Repair | Both returned | 86/98 | 12 |
 
-The [README experiment](../README.md#follow-one-path) produced the same packet counts on all three guests. In each run the route showed both next hops more than a second before replies resumed consistently. Times below start at the repair command. One send time per repair window was estimated. See [how the probe clock works](compatibility.md#how-recovery-is-measured) before comparing trials.
+The [README experiment](../README.md#follow-one-path) produced the same packet counts on guests A, B and C. In each run the route showed both next hops more than a second before replies resumed consistently. Times below start at the repair command. One send time per repair window was estimated. See [how the probe clock works](compatibility.md#how-recovery-is-measured) before comparing trials.
 
 | Guest | Run ID | First poll with both next hops | First sustained reply |
 | --- | --- | ---: | ---: |
@@ -140,11 +141,11 @@ jq '.events[] | select(.phase == "inject") | .checks[]
 
 ## Compare image IDs
 
-The regular image builds on the three guests produced matching platform manifests and image configurations. The [BuildKit attestation manifests](https://docs.docker.com/build/metadata/attestations/) differed, so Docker reported different image index digests. Keep the local image ID with each run. Compare the platform manifest and the base pins when comparing builds across hosts.
+The regular image builds on A, B and C produced matching platform manifests and image configurations. The [BuildKit attestation manifests](https://docs.docker.com/build/metadata/attestations/) differed, so Docker reported different image index digests. Keep the local image ID with each run. Compare the platform manifest and the base pins when comparing builds across hosts.
 
 | Image | Platform SHA-256 prefix | Index A | Index B | Index C |
 | --- | --- | --- | --- | --- |
 | Host | `8943e8e5d4c2` | `c37a9f83ee90` | `bab8aa623fd6` | `0723d002986f` |
 | FRR | `79a518e7f11b` | `67c783b0819a` | `69a9fae2e816` | `7d170c4fd8b2` |
 
-The table uses the first `make build-images` on each guest. Building Lab 06 also rebuilds both regular tags. Read the image ID from the running container's collection when identifying a later deployment.
+The table uses the first `make build-images` on each of these guests. Building Lab 06 also rebuilds both regular tags. Read the image ID from the running container's collection when identifying a later deployment.

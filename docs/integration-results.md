@@ -22,7 +22,7 @@ To replay the [Service experiments](../tests/fixtures/README.md#kubernetes) and 
 
 ## Ubuntu VM runs
 
-The [three guests](clean-host.md) ran Ubuntu 24.04.5 with Linux `7.0.0-44-generic`, Python 3.12.3, Docker Engine 29.9.2 and Containerlab 0.78.0. They ran on one physical machine with the same kernel release, not on hosted CI. These runs test repeatable installation and forwarding on that stack.
+The [four guests](clean-host.md) ran Ubuntu 24.04.5 with Linux `7.0.0-44-generic`, Python 3.12.3, Docker Engine 29.9.2 and Containerlab 0.78.0. All four VMs shared one physical machine and kernel release. GitHub Actions runs the offline checks separately.
 
 | Guest | Revision | Command | Items | Deployments | Faults | Checks |
 | --- | --- | --- | --- | ---: | ---: | ---: |
@@ -30,12 +30,25 @@ The [three guests](clean-host.md) ran Ubuntu 24.04.5 with Linux `7.0.0-44-generi
 | B | runtime of `8b0ec75` | `make test-integration` | 11 passed, 6 failed, 1 skipped | 26 | | |
 | B | `4d8bb84` | `make test-integration` | 17 passed, 1 skipped | 30 | 54 | 14,393 |
 | C | `ba43da9` | `EFL_BFD=1 EFL_KUBERNETES=1 make test-integration` | 19 passed | 33 | 69 | 19,182 |
+| D | `ffd3d4a` | `EFL_BFD=1 EFL_KUBERNETES=1 make test-integration` | 19 passed | 33 | 69 | 19,182 |
 
-In both B batches the skipped item was Lab 08, which runs only with `EFL_KUBERNETES=1`. B had no Kubernetes tools for its second batch. Without `EFL_BFD=1` the suite also leaves out the BFD variant of Lab 07, so B collected 18 items and C collected 19. Each check total includes the 29 checks from the third-VTEP experiment. Every deployment in the two passing batches ended down with no added or removed host veths and no leftover containers. A second pass replayed the saved evidence and checked the inputs and cleanup.
+In both B batches the skipped item was Lab 08, which runs only with `EFL_KUBERNETES=1`. B had no Kubernetes tools for its second batch. Without `EFL_BFD=1` the suite also leaves out the BFD variant of Lab 07, so B collected 18 items. C and D each collected 19.
 
-In each of those batches all nine native Lab 06 trials passed. The runner chose control address `192.168.10.25` on B and `192.168.10.24` on C. The caveats on transitions in the [Lab 06](../labs/06-evpn-multihoming/measurements.md) and [Lab 07](../labs/07-failure-convergence/measurements.md) measurements still apply.
+Each check total includes the 29 checks from the third-VTEP experiment. Every deployment in the three passing batches ended down with no added or removed host veths and no leftover containers. A second pass replayed the saved evidence and checked the inputs and cleanup.
+
+The passing batches on B and C each included nine native Lab 06 trials. The runner chose control address `192.168.10.25` on B and `192.168.10.24` on C. The caveats on transitions in the [Lab 06](../labs/06-evpn-multihoming/measurements.md) and [Lab 07](../labs/07-failure-convergence/measurements.md) measurements still apply.
 
 The only runtime change from `ba43da9` to `4d8bb84` is the order of Lab 07 capture copies during replay. No full live run used `4d8bb84`. At that revision, replay rechecked all 27 Lab 07 fault attempts from B and all 37 from C against the unmodified original evidence. Each convergence report matched the original report from the same batch. The offline tests at `4d8bb84` passed 4,546 tests on each of Python 3.11, 3.12 and 3.13.
+
+### Verifier regression
+
+Guest D ran the full suite at [`ffd3d4a`](https://github.com/restack/evpn-fabric-lab/commit/ffd3d4ad72c052fbd65407ed8ca8aac5fa8dfaa4). We replayed the three cases below offline. The verifiers at [`feb5940`](https://github.com/restack/evpn-fabric-lab/commit/feb59403733393fae81f1e3ab1bb5494822b26eb) and `ffd3d4a` both accepted the original evidence. Only `feb5940` accepted the altered copies. The table counts live checks only.
+
+- **Lab 01.** In `it6f14998389`, all 21 probes during the active uplink cut received replies. During repair, 12 of 98 probes were lost. Sustained replies resumed after 1.324 s. One send time was estimated. Delaying the recorded probes and repair by 5 s from injection onward preserved all 21 replies. The [probe check](../scripts/fault_probe.py) rejected the gap in coverage.
+- **Lab 04.** Across eight capture windows, each of the 22 [pinned requests](../scripts/verify_irb_wire.py) appeared once on its intended uplink. Eleven replies used the other uplink. In `it47dd4cf331`, the request left `leaf1` on `eth2` and the reply returned on `eth1`. Substituting that reply for the request on `eth2` caused the check to fail.
+- **Lab 06.** The [strict native report](../labs/06-evpn-multihoming/README.md#repeat-the-trials) counted all nine trials. In `it566efba5c7` and the other two fault runs, the final post check and the router snapshot shared the same second. The timestamps cannot show their order within that second. We moved the snapshot time one second earlier in each run, one run at a time. Each time, the report excluded just that run's three trials and marked the batch incomplete.
+
+Lab 07 uses the same uplink check as Lab 04. All 312 requests appeared on the intended uplinks across 156 capture windows. The [convergence report](../labs/07-failure-convergence/README.md) replayed all 27 core trials and ten silent-link trials (five per BFD setting) without exclusions.
 
 ### First attempts
 
