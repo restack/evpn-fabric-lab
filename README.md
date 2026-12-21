@@ -100,7 +100,7 @@ For the control plane, [trace EVPN route Types 1–5](docs/concepts/evpn-route-t
 
 ## Test changes
 
-`make test-static` runs the [offline CI suite](.github/workflows/static.yml). For the live suite, keep other Docker workloads idle. The teardown test compares host veth interfaces before and after each deployment.
+`make test-static` runs the offline suite with your local Python interpreter. [GitHub Actions](.github/workflows/static.yml) runs it on Python 3.11, 3.12 and 3.13. For the live suite, keep other Docker workloads idle. The teardown test compares host veth interfaces before and after each deployment.
 
 ```bash
 make build-images \

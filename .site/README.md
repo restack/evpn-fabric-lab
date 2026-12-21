@@ -20,7 +20,7 @@ npm run dev       # live reload while editing
 
 ## Deploy to Cloudflare Pages
 
-[GitHub Actions](../.github/workflows/static.yml) runs `make test-static` and `make site` on pull requests and pushes to `main`. Pull requests stop after the checks. On a push to `main`, both checks must pass before Wrangler uploads the verified `.site/dist/` artifact to the `evpn-fabric-lab` Pages project at [evpn.restack.tech](https://evpn.restack.tech/).
+[GitHub Actions](../.github/workflows/static.yml) runs `make test-static` on Python 3.11, 3.12 and 3.13 and builds the site once with `make site`. Each Python version finishes even if another fails. Pull requests stop after the checks. On a push to `main`, all three test jobs and the site build must pass before Wrangler uploads the verified `.site/dist/` artifact to the `evpn-fabric-lab` Pages project at [evpn.restack.tech](https://evpn.restack.tech/).
 
 The `cloudflare-pages` GitHub environment allows deployments from the `main` branch only. It holds `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. To rotate the token, create an account token with only **Pages Write**, replace the environment secret and verify a deployment before revoking the old token.
 
