@@ -46,6 +46,8 @@ In [Lab 02's paired captures](concepts/vxlan.md#follow-one-packet-through-the-fa
 
 The [fault runner](../scripts/fault.py) starts a source-bound numbered ping at a nominal 100 ms interval. It needs 20 consecutive replies before injection. The reply deadline is one second. Commands record start and end on the host monotonic clock. [Probe analysis](../scripts/fault_probe.py) maps ping's wall-clock stamps onto that clock, reconstructs send times using RTT and outstanding-probe reports, and flags interpolated sends. A change in clock offset above 50 ms invalidates the timing check.
 
+When a ping log must show continuous forwarding or recovery on a surviving path, a pause longer than one reply deadline between observed sends fails the fault or repair window. The check spans the phase boundary and covers the end of the window. Interpolated sends cannot fill the pause. Look for `probe_gap` in the result. The runner records missing observations separately from packet loss. Deliberate outages can stall transmission during ARP resolution and use the silence test below.
+
 - For a single link or spine failure, the first reply in a recovery streak of at least three must arrive within three seconds of starting injection. The surviving path must carry sustained traffic before repair. If bringing the link back causes a second gap, the same three-second limit applies from the start of repair.
 - With both uplinks down, the runner allows one second to settle, then requires silence, a failed route lookup, no escaping packet and a working control from a spine. Recovery starts at repair. The restoration budget is 60 seconds.
 - With one EVPN session shut, the host stream must show no loss. The surviving RR supplies the route while both IPv4 next hops remain installed.

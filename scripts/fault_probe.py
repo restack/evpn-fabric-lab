@@ -5,6 +5,7 @@ import re
 import subprocess
 import time
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Required, TypedDict, get_args
 
@@ -132,7 +133,8 @@ def _trailing(probes: list[Probe], ok: bool) -> list[Probe]:
     return run
 
 
-def window(done: list[Probe], lo: float, hi: float, origin: float, *, measure_recovery: bool = False) -> dict:
+def window(done: list[Probe], lo: float, hi: float, origin: float, *,
+           measure_recovery: bool = False, check_spacing: bool = False) -> dict:
     earlier = [p for p in done if p.sent_monotonic < lo]
     ps = [p for p in done if lo <= p.sent_monotonic < hi]
     lost = [p for p in ps if not p.ok]
@@ -165,6 +167,13 @@ def window(done: list[Probe], lo: float, hi: float, origin: float, *, measure_re
     }
     if measure_recovery:
         result["recovery_s"] = recovered.sent_monotonic + recovered.rtt_s - lo if recovered else None
+    if check_spacing:
+        previous = next((p.sent_monotonic for p in reversed(earlier) if not p.sent_interpolated), lo)
+        sends = [previous, *(p.sent_monotonic for p in ps if not p.sent_interpolated), hi]
+        for left, right in pairwise(sends):
+            if right < left or right > left + REPLY_DEADLINE_S:
+                result["probe_gap"] = {"from_s": left - origin, "to_s": right - origin, "duration_s": right - left}
+                break
     return result
 
 
@@ -181,7 +190,7 @@ def _ranges(seqs: list[int]) -> list[list[int]]:
 def _judge(win: dict, bound: float, lossless: bool) -> bool:
     rec = win["recovery_s"]
     within = win["gap_seqs"] is None or rec is not None and rec <= bound
-    return win["tail_streak"] >= SUSTAINED_REPLIES and within and not (lossless and win["lost"])
+    return "probe_gap" not in win and win["tail_streak"] >= SUSTAINED_REPLIES and within and not (lossless and win["lost"])
 
 
 def assess(probes: list[Probe], marks: Marks, expect: Outcome, *,
@@ -207,7 +216,9 @@ def assess(probes: list[Probe], marks: Marks, expect: Outcome, *,
     lossless = expect == "uninterrupted"
     bound = RECOVERY_BOUND_S if recovery_bound_s is None else recovery_bound_s
     rule = {**params, "outcome": expect, "tail_streak_min": SUSTAINED_REPLIES, "lossless": lossless}
-    fault = window(done, marks["inject"], marks["repair"], start, measure_recovery=expect != "outage")
+    continuous = expect != "outage" and not source_capture
+    fault = window(done, marks["inject"], marks["repair"], start, measure_recovery=expect != "outage",
+                   check_spacing=continuous)
     if expect == "outage":
         lo = marks.get("injected", marks["repair"]) + SETTLE_S
         if not source_capture:
@@ -230,7 +241,7 @@ def assess(probes: list[Probe], marks: Marks, expect: Outcome, *,
 
     if expect == "outage":
         bound = RESTORE_BOUND_S
-    after = window(done, marks["repair"], stop, start, measure_recovery=True)
+    after = window(done, marks["repair"], stop, start, measure_recovery=True, check_spacing=continuous)
     out["repair"] = (_judge(after, bound, lossless), {**rule, "recovery_bound_s": bound}, after)
     return out
 

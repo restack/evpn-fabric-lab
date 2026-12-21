@@ -101,6 +101,47 @@ def test_recover_reports_gap_recovery_and_sustained_traffic():
     assert result["repair"][2]["gap_seqs"] is None and result["repair"][2]["recovery_s"] is None
 
 
+@mark.parametrize("outcome", ["recover", "uninterrupted"])
+@mark.parametrize("phase, first_delayed", [("fault", 31), ("fault", 60), ("repair", 81), ("repair", 110)])
+def test_unobserved_time_cannot_prove_continuous_forwarding(outcome, phase, first_delayed):
+    probes = parse_ping(ping_log(140), DST, 0.0)
+    for p in probes[first_delayed - 1:]:
+        p.sent_monotonic += 5
+    repair = 12.95 if phase == "fault" else 7.95
+    at = marks(start=0, inject=2.95, injected=3.0, repair=repair, stop=19.0)
+    ok, _, seen = assess(probes, at, outcome)[phase]
+    assert not ok and seen["lost"] == 0 and seen["tail_streak"] >= 20
+    assert seen["gap_seqs"] is None and seen["recovery_s"] is None
+    assert seen["probe_gap"]["duration_s"] == approx(5.1)
+
+
+@mark.parametrize("gap", [1.0, 1.0001])
+def test_sampling_limit_spans_injection_and_includes_the_exact_deadline(gap):
+    probes = parse_ping(ping_log(130), DST, 0.0)
+    for index, p in enumerate(probes[30:]):
+        p.sent_monotonic = probes[29].sent_monotonic + gap + index * SEND_INTERVAL_S
+    at = marks(start=0, inject=3.4, injected=3.5, repair=8.0, stop=14.0)
+    ok, _, seen = assess(probes, at, "recover")["fault"]
+    assert ok == (gap == 1.0)
+    assert seen["recovery_s"] is None
+
+
+def test_an_early_last_probe_cannot_prove_the_end_of_repair():
+    at = marks(start=0, inject=2.95, injected=3.0, repair=7.95, stop=16.0)
+    ok, _, seen = assess(parse_ping(ping_log(120), DST, 0.0), at, "recover")["repair"]
+    assert not ok and seen["probe_gap"]["duration_s"] == approx(4.1)
+
+
+def test_an_arp_pause_during_deliberate_outage_keeps_the_repair_clock():
+    probes = parse_ping(ping_log(140, lost=range(31, 86)), DST, 0.0)
+    for p in probes[50:]:
+        p.sent_monotonic += 2.5
+    at = marks(start=0, inject=2.95, injected=3.0, repair=10.45, stop=16.55)
+    result = assess(probes, at, "outage")
+    assert all(ok for ok, _, _ in result.values())
+    assert result["repair"][2]["recovery_s"] == approx(0.5506)
+
+
 def test_recover_fails_when_loss_outlasts_the_bound_or_traffic_is_not_sustained():
     at = marks(start=0.0, inject=2.95, injected=3.02, repair=9.95, stop=15.05)
     slow = parse_ping(ping_log(150, lost=range(31, 70)), DST, 0.0)
