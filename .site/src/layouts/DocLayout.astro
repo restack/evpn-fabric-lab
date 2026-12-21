@@ -1,0 +1,125 @@
+---
+import Rail, { type RailItem } from '../components/Rail.astro';
+import Toc from '../components/Toc.astro';
+import type { NavSection } from '../components/Header.astro';
+import type { Heading } from '../lib/markdown.ts';
+import Base from './Base.astro';
+
+interface Props {
+  title: string;
+  description: string;
+  section: NavSection;
+  headings: Heading[];
+  rail?: { title: string; groups: { title?: string; items: RailItem[] }[] };
+}
+const { title, description, section, headings, rail } = Astro.props;
+---
+<Base title={title} description={description} section={section}>
+  <div class:list={['container', 'doc-grid', !rail && 'no-rail']}>
+    {rail && <aside class="rail-col"><Rail {...rail} /></aside>}
+    <div class="doc-main">
+      <slot name="head" />
+      {headings.length > 0 && (
+        <details class="toc-inline">
+          <summary>On this page</summary>
+          <Toc headings={headings} id="toc-inline-title" />
+        </details>
+      )}
+      <slot />
+    </div>
+    {headings.length > 0 && <aside class="toc-col"><Toc headings={headings} id="toc-title" /></aside>}
+  </div>
+</Base>
+
+<style>
+  .doc-grid {
+    display: grid;
+    grid-template-columns: 14.5rem minmax(0, 1fr) 13.5rem;
+    gap: 3rem;
+    align-items: start;
+    padding-top: 2.5rem;
+  }
+
+  .doc-grid.no-rail {
+    grid-template-columns: minmax(0, 1fr) 13.5rem;
+  }
+
+  .doc-main {
+    min-width: 0;
+    max-width: 47rem;
+  }
+
+  .no-rail .doc-main {
+    max-width: 50rem;
+  }
+
+  .rail-col,
+  .toc-col {
+    position: sticky;
+    top: calc(var(--header-h) + 1.5rem);
+    max-height: calc(100vh - var(--header-h) - 3rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--restack-color-border) transparent;
+    padding-bottom: 1rem;
+  }
+
+  .toc-inline {
+    display: none;
+    margin-block: 0 2rem;
+    border: 1px solid var(--restack-color-border);
+    border-radius: var(--restack-radius-lg);
+    background: var(--restack-color-surface);
+  }
+
+  .toc-inline summary {
+    padding: 0.75rem 1rem;
+    cursor: pointer;
+    font-size: var(--restack-font-size-small);
+    font-weight: 600;
+    color: var(--restack-color-text-secondary);
+  }
+
+  .toc-inline :global(.toc) {
+    padding: 0 1rem 1rem;
+  }
+
+  .toc-inline :global(.toc-title) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+
+  @media (max-width: 1180px) {
+    .doc-grid {
+      grid-template-columns: 13.5rem minmax(0, 1fr);
+      gap: 2.5rem;
+    }
+
+    .doc-grid.no-rail {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .toc-col {
+      display: none;
+    }
+
+    .toc-inline {
+      display: block;
+    }
+  }
+
+  @media (max-width: 860px) {
+    .doc-grid {
+      grid-template-columns: minmax(0, 1fr);
+      padding-top: 1.5rem;
+    }
+
+    .rail-col {
+      display: none;
+    }
+  }
+</style>

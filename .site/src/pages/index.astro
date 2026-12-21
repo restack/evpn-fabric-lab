@@ -1,0 +1,339 @@
+---
+import FabricFigure from '../components/FabricFigure.astro';
+import LabPath from '../components/LabPath.astro';
+import Base from '../layouts/Base.astro';
+import { model, pinnedStack } from '../lib/content.ts';
+import { README } from '../lib/routes.ts';
+
+const m = model(import.meta.env.BASE_URL);
+const stack = pinnedStack();
+---
+<Base
+  title="EVPN Fabric Lab"
+  description="Build a spine–leaf EVPN-VXLAN fabric on one Linux machine. Compare the routes FRR learns, the next hops Linux installs and the packets on each link."
+>
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="container hero-grid">
+      <div class="hero-text">
+        <p class="eyebrow"><span class="dot" aria-hidden="true"></span>EVPN-VXLAN on one Linux host</p>
+        <h1 id="hero-title">Which path carries a packet{' '}<span class="soft">when an uplink fails?</span></h1>
+        <p class="lead">
+          Build a spine–leaf fabric with Linux, FRRouting and Containerlab. Compare the routes FRR learns, the next hops Linux installs and the packets you capture on each link.
+        </p>
+        <div class="actions">
+          <a class="button primary lg" href={m.href('/start/')}>Start here</a>
+          <a class="button lg" href={m.href('/labs/')}>Browse the labs</a>
+        </div>
+      </div>
+      <div class="hero-figure">
+        <FabricFigure />
+      </div>
+      <dl class="stack" aria-label="Pinned versions">
+        {stack.map((s) => (
+          <div><dt>{s.name}</dt><dd>{s.version}</dd></div>
+        ))}
+      </dl>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="path-title">
+    <div class="container">
+      <div class="section-head">
+        <p class="eyebrow">The lab path</p>
+        <h2 id="path-title">Six stages, one forwarding question per lab</h2>
+        <p>Phase 0 checks your host. Every lab after it deploys on its own, so you can start with the question you came with.</p>
+      </div>
+      <LabPath level={3} />
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="ways-title">
+    <div class="container ways">
+      <div class="section-head">
+        <p class="eyebrow">Ways in</p>
+        <h2 id="ways-title">Read the evidence before you run anything</h2>
+      </div>
+      <ol class="steps">
+        <li>
+          <span class="n mono" aria-hidden="true">01</span>
+          <h3><a href={m.link(README, 'read-a-packet')}>Read a captured packet</a></h3>
+          <p>Decode a recorded VXLAN echo from Lab 02 with <code>tcpdump</code>. Docker can stay stopped.</p>
+        </li>
+        <li>
+          <span class="n mono" aria-hidden="true">02</span>
+          <h3><a href={m.link(README, 'prepare-the-host')}>Replay the recordings</a></h3>
+          <p>Run the offline tests over saved routing tables and captures with Python 3.11 or newer.</p>
+        </li>
+        <li>
+          <span class="n mono" aria-hidden="true">03</span>
+          <h3><a href={m.link('docs/clean-host.md')}>Prepare a dedicated host</a></h3>
+          <p>Install Docker Engine and Containerlab on an Ubuntu 24.04 VM, then cut one uplink in Lab 01.</p>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="concepts-title">
+    <div class="container">
+      <div class="section-head">
+        <p class="eyebrow">Concepts</p>
+        <h2 id="concepts-title">The questions behind the labs</h2>
+      </div>
+      <ol class="concepts">
+        {m.concepts.map((c, i) => (
+          <li>
+            <a href={m.href(c.route)}>
+              <span class="n mono" aria-hidden="true">{String(i + 1).padStart(2, '0')}</span>
+              <span>{c.doc.title}</span>
+            </a>
+          </li>
+        ))}
+      </ol>
+    </div>
+  </section>
+</Base>
+
+<style>
+  .hero {
+    position: relative;
+    border-bottom: 1px solid var(--restack-color-border-subtle);
+    background: var(--restack-gradient-signature);
+  }
+
+  /* Text and versions on the left, the figure across both rows on the right. One column keeps the same
+     reading order: text, figure, versions. */
+  .hero-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+    grid-template-areas:
+      'text figure'
+      'stack figure';
+    grid-template-rows: auto 1fr;
+    column-gap: clamp(1.75rem, 4vw, 3.5rem);
+    padding-block: clamp(2rem, 4vw, 3.5rem);
+  }
+
+  .hero-text {
+    grid-area: text;
+    padding-top: clamp(0.5rem, 3.5vw, 3.5rem);
+  }
+
+  .hero-figure {
+    grid-area: figure;
+    align-self: start;
+  }
+
+  h1 {
+    margin: 1rem 0 0;
+    font-size: clamp(2.5rem, 5vw, 4rem);
+    line-height: 1.04;
+    letter-spacing: -0.035em;
+    text-wrap: balance;
+  }
+
+  .soft {
+    color: var(--restack-color-text-muted);
+  }
+
+  .lead {
+    margin: 1.25rem 0 0;
+    max-width: 34rem;
+    font-size: clamp(1rem, 0.7rem + 0.6vw, 1.125rem);
+    line-height: 1.6;
+    color: var(--restack-color-text-secondary);
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-top: 1.5rem;
+  }
+
+  .stack {
+    grid-area: stack;
+    align-self: start;
+    display: grid;
+    grid-template-columns: repeat(4, max-content);
+    gap: 0.75rem clamp(0.75rem, 2vw, 1.75rem);
+    margin: 2rem 0 0;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--restack-color-border-subtle);
+    max-width: 34rem;
+  }
+
+  .stack dt {
+    font-size: var(--restack-font-size-micro);
+    font-weight: 600;
+    letter-spacing: var(--restack-letter-spacing-caps);
+    text-transform: uppercase;
+    color: var(--restack-color-text-subtle);
+  }
+
+  .stack dd {
+    margin: 0.125rem 0 0;
+    font-family: var(--restack-font-family-mono);
+    font-size: var(--restack-font-size-small);
+    color: var(--restack-color-text-secondary);
+  }
+
+  .section {
+    padding-block: 5rem 0;
+  }
+
+  .section-head {
+    max-width: 44rem;
+    margin-bottom: 2rem;
+  }
+
+  .section-head h2 {
+    margin: 0.75rem 0 0;
+    font-size: clamp(1.625rem, 1.2rem + 1.4vw, 2.125rem);
+    letter-spacing: var(--restack-letter-spacing-tight);
+  }
+
+  .section-head p:not(.eyebrow) {
+    margin: 0.875rem 0 0;
+    font-size: var(--restack-font-size-lead);
+    color: var(--restack-color-text-secondary);
+  }
+
+  .steps {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border-top: 1px solid var(--restack-color-border);
+  }
+
+  .steps li {
+    padding: 1.5rem 2rem 0 0;
+  }
+
+  .steps li + li {
+    padding-left: 2rem;
+    border-left: 1px solid var(--restack-color-border-subtle);
+  }
+
+  .steps .n {
+    font-size: var(--restack-font-size-caption);
+    color: var(--restack-color-text-subtle);
+  }
+
+  .steps h3 {
+    margin: 0.5rem 0 0;
+    font-size: var(--restack-font-size-subheading);
+  }
+
+  .steps h3 a {
+    color: var(--restack-color-text-strong);
+    text-decoration: none;
+  }
+
+  .steps h3 a:hover {
+    color: var(--restack-color-primary-strong);
+  }
+
+  .steps p {
+    margin: 0.5rem 0 0;
+    font-size: var(--restack-font-size-small);
+    color: var(--restack-color-text-secondary);
+  }
+
+  .steps code {
+    font-size: 0.92em;
+    color: var(--restack-color-text-strong);
+  }
+
+  .concepts {
+    columns: 2 22rem;
+    column-gap: 3rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border-top: 1px solid var(--restack-color-border);
+  }
+
+  .concepts li {
+    break-inside: avoid;
+    border-bottom: 1px solid var(--restack-color-border-subtle);
+  }
+
+  .concepts a {
+    display: grid;
+    grid-template-columns: 2.25rem 1fr;
+    gap: 0.5rem;
+    padding: 0.875rem 0;
+    color: var(--restack-color-text);
+    text-decoration: none;
+    line-height: 1.4;
+  }
+
+  .concepts a:hover {
+    color: var(--restack-color-primary-strong);
+  }
+
+  .concepts .n {
+    padding-top: 0.15rem;
+    font-size: var(--restack-font-size-caption);
+    color: var(--restack-color-text-subtle);
+  }
+
+  @media (max-width: 919px) {
+    .hero-grid {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas: 'text' 'figure' 'stack';
+      grid-template-rows: auto;
+      max-width: calc(43rem + 2 * var(--gutter));
+      padding-block: 1.75rem 2.5rem;
+    }
+
+    .hero-text {
+      padding-top: 0;
+    }
+
+    h1 {
+      margin-top: 0.75rem;
+      font-size: clamp(2.25rem, 1rem + 5vw, 3.25rem);
+      line-height: 1.06;
+    }
+
+    .lead {
+      margin-top: 1rem;
+      line-height: 1.5;
+    }
+
+    .actions {
+      margin-top: 1.25rem;
+    }
+
+    .hero-figure {
+      margin-top: 1.75rem;
+    }
+
+    .stack {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      max-width: none;
+      margin-top: 1.75rem;
+    }
+  }
+
+  @media (max-width: 760px) {
+    .steps {
+      grid-template-columns: 1fr;
+    }
+
+    .steps li,
+    .steps li + li {
+      padding: 1.25rem 0;
+      border-left: 0;
+      border-bottom: 1px solid var(--restack-color-border-subtle);
+    }
+
+    .section {
+      padding-top: 3.5rem;
+    }
+  }
+</style>

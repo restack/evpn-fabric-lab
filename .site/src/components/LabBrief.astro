@@ -1,0 +1,350 @@
+---
+import { refDoc, type Note, type Ref } from '../lib/catalog.ts';
+import { model, type LabView } from '../lib/content.ts';
+import { README } from '../lib/routes.ts';
+
+interface Props {
+  lab: LabView;
+}
+const { lab } = Astro.props;
+const m = model(import.meta.env.BASE_URL);
+
+const KIND: Record<Note['kind'], string> = { look: 'Check', observed: 'Recorded', predict: 'Predict' };
+
+// The heading a reference points at, so each link says where it goes.
+function where(ref: Ref): string {
+  const file = refDoc(lab, ref);
+  const doc = file === README ? m.readme : m.docs.get(file)!;
+  const heading = ref.anchor && [...doc.sections, ...doc.headings.map((h) => ({ id: h.id, title: h.text }))].find((h) => h.id === ref.anchor);
+  return heading ? heading.title : doc.title;
+}
+const isRunId = (run: string) => /^[a-z0-9]+$/.test(run);
+---
+<section class="brief" aria-label="About this lab">
+  <div class="intro">
+    <p class="summary">{lab.summary}</p>
+    <a class="button jump" href="#walkthrough">
+      Skip to the walkthrough
+      <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v9.5M4 8.5l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+    </a>
+  </div>
+
+  {lab.caution && (
+    <div class="caution" role="note">
+      <span class="caution-label">{lab.status === 'experimental' ? 'Experimental' : 'Scope'}</span>
+      <p>{lab.caution}</p>
+    </div>
+  )}
+
+  <div class="block" id="run">
+    <h2 class="brief-h">Run it</h2>
+    <table class="runs">
+      <thead class="sr-only">
+        <tr><th scope="col">Selection</th><th scope="col">Fault scenarios</th></tr>
+      </thead>
+      <tbody>
+        {lab.runs.map((run) => (
+          <tr>
+            <th scope="row">
+              <code>LAB={run.lab}</code>
+              {lab.runs.length > 1 && <span class="case">{run.label}</span>}
+            </th>
+            <td>
+              {run.scenarios.length ? (
+                <span class="scenarios">{run.scenarios.map((s) => <code>{s}</code>)}</span>
+              ) : (
+                <span class="none">No fault scenarios</span>
+              )}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+    <dl class="facts">
+      {lab.offline && (
+        <div><dt>Offline</dt><dd>{lab.offline.text} <a href={m.refHref(lab, lab.offline.at)}>{where(lab.offline.at)}</a></dd></div>
+      )}
+      {lab.needs?.map((need) => (
+        <div><dt>Also needs</dt><dd>{need.text} <a href={m.refHref(lab, need.at)}>{where(need.at)}</a></dd></div>
+      ))}
+      <div>
+        <dt>Concepts</dt>
+        <dd class="concepts">
+          {lab.concepts.map((c) => {
+            const concept = m.concepts.find((x) => x.id === c)!;
+            return <a href={m.href(concept.route)}>{concept.short}</a>;
+          })}
+        </dd>
+      </div>
+    </dl>
+  </div>
+
+  <div class="block">
+    <h2 class="brief-h">What to look for</h2>
+    <ol class="notes">
+      {lab.notes.map((note) => (
+        <li data-kind={note.kind}>
+          <span class="kind">{KIND[note.kind]}</span>
+          <div>
+            <p>{note.text}</p>
+            <p class="meta">
+              {note.kind === 'observed' && (isRunId(note.run) ? <span>Run <code>{note.run}</code> · </span> : <span>From {note.run} · </span>)}
+              <a href={m.refHref(lab, note.at)}>{where(note.at)}</a>
+            </p>
+          </div>
+        </li>
+      ))}
+    </ol>
+  </div>
+</section>
+
+<style>
+  .brief {
+    margin: 2rem 0 0;
+    padding: 1.5rem;
+    border: 1px solid var(--restack-color-border);
+    border-radius: var(--restack-radius-lg);
+    background: var(--restack-color-surface);
+  }
+
+  .intro {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem 2rem;
+  }
+
+  .summary {
+    flex: 1 1 26rem;
+    margin: 0;
+    font-size: var(--restack-font-size-lead);
+    line-height: 1.6;
+    color: var(--restack-color-text);
+  }
+
+  .jump {
+    flex: none;
+  }
+
+  .caution {
+    margin-top: 1.25rem;
+    padding: 0.125rem 0 0.125rem 1rem;
+    border-left: 2px solid var(--restack-color-warning);
+  }
+
+  .caution-label {
+    font-family: var(--restack-font-family-mono);
+    font-size: var(--restack-font-size-micro);
+    font-weight: 500;
+    letter-spacing: var(--restack-letter-spacing-caps);
+    text-transform: uppercase;
+    color: var(--restack-color-warning);
+  }
+
+  .caution p {
+    margin: 0.25rem 0 0;
+    font-size: var(--restack-font-size-small);
+    color: var(--restack-color-text-secondary);
+  }
+
+  .block {
+    margin-top: 1.5rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--restack-color-border-subtle);
+  }
+
+  .brief-h {
+    margin: 0 0 0.75rem;
+    font-size: var(--restack-font-size-micro);
+    font-weight: 600;
+    letter-spacing: var(--restack-letter-spacing-caps);
+    text-transform: uppercase;
+    color: var(--restack-color-text-muted);
+  }
+
+  .runs {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--restack-font-size-small);
+  }
+
+  .runs th,
+  .runs td {
+    padding: 0.4rem 0;
+    text-align: left;
+    vertical-align: baseline;
+  }
+
+  .runs tr + tr th,
+  .runs tr + tr td {
+    border-top: 1px solid var(--restack-color-border-subtle);
+  }
+
+  .runs th {
+    width: 1%;
+    padding-right: 1.5rem;
+    font-weight: 400;
+    white-space: nowrap;
+  }
+
+  .runs th code {
+    font-weight: 500;
+    color: var(--restack-color-text-strong);
+  }
+
+  .case {
+    display: block;
+    font-size: var(--restack-font-size-caption);
+    color: var(--restack-color-text-muted);
+  }
+
+  .scenarios {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.125rem 0.875rem;
+    color: var(--restack-color-text-secondary);
+  }
+
+  .none {
+    color: var(--restack-color-text-subtle);
+  }
+
+  code {
+    font-size: 0.86em;
+  }
+
+  .facts {
+    display: grid;
+    gap: 0.5rem;
+    margin: 1rem 0 0;
+    font-size: var(--restack-font-size-small);
+    line-height: 1.5;
+    color: var(--restack-color-text-secondary);
+  }
+
+  .facts > div {
+    display: grid;
+    grid-template-columns: 6.5rem minmax(0, 1fr);
+    gap: 1rem;
+  }
+
+  .facts dt {
+    color: var(--restack-color-text-subtle);
+  }
+
+  .facts dd {
+    margin: 0;
+  }
+
+  .concepts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1rem;
+  }
+
+  .notes {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .notes li {
+    display: grid;
+    grid-template-columns: 6.5rem minmax(0, 1fr);
+    gap: 1rem;
+    padding: 0.625rem 0;
+  }
+
+  .notes li + li {
+    border-top: 1px solid var(--restack-color-border-subtle);
+  }
+
+  .notes p {
+    margin: 0;
+    font-size: var(--restack-font-size-small);
+    line-height: 1.6;
+  }
+
+  .notes .meta {
+    margin-top: 0.25rem;
+    font-size: var(--restack-font-size-caption);
+    color: var(--restack-color-text-muted);
+  }
+
+  .kind {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45em;
+    height: fit-content;
+    padding-top: 0.2rem;
+    font-family: var(--restack-font-family-mono);
+    font-size: var(--restack-font-size-micro);
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--kind);
+  }
+
+  .kind::before {
+    content: '';
+    width: 0.45em;
+    height: 0.45em;
+    border-radius: 999px;
+    background: currentColor;
+  }
+
+  [data-kind='look'] {
+    --kind: var(--restack-color-viz-2);
+  }
+
+  [data-kind='observed'] {
+    --kind: var(--restack-color-viz-3);
+  }
+
+  [data-kind='predict'] {
+    --kind: var(--restack-color-viz-4);
+  }
+
+  @media (max-width: 640px) {
+    .brief {
+      padding: 1.125rem;
+    }
+
+    .jump {
+      width: 100%;
+      justify-content: center;
+    }
+
+    .runs th,
+    .runs td {
+      display: block;
+      width: auto;
+      padding: 0;
+    }
+
+    .runs tr {
+      display: block;
+      padding: 0.5rem 0;
+    }
+
+    .runs tr + tr {
+      border-top: 1px solid var(--restack-color-border-subtle);
+    }
+
+    .runs tr + tr th,
+    .runs tr + tr td {
+      border: 0;
+    }
+
+    .runs td {
+      margin-top: 0.25rem;
+    }
+
+    .facts > div,
+    .notes li {
+      grid-template-columns: 1fr;
+      gap: 0.125rem;
+    }
+  }
+</style>

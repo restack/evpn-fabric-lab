@@ -1,0 +1,90 @@
+/* The dark face of the Restack design system tokens. Dark is the only face this site uses. */
+:root {
+  color-scheme: dark;
+
+  --restack-color-primary: #b2e879;
+  --restack-color-primary-hover: #c6f59b;
+  --restack-color-primary-active: #9dd969;
+  --restack-color-primary-strong: #b2e879;
+  --restack-color-primary-subtle: #4f7a2e;
+  --restack-color-primary-surface: #1f3316;
+  --restack-color-on-primary: #1b2a0d;
+  --restack-color-signature: #485cf9;
+  --restack-color-signature-strong: #8595fa;
+  --restack-color-signature-surface: #1c1f3a;
+  --restack-color-accent: #70c5d0;
+  --restack-color-accent-surface: #14282d;
+  --restack-color-canvas: #0c0d12;
+  --restack-color-surface: #15171f;
+  --restack-color-surface-sunken: #101218;
+  --restack-color-surface-raised: #1c1f29;
+  --restack-color-surface-hover: #252935;
+  --restack-color-text-strong: #f3f4f8;
+  --restack-color-text: #e6e8ef;
+  --restack-color-text-secondary: #b5bbca;
+  --restack-color-text-muted: #9fa6b8;
+  --restack-color-text-subtle: #8d94a8;
+  --restack-color-text-link: #b2e879;
+  --restack-color-border: #303545;
+  --restack-color-border-subtle: #252935;
+  --restack-color-border-strong: #626a80;
+  --restack-color-border-focus: #b2e879;
+  --restack-color-info: #70c5d0;
+  --restack-color-info-surface: #14282d;
+  --restack-color-success: #b2e879;
+  --restack-color-warning: #ecc35f;
+  --restack-color-warning-surface: #2b2412;
+  --restack-color-danger: #f2867a;
+  --restack-color-danger-surface: #2e1c1e;
+  --restack-color-viz-2: #70c5d0;
+  --restack-color-viz-3: #e1ad7d;
+  --restack-color-viz-4: #cf9be0;
+
+  --restack-font-family-sans: 'DM Sans', ui-sans-serif, system-ui, sans-serif;
+  --restack-font-family-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --restack-font-size-base: 1rem;
+  --restack-font-size-display: calc(var(--restack-font-size-base) * 2.125);
+  --restack-font-size-title: calc(var(--restack-font-size-base) * 1.5);
+  --restack-font-size-heading: calc(var(--restack-font-size-base) * 1.25);
+  --restack-font-size-subheading: calc(var(--restack-font-size-base) * 1.125);
+  --restack-font-size-lead: calc(var(--restack-font-size-base) * 1.0625);
+  --restack-font-size-small: calc(var(--restack-font-size-base) * 0.875);
+  --restack-font-size-caption: calc(var(--restack-font-size-base) * 0.75);
+  --restack-font-size-micro: calc(var(--restack-font-size-base) * 0.6875);
+  --restack-letter-spacing-tight: -0.02em;
+  --restack-letter-spacing-snug: -0.01em;
+  --restack-letter-spacing-caps: 0.1em;
+
+  --restack-space-unit: 0.25rem;
+  --restack-radius-xs: 2px;
+  --restack-radius-sm: 3px;
+  --restack-radius-md: 5px;
+  --restack-radius-lg: 7px;
+  --restack-radius-xl: 9px;
+  --restack-size-control-sm: 1.75rem;
+  --restack-size-control-md: 2.25rem;
+  --restack-size-control-lg: 2.75rem;
+  --restack-shadow-md: 0 5px 12px rgba(18, 20, 22, 0.5);
+  --restack-shadow-lg: 0 20px 60px rgba(0, 0, 0, 0.6);
+  --restack-focus-outline: 2px solid var(--restack-color-border-focus);
+  --restack-focus-offset: 2px;
+  --restack-duration-fast: 120ms;
+  --restack-duration-normal: 200ms;
+  --restack-duration-slow: 320ms;
+  --restack-easing-standard: cubic-bezier(0.2, 0, 0.2, 1);
+  --restack-easing-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --restack-container-narrow: 48rem;
+  --restack-container-max: 75rem;
+  --restack-gradient-signature:
+    radial-gradient(22% 30% at 84% 36%, color-mix(in srgb, var(--restack-color-signature-strong) 18%, transparent), transparent 100%),
+    radial-gradient(52% 70% at 80% 40%, color-mix(in srgb, var(--restack-color-signature) 22%, transparent), transparent 72%);
+
+  --gutter: 1.5rem;
+  --header-h: 3.5rem;
+}
+
+@media (max-width: 720px) {
+  :root {
+    --gutter: 1rem;
+  }
+}

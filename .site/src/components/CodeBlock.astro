@@ -1,0 +1,16 @@
+---
+// A command written by the site rather than taken from the repository. Same markup and copy button as the
+// rendered blocks; data-curated keeps it out of the source-fidelity check.
+interface Props {
+  code: string;
+  lang?: string;
+}
+const { code, lang = 'bash' } = Astro.props;
+---
+<figure class="code" data-lang={lang} data-curated>
+  <div class="code-bar">
+    <span class="code-lang">{lang}</span>
+    <button type="button" class="copy" data-copy hidden>Copy</button>
+  </div>
+  <pre class="scroll"><code>{code}</code></pre>
+</figure>

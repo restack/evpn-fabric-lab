@@ -1,0 +1,20 @@
+---
+import LabPath from '../../components/LabPath.astro';
+import PageHead from '../../components/PageHead.astro';
+import Base from '../../layouts/Base.astro';
+import { model } from '../../lib/content.ts';
+
+const m = model(import.meta.env.BASE_URL);
+---
+<Base title="Labs" description="Phase 0 and nine independent EVPN-VXLAN labs, each built around one forwarding question." section="labs">
+  <div class="container">
+    <PageHead eyebrow="Labs" title="Ten experiments, one question each">
+      <p>
+        Phase 0 checks the stack. Labs 01 to 09 each deploy on their own, so start with the question you want answered.
+        Every lab uses the same <code>make</code> targets and saves its evidence under <code>artifacts/&lt;lab&gt;/&lt;run-id&gt;/</code>.
+      </p>
+      <p>New to the project? <a href={m.href('/start/')}>Prepare a host or replay a recording first.</a></p>
+    </PageHead>
+    <LabPath />
+  </div>
+</Base>

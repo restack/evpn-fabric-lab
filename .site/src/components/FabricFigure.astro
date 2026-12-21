@@ -1,0 +1,507 @@
+---
+import { model } from '../lib/content.ts';
+import { lab01Run, type Link } from '../lib/fabric.ts';
+
+const m = model(import.meta.env.BASE_URL);
+const r = lab01Run();
+
+// Geometry: spines above leaves, each leaf's eth1 toward spine1 and eth2 toward spine2.
+const X: Record<string, number> = { spine1: 150, spine2: 410, leaf1: 150, leaf2: 410 };
+const SPINE_Y = 100;
+const LEAF_Y = 272;
+const portX = (name: string, iface: string) => X[name] + (iface === 'eth1' ? -30 : 30);
+const ends = (l: Link) => ({ x1: portX(l.spine, l.spineIf), y1: SPINE_Y, x2: portX(l.leaf, l.leafIf), y2: LEAF_Y });
+const xAt = (l: Link, y: number) => {
+  const e = ends(l);
+  return e.x1 + ((y - e.y1) / (e.y2 - e.y1)) * (e.x2 - e.x1);
+};
+// Each address sits beside its own link, on the side away from the centre of the figure.
+const label = (l: Link, y: number) => {
+  const x = xAt(l, y);
+  const side = x < 280 ? -1 : 1;
+  return { x: x + side * 8, anchor: side < 0 ? 'end' : 'start' };
+};
+
+const cutLink = r.windows.find((w) => w.down)!.down!;
+const story: Record<string, string> = {
+  before: `Leaf1 pings 10.254.0.12 from its own loopback, 10.254.0.11. FRR learned the route from both spines, and Linux installed both next hops. One lookup returns one of them, chosen by a hash of the source and destination addresses. In this run the requests left on ${r.captured} toward ${r.windows[0].flow[0].spine}. Leaf2 hashes the replies on its own, so they can return the other way.`,
+  down: `The runner took down ${cutLink.spine} ${cutLink.spineIf}, the far end of leaf1 ${cutLink.leafIf}. Leaf1 lost carrier, and FRR and Linux kept only ${r.windows[1].nextHops.map((l) => l.spineIp).join(' and ')}. The requests moved to ${r.windows[1].flow[0]?.leafIf} through ${r.windows[1].flow[0]?.spine}. Every probe sent during the outage got a reply.`,
+  repair: `The first poll after the repair command found both next hops at ${r.bothNextHops}. Replies resumed for good only at ${r.sustainedReply}. In between, ${r.windows[2].lost} of ${r.windows[2].sent} probes went unanswered, and the stream can change ports during repair, so no single path is drawn.`,
+};
+const arrow = (a: { x: number; y: number }, b: { x: number; y: number }) => {
+  const mx = (a.x + b.x) / 2;
+  const my = (a.y + b.y) / 2;
+  const angle = (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
+  return `translate(${mx.toFixed(1)} ${my.toFixed(1)}) rotate(${angle.toFixed(1)})`;
+};
+---
+<figure class="fabric" data-fabric data-window="before" aria-labelledby="fabric-caption">
+  <div class="fabric-head">
+    <p class="eyebrow">Lab 01 · one recorded uplink cut</p>
+    <span class="tag">Illustration</span>
+  </div>
+
+  <svg class="topo" viewBox="0 0 560 372" role="img" aria-label="Lab 01 topology. Spine1 and spine2 sit above leaf1 and leaf2. Each leaf has one link to each spine.">
+    <defs>
+      <path id="fabric-arrow" d="M-5 -4.5 3 0 -5 4.5" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+    </defs>
+
+    <g class="links">
+      {r.links.map((l) => {
+        const e = ends(l);
+        return <line class="link" data-link={l.id} x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2} />;
+      })}
+    </g>
+
+    {r.windows.map((w) => (
+      <g class="layer" data-for={w.id}>
+        {w.nextHops.map((l) => {
+          const e = ends(l);
+          return <line class="hop" x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2} />;
+        })}
+        {w.down && (() => {
+          const e = ends(w.down);
+          const cx = e.x1 + (e.x2 - e.x1) * 0.27;
+          const cy = e.y1 + (e.y2 - e.y1) * 0.27;
+          return (
+            <g class="cut">
+              <line x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2} />
+              <circle cx={cx} cy={cy} r="11" />
+              <path d={`M${cx - 4.5} ${cy - 4.5}l9 9m0-9-9 9`} />
+            </g>
+          );
+        })()}
+        {w.flow.length === 2 && (() => {
+          const [up, down] = w.flow;
+          const a = { x: portX(up.leaf, up.leafIf), y: LEAF_Y };
+          const b = { x: portX(up.spine, up.spineIf), y: SPINE_Y };
+          const c = { x: portX(down.spine, down.spineIf), y: SPINE_Y };
+          const d = { x: portX(down.leaf, down.leafIf), y: LEAF_Y };
+          return (
+            <g class="flow">
+              <path d={`M${a.x} ${a.y}L${b.x} ${b.y}L${c.x} ${c.y}L${d.x} ${d.y}`} />
+              <use href="#fabric-arrow" transform={arrow(a, b)} />
+              <use href="#fabric-arrow" transform={arrow(c, d)} />
+            </g>
+          );
+        })()}
+      </g>
+    ))}
+
+    {r.nodes.map((n) => {
+      const spine = n.role === 'spine';
+      const y = spine ? 24 : LEAF_Y;
+      const h = spine ? SPINE_Y - 24 : 84;
+      const ports = r.links.filter((l) => (spine ? l.spine : l.leaf) === n.name).map((l) => (spine ? l.spineIf : l.leafIf));
+      const onFlow = r.windows.filter((w) => w.flow.some((l) => l.spine === n.name)).map((w) => w.id);
+      return (
+        <g class="node" data-node={n.name} data-on={onFlow.join(' ')}>
+          <rect x={X[n.name] - 95} y={y} width="190" height={h} rx="7" />
+          {ports.map((p) => (
+            <>
+              <rect class="port" x={portX(n.name, p) - 9} y={spine ? SPINE_Y - 3 : LEAF_Y - 3} width="18" height="6" rx="2" />
+              <text class="port-label" x={portX(n.name, p)} y={spine ? SPINE_Y - 11 : LEAF_Y + 19} text-anchor="middle">{p}</text>
+            </>
+          ))}
+          <text class="name" x={X[n.name]} y={spine ? 52 : LEAF_Y + 42} text-anchor="middle">{n.name}</text>
+          <text class="sub detail" x={X[n.name]} y={spine ? 70 : LEAF_Y + 60} text-anchor="middle">AS {n.asn} · {n.routerId}</text>
+          {n.vtep && <text class="sub vtep detail" x={X[n.name]} y={LEAF_Y + 76} text-anchor="middle">loopback {n.vtep}</text>}
+        </g>
+      );
+    })}
+
+    <g class="addrs detail">
+      {r.links.map((l) => {
+        const top = label(l, 128);
+        const bottom = label(l, 250);
+        return (
+          <>
+            <text x={top.x} y="131" text-anchor={top.anchor}>{l.spineIp}</text>
+            <text x={bottom.x} y="253" text-anchor={bottom.anchor}>{l.leafIp}</text>
+          </>
+        );
+      })}
+    </g>
+  </svg>
+
+  <div class="windows" role="tablist" aria-label="Moment in the recorded run">
+    {r.windows.map((w, i) => (
+      <button type="button" role="tab" id={`fw-tab-${w.id}`} aria-controls={`fw-panel-${w.id}`} aria-selected={i === 0 ? 'true' : 'false'} tabindex={i === 0 ? 0 : -1} data-window={w.id}>
+        <span class="step mono">{i + 1}</span>{w.label}
+      </button>
+    ))}
+  </div>
+
+  {r.windows.map((w, i) => (
+    <div class="panel" role="tabpanel" id={`fw-panel-${w.id}`} aria-labelledby={`fw-tab-${w.id}`} data-for={w.id} hidden={i !== 0}>
+      <div class="readout">
+        <table class="hops">
+          <caption>Leaf1 next hops for <code>10.254.0.12/32</code></caption>
+          <tbody>
+            {r.links.filter((l) => l.leaf === 'leaf1').map((l) => {
+              const installed = w.nextHops.includes(l);
+              const carried = w.flow[0] === l;
+              return (
+                <tr data-installed={installed ? '' : undefined}>
+                  <td class="mono">{l.spineIp}</td>
+                  <td>{l.leafIf} to {l.spine}</td>
+                  <td class="state">{installed ? (carried ? 'installed · carried the ping' : 'installed') : w.down === l ? 'withdrawn · carrier lost' : 'withdrawn'}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        <dl class="counts">
+          <div><dt>Replies</dt><dd class="mono">{w.replies}/{w.sent}</dd></div>
+          <div><dt>Lost</dt><dd class="mono">{w.lost}</dd></div>
+        </dl>
+      </div>
+      <p class="story">{story[w.id]}</p>
+    </div>
+  ))}
+
+  <figcaption id="fabric-caption">
+    <span>Drawn from run <code>{r.run}</code> on guest {r.guest}. An illustration of saved evidence, not a live view.</span>
+    <span class="links">
+      <a href={m.link('docs/clean-host.md', 'one-uplink-cut')}>Read the run</a>
+      <a href={m.link('docs/compatibility.md', 'how-recovery-is-measured')}>How recovery is measured</a>
+    </span>
+  </figcaption>
+</figure>
+
+<script>
+  for (const figure of document.querySelectorAll<HTMLElement>('[data-fabric]')) {
+    const tabs = [...figure.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    const panels = [...figure.querySelectorAll<HTMLElement>('[role="tabpanel"]')];
+    const select = (tab: HTMLButtonElement, focus: boolean) => {
+      for (const t of tabs) {
+        const on = t === tab;
+        t.setAttribute('aria-selected', String(on));
+        t.tabIndex = on ? 0 : -1;
+      }
+      for (const p of panels) p.hidden = p.dataset.for !== tab.dataset.window;
+      figure.dataset.window = tab.dataset.window;
+      if (focus) tab.focus();
+    };
+    figure.addEventListener('click', (e) => {
+      const tab = (e.target as HTMLElement).closest<HTMLButtonElement>('[role="tab"]');
+      if (tab) select(tab, false);
+    });
+    figure.addEventListener('keydown', (e) => {
+      const at = tabs.indexOf(document.activeElement as HTMLButtonElement);
+      if (at < 0) return;
+      const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: tabs.length - 1 }[e.key];
+      if (to === undefined) return;
+      e.preventDefault();
+      select(tabs[(to + tabs.length) % tabs.length], true);
+    });
+  }
+</script>
+
+<style>
+  .fabric {
+    margin: 0;
+    padding: 1.25rem 1.25rem 1rem;
+    border: 1px solid var(--restack-color-border);
+    border-radius: var(--restack-radius-xl);
+    background: color-mix(in srgb, var(--restack-color-surface) 88%, transparent);
+  }
+
+  .fabric-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 0.5rem;
+  }
+
+  .topo {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+
+  .link {
+    stroke: var(--restack-color-border-strong);
+    stroke-width: 1.5;
+  }
+
+  .layer {
+    display: none;
+  }
+
+  [data-window='before'] .layer[data-for='before'],
+  [data-window='down'] .layer[data-for='down'],
+  [data-window='repair'] .layer[data-for='repair'] {
+    display: inline;
+  }
+
+  .hop {
+    stroke: var(--restack-color-text-secondary);
+    stroke-width: 2;
+  }
+
+  .cut line + circle {
+    fill: var(--restack-color-danger-surface);
+    stroke: var(--restack-color-danger);
+    stroke-width: 1.5;
+  }
+
+  .cut path {
+    stroke: var(--restack-color-danger);
+    stroke-width: 2;
+    stroke-linecap: round;
+  }
+
+  .cut > line {
+    stroke: var(--restack-color-danger);
+    stroke-width: 1.5;
+    stroke-dasharray: 3 5;
+    opacity: 0.75;
+  }
+
+  .flow path {
+    fill: none;
+    stroke: var(--restack-color-primary-strong);
+    stroke-width: 3;
+    stroke-dasharray: 7 5;
+    stroke-linejoin: round;
+  }
+
+  .flow use {
+    stroke: var(--restack-color-primary-strong);
+    stroke-width: 2.25;
+  }
+
+  .node > rect:first-child {
+    fill: var(--restack-color-surface-raised);
+    stroke: var(--restack-color-border-strong);
+    stroke-width: 1;
+  }
+
+  [data-window='before'] .node[data-on~='before'] > rect:first-child,
+  [data-window='down'] .node[data-on~='down'] > rect:first-child {
+    fill: var(--restack-color-primary-surface);
+    stroke: var(--restack-color-primary-subtle);
+  }
+
+  .node[data-node='leaf1'] > rect:first-child,
+  .node[data-node='leaf2'] > rect:first-child {
+    fill: var(--restack-color-surface);
+  }
+
+  .port {
+    fill: var(--restack-color-text-subtle);
+  }
+
+  text {
+    font-family: var(--restack-font-family-mono);
+  }
+
+  .name {
+    fill: var(--restack-color-text-strong);
+    font-family: var(--restack-font-family-sans);
+    font-size: 16px;
+    font-weight: 600;
+  }
+
+  .sub {
+    fill: var(--restack-color-text-muted);
+    font-size: 11px;
+  }
+
+  .vtep {
+    fill: var(--restack-color-text-secondary);
+  }
+
+  .port-label {
+    fill: var(--restack-color-text-subtle);
+    font-size: 10.5px;
+  }
+
+  .addrs text {
+    fill: var(--restack-color-text-secondary);
+    font-size: 11px;
+  }
+
+  .windows {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 0;
+    margin-top: 0.75rem;
+    border: 1px solid var(--restack-color-border-strong);
+    border-radius: var(--restack-radius-md);
+    overflow: hidden;
+  }
+
+  .windows button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: var(--restack-size-control-md);
+    padding: 0.375rem 0.5rem;
+    border: 0;
+    border-left: 1px solid var(--restack-color-border);
+    background: var(--restack-color-surface-sunken);
+    color: var(--restack-color-text-secondary);
+    font: 600 var(--restack-font-size-small) / 1.2 var(--restack-font-family-sans);
+    cursor: pointer;
+  }
+
+  .windows button:first-child {
+    border-left: 0;
+  }
+
+  .windows button:hover {
+    color: var(--restack-color-text-strong);
+    background: var(--restack-color-surface-raised);
+  }
+
+  .windows button[aria-selected='true'] {
+    background: var(--restack-color-primary-surface);
+    color: var(--restack-color-primary-strong);
+    box-shadow: inset 0 -2px 0 var(--restack-color-primary-strong);
+  }
+
+  .windows button:focus-visible {
+    outline-offset: -3px;
+  }
+
+  .step {
+    font-size: var(--restack-font-size-micro);
+    color: var(--restack-color-text-subtle);
+  }
+
+  [aria-selected='true'] .step {
+    color: inherit;
+  }
+
+  .panel {
+    padding-top: 1rem;
+  }
+
+  .readout {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem 1.5rem;
+  }
+
+  .hops {
+    flex: 1 1 18rem;
+    border-collapse: collapse;
+    font-size: var(--restack-font-size-caption);
+  }
+
+  .hops caption {
+    padding-bottom: 0.375rem;
+    text-align: left;
+    color: var(--restack-color-text-muted);
+  }
+
+  .hops code {
+    color: var(--restack-color-text-secondary);
+  }
+
+  .hops td {
+    padding: 0.3rem 0.75rem 0.3rem 0;
+    border-top: 1px solid var(--restack-color-border-subtle);
+    color: var(--restack-color-text-subtle);
+    text-decoration: line-through;
+    text-decoration-color: color-mix(in srgb, var(--restack-color-danger) 60%, transparent);
+  }
+
+  .hops td.state {
+    text-decoration: none;
+    color: var(--restack-color-danger);
+  }
+
+  .hops tr[data-installed] td {
+    color: var(--restack-color-text);
+    text-decoration: none;
+  }
+
+  .hops tr[data-installed] td.state {
+    color: var(--restack-color-text-secondary);
+  }
+
+  .counts {
+    display: flex;
+    gap: 1.25rem;
+    margin: 0;
+  }
+
+  .counts dt {
+    font-size: var(--restack-font-size-micro);
+    font-weight: 600;
+    letter-spacing: var(--restack-letter-spacing-caps);
+    text-transform: uppercase;
+    color: var(--restack-color-text-muted);
+  }
+
+  .counts dd {
+    margin: 0.125rem 0 0;
+    font-size: 1.375rem;
+    font-weight: 500;
+    color: var(--restack-color-text-strong);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .story {
+    margin: 0.875rem 0 0;
+    font-size: var(--restack-font-size-small);
+    line-height: 1.6;
+    color: var(--restack-color-text-secondary);
+    min-height: 6.5em;
+  }
+
+  figcaption {
+    display: grid;
+    gap: 0.25rem;
+    margin-top: 0.875rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--restack-color-border-subtle);
+    font-size: var(--restack-font-size-caption);
+    color: var(--restack-color-text-muted);
+  }
+
+  figcaption code {
+    color: var(--restack-color-text-secondary);
+  }
+
+  figcaption .links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1rem;
+  }
+
+  @media (max-width: 560px) {
+    .fabric {
+      padding: 1rem 0.875rem 0.875rem;
+    }
+
+    .detail {
+      display: none;
+    }
+
+    .name {
+      font-size: 24px;
+    }
+
+    .port-label {
+      font-size: 16px;
+    }
+
+    .windows button {
+      flex-direction: column;
+      gap: 0.125rem;
+      font-size: var(--restack-font-size-caption);
+    }
+
+    .story {
+      min-height: 0;
+    }
+  }
+</style>

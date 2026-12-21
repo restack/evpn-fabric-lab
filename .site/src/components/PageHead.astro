@@ -1,0 +1,46 @@
+---
+interface Props {
+  eyebrow: string;
+  title: string;
+}
+const { eyebrow, title } = Astro.props;
+---
+<header class="page-head">
+  <p class="eyebrow"><span class="dot" aria-hidden="true"></span>{eyebrow}</p>
+  <h1>{title}</h1>
+  <div class="lead"><slot /></div>
+</header>
+
+<style>
+  .page-head {
+    padding: 3.5rem 0 2.5rem;
+    max-width: 46rem;
+  }
+
+  h1 {
+    margin: 0.875rem 0 0;
+    font-size: clamp(2rem, 1.3rem + 2.4vw, 2.75rem);
+    letter-spacing: var(--restack-letter-spacing-tight);
+    line-height: 1.1;
+  }
+
+  .lead {
+    margin-top: 1rem;
+    font-size: 1.125rem;
+    line-height: 1.6;
+    color: var(--restack-color-text-secondary);
+  }
+
+  .lead :global(p) {
+    margin: 0;
+  }
+
+  .lead :global(p + p) {
+    margin-top: 0.75rem;
+  }
+
+  .lead :global(code) {
+    font-size: 0.85em;
+    color: var(--restack-color-text-strong);
+  }
+</style>

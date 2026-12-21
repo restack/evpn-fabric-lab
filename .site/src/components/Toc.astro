@@ -1,0 +1,66 @@
+---
+import type { Heading } from '../lib/markdown.ts';
+
+interface Props {
+  headings: Heading[];
+  id: string;
+}
+const { headings, id } = Astro.props;
+const top = Math.min(...headings.map((h) => h.depth));
+---
+{headings.length > 0 && (
+  <nav class="toc" aria-labelledby={id} data-toc>
+    <p class="toc-title" id={id}>On this page</p>
+    <ol>
+      {headings.map((h) => (
+        <li class:list={[h.depth > top && 'sub']}>
+          <a href={`#${h.id}`}>{h.text}</a>
+        </li>
+      ))}
+    </ol>
+  </nav>
+)}
+
+<style>
+  .toc-title {
+    margin: 0 0 0.75rem;
+    font-family: var(--restack-font-family-mono);
+    font-size: var(--restack-font-size-micro);
+    font-weight: 500;
+    letter-spacing: var(--restack-letter-spacing-caps);
+    text-transform: uppercase;
+    color: var(--restack-color-text-muted);
+  }
+
+  ol {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border-left: 1px solid var(--restack-color-border-subtle);
+  }
+
+  a {
+    display: block;
+    margin-left: -1px;
+    padding: 0.3rem 0 0.3rem 0.875rem;
+    border-left: 2px solid transparent;
+    color: var(--restack-color-text-muted);
+    font-size: var(--restack-font-size-small);
+    line-height: 1.4;
+    text-decoration: none;
+  }
+
+  .sub a {
+    padding-left: 1.625rem;
+    font-size: var(--restack-font-size-caption);
+  }
+
+  a:hover {
+    color: var(--restack-color-text-strong);
+  }
+
+  a[aria-current] {
+    color: var(--restack-color-primary-strong);
+    border-left-color: var(--restack-color-primary-strong);
+  }
+</style>

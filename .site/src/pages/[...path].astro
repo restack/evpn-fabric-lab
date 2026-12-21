@@ -1,0 +1,262 @@
+---
+import LabBrief from '../components/LabBrief.astro';
+import PrevNext from '../components/PrevNext.astro';
+import type { RailItem } from '../components/Rail.astro';
+import DocLayout from '../layouts/DocLayout.astro';
+import { STAGES } from '../lib/catalog.ts';
+import { model } from '../lib/content.ts';
+import { sourceUrl } from '../lib/repo.ts';
+import { docRoute } from '../lib/routes.ts';
+import { labLabel, pageTitle } from '../lib/search.ts';
+
+export function getStaticPaths() {
+  const m = model(import.meta.env.BASE_URL);
+  return [...m.docs.keys()].map((file) => ({
+    params: { path: docRoute(file)!.route.replace(/^\/|\/$/g, '') },
+    props: { file },
+  }));
+}
+
+const { file } = Astro.props;
+const m = model(import.meta.env.BASE_URL);
+const doc = m.docs.get(file)!;
+const { route, section } = docRoute(file)!;
+
+const lab = m.labs.find((l) => file.startsWith(`labs/${l.id}/`));
+const isLabGuide = lab && lab.route === route;
+const concept = m.concepts.find((c) => c.file === file);
+const refGroup = m.reference.find((g) => g.docs.some((d) => d.file === file));
+
+let eyebrow = '';
+let crumbs: { href: string; label: string }[] = [];
+let title = doc.title;
+let lead: string | undefined;
+let rail: { title: string; groups: { title?: string; items: RailItem[] }[] };
+let prev: { href: string; label: string; title: string } | undefined;
+let next: typeof prev;
+
+if (lab) {
+  const i = m.labs.indexOf(lab);
+  const stage = STAGES.find((s) => s.id === lab.stage)!;
+  crumbs = [{ href: m.href('/labs/'), label: 'Labs' }];
+  if (isLabGuide) {
+    eyebrow = `${labLabel(lab)} · ${stage.title}`;
+    title = pageTitle(doc.title);
+    lead = lab.question;
+    const p = m.labs[i - 1];
+    const n = m.labs[i + 1];
+    prev = p && { href: m.href(p.route), label: labLabel(p), title: pageTitle(p.doc.title) };
+    next = n && { href: m.href(n.route), label: labLabel(n), title: pageTitle(n.doc.title) };
+  } else {
+    crumbs.push({ href: m.href(lab.route), label: `${labLabel(lab)} · ${lab.short}` });
+    eyebrow = `${labLabel(lab)} · Evidence`;
+    prev = { href: m.href(lab.route), label: labLabel(lab), title: pageTitle(lab.doc.title) };
+  }
+  rail = {
+    title: 'Labs',
+    groups: [
+      {
+        items: m.labs.map((l) => ({
+          href: m.href(l.route),
+          num: l.number,
+          label: l.short,
+          current: l.route === route,
+          children: l === lab ? l.supporting.map((s) => ({ href: m.href(s.route), label: s.title.replace(/^Lab \d+ /, ''), current: s.route === route })) : undefined,
+        })),
+      },
+    ],
+  };
+} else if (concept) {
+  const i = m.concepts.indexOf(concept);
+  eyebrow = `Concept ${String(i + 1).padStart(2, '0')} · ${concept.short}`;
+  crumbs = [{ href: m.href('/concepts/'), label: 'Concepts' }];
+  const p = m.concepts[i - 1];
+  const n = m.concepts[i + 1];
+  prev = p && { href: m.href(p.route), label: 'Concept', title: p.short };
+  next = n && { href: m.href(n.route), label: 'Concept', title: n.short };
+  rail = {
+    title: 'Concepts',
+    groups: [{ items: m.concepts.map((c, j) => ({ href: m.href(c.route), num: String(j + 1).padStart(2, '0'), label: c.short, current: c === concept })) }],
+  };
+} else {
+  const flat = m.reference.flatMap((g) => g.docs);
+  const i = flat.findIndex((d) => d.file === file);
+  eyebrow = `Reference · ${refGroup!.title}`;
+  crumbs = [{ href: m.href('/reference/'), label: 'Reference' }];
+  const p = flat[i - 1];
+  const n = flat[i + 1];
+  prev = p && { href: m.href(p.route), label: 'Reference', title: p.doc.title };
+  next = n && { href: m.href(n.route), label: 'Reference', title: n.doc.title };
+  rail = {
+    title: 'Reference',
+    groups: m.reference.map((g) => ({ title: g.title, items: g.docs.map((d) => ({ href: m.href(d.route), label: d.doc.title, current: d.file === file })) })),
+  };
+}
+
+const description = isLabGuide ? `${lab!.question} ${lab!.summary}` : doc.intro || doc.title;
+---
+<DocLayout title={title} description={description.slice(0, 300)} section={section} headings={doc.headings} rail={rail}>
+  <header class="page-head" slot="head">
+    <nav class="crumbs" aria-label="Breadcrumb">
+      <ol>
+        {crumbs.map((c) => <li><a href={c.href}>{c.label}</a></li>)}
+        <li aria-current="page">{isLabGuide ? labLabel(lab!) : title}</li>
+      </ol>
+    </nav>
+    <p class="eyebrow"><span class="dot" aria-hidden="true"></span>{eyebrow}</p>
+    <h1>{title}</h1>
+    {lead && <p class="lead">{lead}</p>}
+    {concept && concept.labs.length > 0 && (
+      <p class="used-in">
+        <span>Practised in</span>
+        {concept.labs.map((l) => <a href={m.href(l.route)}><span class="mono">{l.number}</span> {l.short}</a>)}
+      </p>
+    )}
+  </header>
+
+  {isLabGuide && <LabBrief lab={lab!} />}
+
+  <div class="source-line" id="walkthrough">
+    <span>{isLabGuide ? 'Walkthrough' : 'Document'} from</span>
+    <a class="mono" href={sourceUrl(file)}>{file}</a>
+  </div>
+
+  <article class="prose" set:html={doc.html} />
+
+  {isLabGuide && lab!.supporting.length > 0 && (
+    <section class="related" aria-labelledby="related-title">
+      <h2 id="related-title">Measurements and results</h2>
+      <ul>
+        {lab!.supporting.map((s) => (
+          <li><a href={m.href(s.route)}>{s.title}</a><span>{m.docs.get(s.file)!.intro}</span></li>
+        ))}
+      </ul>
+    </section>
+  )}
+
+  <PrevNext prev={prev} next={next} />
+</DocLayout>
+
+<style>
+  .page-head {
+    margin-bottom: 0.5rem;
+  }
+
+  .crumbs ol {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    margin: 0 0 1.5rem;
+    padding: 0;
+    list-style: none;
+    font-size: var(--restack-font-size-caption);
+    color: var(--restack-color-text-muted);
+  }
+
+  .crumbs li + li::before {
+    content: '/';
+    margin-right: 0.25rem;
+    color: var(--restack-color-text-subtle);
+  }
+
+  .crumbs a {
+    color: var(--restack-color-text-secondary);
+    text-decoration: none;
+  }
+
+  .crumbs a:hover {
+    color: var(--restack-color-text-strong);
+    text-decoration: underline;
+  }
+
+  h1 {
+    margin: 0.75rem 0 0;
+    font-size: clamp(1.875rem, 1.2rem + 2.2vw, 2.5rem);
+    letter-spacing: var(--restack-letter-spacing-tight);
+    line-height: 1.12;
+  }
+
+  .lead {
+    margin: 1rem 0 0;
+    max-width: 40rem;
+    font-size: 1.1875rem;
+    line-height: 1.5;
+    color: var(--restack-color-text-secondary);
+  }
+
+  .used-in {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.375rem 1rem;
+    margin: 1.25rem 0 0;
+    font-size: var(--restack-font-size-small);
+  }
+
+  .used-in > span {
+    color: var(--restack-color-text-muted);
+  }
+
+  .used-in .mono {
+    font-size: var(--restack-font-size-caption);
+    color: var(--restack-color-text-subtle);
+  }
+
+  .used-in a {
+    text-decoration: none;
+  }
+
+  .used-in a:hover {
+    text-decoration: underline;
+  }
+
+  .source-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.5rem;
+    align-items: baseline;
+    margin: 2.5rem 0 1.75rem;
+    padding-bottom: 0.875rem;
+    border-bottom: 1px solid var(--restack-color-border-subtle);
+    font-size: var(--restack-font-size-caption);
+    color: var(--restack-color-text-muted);
+  }
+
+  .source-line a {
+    color: var(--restack-color-text-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .related {
+    margin-top: 3.5rem;
+    padding-top: 1.75rem;
+    border-top: 1px solid var(--restack-color-border-subtle);
+  }
+
+  .related h2 {
+    margin: 0 0 1rem;
+    font-size: var(--restack-font-size-heading);
+  }
+
+  .related ul {
+    display: grid;
+    gap: 1rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .related li {
+    display: grid;
+    gap: 0.25rem;
+  }
+
+  .related li a {
+    font-weight: 600;
+  }
+
+  .related li span {
+    font-size: var(--restack-font-size-small);
+    color: var(--restack-color-text-muted);
+  }
+</style>

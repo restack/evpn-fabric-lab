@@ -1,0 +1,231 @@
+---
+import CodeBlock from '../components/CodeBlock.astro';
+import DocLayout from '../layouts/DocLayout.astro';
+import { MAKE_TARGETS, model } from '../lib/content.ts';
+import { GITHUB } from '../lib/repo.ts';
+import { README, START_SECTIONS } from '../lib/routes.ts';
+
+const m = model(import.meta.env.BASE_URL);
+const readme = Object.fromEntries(m.readme.sections.map((s) => [s.id, s]));
+const section = (id: (typeof START_SECTIONS)[number]) => readme[id];
+
+const headings = [
+  { depth: 2, id: 'choose-a-path', text: 'Choose a path' },
+  { depth: 2, id: 'get-the-source', text: 'Get the source' },
+  { depth: 2, id: 'before-you-go-live', text: 'Before you go live' },
+  ...(['read-a-packet', 'prepare-the-host', 'follow-one-path', 'inspect-a-run'] as const).map((id) => ({ depth: 2, id, text: section(id).title })),
+  { depth: 2, id: 'make-targets', text: 'Make targets' },
+  { depth: 2, id: 'optional-dependencies', text: 'Optional dependencies' },
+  { depth: 2, id: 'test-changes', text: section('test-changes').title },
+  { depth: 2, id: 'where-next', text: 'Where next' },
+];
+
+const paths = [
+  {
+    n: '1',
+    title: 'Read and replay',
+    needs: 'Python 3.11 or newer with venv and pip, and tcpdump for the captures. No Docker and no root.',
+    go: [
+      { label: 'Read a packet', href: '#read-a-packet' },
+      { label: 'Replay the recordings', href: '#prepare-the-host' },
+    ],
+  },
+  {
+    n: '2',
+    title: 'Run the labs live',
+    needs: 'A dedicated x86-64 Linux machine or VM with Docker Engine, Containerlab 0.78.0, GNU Make and the pinned images.',
+    go: [
+      { label: 'Set up a clean VM', href: m.link('docs/clean-host.md') },
+      { label: 'Cut one uplink', href: '#follow-one-path' },
+    ],
+  },
+  {
+    n: '3',
+    title: 'Change and test',
+    needs: 'The offline suite needs only Python. The live suite needs an idle, prepared host.',
+    go: [{ label: 'Test changes', href: '#test-changes' }],
+  },
+];
+
+const clone = `git clone ${GITHUB}.git\ncd ${GITHUB.split('/').pop()}`;
+
+const optional = [
+  { what: 'jq and tcpdump', when: 'Reading saved JSON and captures in most walkthroughs', href: m.link('docs/clean-host.md', 'install-the-host-tools'), where: 'Install the host tools' },
+  { what: 'Multihoming router image', when: 'Lab 06 and the integration suite', href: m.link('images/frr-mh/README.md'), where: 'Lab 06 FRR build' },
+  { what: 'kind, kubectl, Helm and the Cilium CLI', when: 'Lab 08 and the full integration suite', href: m.link('docs/clean-host.md', 'kubernetes-tools'), where: 'Kubernetes tools' },
+  { what: 'EFL_BFD=1', when: 'The BFD comparison in the integration suite', href: m.link('labs/07-failure-convergence/measurements.md', 'what-changes-with-bfd'), where: 'What changes with BFD?' },
+  { what: 'EFL_KUBERNETES=1', when: 'Lab 08 in the integration suite', href: m.link('docs/integration-results.md', 'repeat-the-checks'), where: 'Repeat the checks' },
+];
+---
+<DocLayout
+  title="Start here"
+  description="Replay the recorded routes and packets offline, prepare a dedicated Linux host, run Lab 01 and tear it down."
+  section="start"
+  headings={headings}
+>
+  <header class="page-head" slot="head">
+    <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Start here</p>
+    <h1>Read a packet first, then build the fabric that sent it</h1>
+    <p class="lead">
+      Everything here runs from the repository root. Offline replay needs only Python. Live labs need a Linux host you can dedicate to privileged containers.
+    </p>
+  </header>
+
+  <div class="prose">
+    <h2 id="choose-a-path"><a class="anchor" href="#choose-a-path" aria-label="Link to Choose a path">#</a>Choose a path</h2>
+    <ol class="paths">
+      {paths.map((p) => (
+        <li>
+          <span class="n mono" aria-hidden="true">{p.n}</span>
+          <div>
+            <h3>{p.title}</h3>
+            <p>{p.needs}</p>
+            <p class="go">{p.go.map((g) => <a href={g.href}>{g.label}</a>)}</p>
+          </div>
+        </li>
+      ))}
+    </ol>
+
+    <h2 id="get-the-source"><a class="anchor" href="#get-the-source" aria-label="Link to Get the source">#</a>Get the source</h2>
+    <p>Every command on this site runs from the root of a checkout.</p>
+    <CodeBlock code={clone} />
+    <p><code>tcpdump</code> reads the saved packet captures. Python 3.11 or newer runs the offline tests. Neither needs Docker.</p>
+
+    <h2 id="before-you-go-live"><a class="anchor" href="#before-you-go-live" aria-label="Link to Before you go live">#</a>Before you go live</h2>
+    <div class="caution" role="note">
+      <ul>
+        <li>The labs run privileged containers and inject faults. Use a machine or VM that runs nothing else.</li>
+        <li>The Docker group gives root-level access, and the Containerlab package installs a setuid executable. Add only the dedicated lab account.</li>
+        <li>Keep other Docker workloads idle during the integration suite. Its teardown test compares host veth interfaces before and after each deployment.</li>
+        <li><code>make down</code> removes only the selected run. Its evidence stays under <code>artifacts/&lt;lab&gt;/&lt;run-id&gt;/</code>.</li>
+      </ul>
+      <p>Sources: <a href={m.link(README, 'prepare-the-host')}>Prepare the host</a> and <a href={m.link('docs/clean-host.md', 'install-docker-and-containerlab')}>Install Docker and Containerlab</a>.</p>
+    </div>
+  </div>
+
+  <div class="prose" set:html={section('read-a-packet').html} />
+  <div class="prose" set:html={section('prepare-the-host').html} />
+  <div class="prose" set:html={section('follow-one-path').html} />
+  <div class="prose" set:html={section('inspect-a-run').html} />
+
+  <div class="prose">
+    <h2 id="make-targets"><a class="anchor" href="#make-targets" aria-label="Link to Make targets">#</a>Make targets</h2>
+    <p>Every lab uses the same targets. Select a lab with <code>LAB</code>, a fault with <code>SCENARIO</code> and a deployment with <code>RUN_ID</code>. <code>make help</code> prints the accepted names.</p>
+    <div class="scroll table-scroll" role="region" aria-label="Table: Target, What it does">
+      <table>
+        <thead><tr><th>Target</th><th>What it does</th></tr></thead>
+        <tbody>
+          {Object.entries(MAKE_TARGETS).map(([target, what]) => (
+            <tr><td><code>make {target}</code></td><td>{what}</td></tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="optional-dependencies"><a class="anchor" href="#optional-dependencies" aria-label="Link to Optional dependencies">#</a>Optional dependencies</h2>
+    <p>The core labs need only the host tools and images above. Install these when a lab or suite asks for them.</p>
+    <div class="scroll table-scroll" role="region" aria-label="Table: Dependency, Needed for, Instructions">
+      <table>
+        <thead><tr><th>Dependency</th><th>Needed for</th><th>Instructions</th></tr></thead>
+        <tbody>
+          {optional.map((o) => (
+            <tr><td><code>{o.what}</code></td><td>{o.when}</td><td><a href={o.href}>{o.where}</a></td></tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="prose" set:html={section('test-changes').html} />
+
+  <div class="prose">
+    <h2 id="where-next"><a class="anchor" href="#where-next" aria-label="Link to Where next">#</a>Where next</h2>
+    <p>
+      <a href={m.href(m.labs[0].route)}>Phase 0</a> checks that EVPN can program Linux on your host.
+      <a href={m.href(m.labs[1].route)}>Lab 01</a> walks through the uplink cut from the block above.
+      The <a href={m.href('/labs/')}>lab path</a> lists every experiment by the question it answers.
+    </p>
+  </div>
+</DocLayout>
+
+<style>
+  .page-head h1 {
+    margin: 0.875rem 0 0;
+    font-size: clamp(1.875rem, 1.2rem + 2.2vw, 2.5rem);
+    letter-spacing: var(--restack-letter-spacing-tight);
+    line-height: 1.12;
+  }
+
+  .page-head .lead {
+    margin: 1rem 0 2.5rem;
+    max-width: 40rem;
+    font-size: 1.1875rem;
+    line-height: 1.5;
+    color: var(--restack-color-text-secondary);
+  }
+
+  .prose + .prose > :global(h2:first-child) {
+    margin-top: 3.25rem;
+  }
+
+  .paths {
+    display: grid;
+    gap: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border-top: 1px solid var(--restack-color-border-subtle);
+  }
+
+  .paths li {
+    display: grid;
+    grid-template-columns: 2rem minmax(0, 1fr);
+    gap: 0.75rem;
+    margin: 0;
+    padding: 1rem 0;
+    border-bottom: 1px solid var(--restack-color-border-subtle);
+  }
+
+  .paths li:last-child {
+    border-bottom: 0;
+  }
+
+  .paths .n {
+    font-size: 1.25rem;
+    line-height: 1.3;
+    color: var(--restack-color-text-subtle);
+  }
+
+  .paths h3 {
+    margin: 0;
+    font-size: var(--restack-font-size-subheading);
+  }
+
+  .paths p {
+    margin: 0.25rem 0 0;
+    font-size: var(--restack-font-size-small);
+    color: var(--restack-color-text-secondary);
+  }
+
+  .paths .go {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1.25rem;
+    margin-top: 0.5rem;
+  }
+
+  .caution {
+    padding: 0.25rem 0 0.25rem 1.125rem;
+    border-left: 2px solid var(--restack-color-warning);
+  }
+
+  .caution ul {
+    margin: 0;
+  }
+
+  .caution p {
+    margin: 0.75rem 0 0;
+    font-size: var(--restack-font-size-caption);
+    color: var(--restack-color-text-muted);
+  }
+</style>

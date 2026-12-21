@@ -1,0 +1,40 @@
+---
+import Base from '../layouts/Base.astro';
+import { withBase } from '../lib/routes.ts';
+
+const base = import.meta.env.BASE_URL;
+---
+<Base title="Page not found" description="This page does not exist.">
+  <div class="container missing">
+    <p class="eyebrow">404</p>
+    <h1>No route to this page</h1>
+    <p>The address may be from an older version of the site. Search for the topic, or start from the lab path.</p>
+    <p class="links">
+      <a class="button primary" href={withBase(base, '/labs/')}>Browse the labs</a>
+      <button type="button" class="button" data-search-open>Search</button>
+    </p>
+  </div>
+</Base>
+
+<style>
+  .missing {
+    padding-block: 6rem;
+    max-width: 40rem;
+    margin-inline: auto;
+  }
+
+  h1 {
+    margin: 0.75rem 0 0;
+    font-size: 2.25rem;
+  }
+
+  p {
+    color: var(--restack-color-text-secondary);
+  }
+
+  .links {
+    display: flex;
+    gap: 0.75rem;
+    margin-top: 2rem;
+  }
+</style>

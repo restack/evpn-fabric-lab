@@ -1,0 +1,72 @@
+---
+import PageHead from '../../components/PageHead.astro';
+import Base from '../../layouts/Base.astro';
+import { model } from '../../lib/content.ts';
+
+const m = model(import.meta.env.BASE_URL);
+---
+<Base title="Reference" description="Host setup, tested versions, recorded evidence, design decisions and release notes." section="reference">
+  <div class="container">
+    <PageHead eyebrow="Reference" title="Setup, evidence and decisions">
+      <p>The tested stack, the measured results and the recordings behind every offline test, rendered from the repository.</p>
+    </PageHead>
+    <div class="groups">
+      {m.reference.map((g, i) => (
+        <section aria-labelledby={`group-${i}`}>
+          <h2 id={`group-${i}`}>{g.title}</h2>
+          <ul>
+            {g.docs.map((d) => (
+              <li>
+                <a href={m.href(d.route)}>{d.doc.title}</a>
+                <p>{d.blurb}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
+  </div>
+</Base>
+
+<style>
+  .groups {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 24rem), 1fr));
+    gap: 0 3rem;
+    border-top: 1px solid var(--restack-color-border);
+  }
+
+  section {
+    padding: 1.75rem 0;
+    border-bottom: 1px solid var(--restack-color-border-subtle);
+  }
+
+  h2 {
+    margin: 0 0 1rem;
+    font-family: var(--restack-font-family-mono);
+    font-size: var(--restack-font-size-micro);
+    font-weight: 500;
+    letter-spacing: var(--restack-letter-spacing-caps);
+    text-transform: uppercase;
+    color: var(--restack-color-text-muted);
+  }
+
+  ul {
+    display: grid;
+    gap: 1.125rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  li a {
+    font-size: 1.0625rem;
+    font-weight: 600;
+  }
+
+  li p {
+    margin: 0.25rem 0 0;
+    font-size: var(--restack-font-size-small);
+    color: var(--restack-color-text-secondary);
+  }
+</style>

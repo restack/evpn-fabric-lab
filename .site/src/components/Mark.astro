@@ -1,0 +1,16 @@
+---
+// The fabric mark: two spines over two leaves with every uplink drawn, one leaf lit.
+interface Props {
+  size?: number;
+}
+const { size = 22 } = Astro.props;
+---
+<svg class="mark" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+  <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+    <path d="M6 6.5v11M18 6.5v11M6.6 6.9l10.8 10.2M17.4 6.9 6.6 17.1" opacity="0.72" />
+  </g>
+  <rect x="2.5" y="3" width="7" height="3.5" rx="1.25" fill="currentColor" />
+  <rect x="14.5" y="3" width="7" height="3.5" rx="1.25" fill="currentColor" />
+  <rect x="14.5" y="17.5" width="7" height="3.5" rx="1.25" fill="currentColor" />
+  <rect x="2.5" y="17.5" width="7" height="3.5" rx="1.25" fill="var(--restack-color-primary-strong)" />
+</svg>
