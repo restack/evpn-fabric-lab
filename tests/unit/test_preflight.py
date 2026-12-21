@@ -3,6 +3,7 @@ import gzip
 import json
 import os
 import platform
+import signal
 import stat
 import subprocess
 
@@ -90,6 +91,41 @@ KERNEL_7_0 = bond_reply(lacp_strict=True, min_links=1)
 UBUNTU_6_8 = bond_reply(min_links=1)
 
 
+class DockerRun:
+    def __init__(self, argv, *outcomes, **popen):
+        if isinstance(outcomes[0], OSError):
+            raise outcomes[0]
+        self.args, self.outcomes, self.returncode, self.input, self.waits = tuple(argv), list(outcomes), None, None, []
+        self.in_terminal_group = popen.get("process_group") != 0 and not popen.get("start_new_session")
+
+    def communicate(self, input=None, timeout=None):
+        if self.returncode is not None:
+            return "", ""
+        if input is not None:
+            self.input = input
+        self.waits.append(timeout)
+        outcome = self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
+        if isinstance(outcome, subprocess.TimeoutExpired) and timeout is None:
+            pytest.fail("waited without a bound on a docker client that never finishes")
+        if isinstance(outcome, KeyboardInterrupt) and self.in_terminal_group:
+            self.returncode = -signal.SIGINT
+        if isinstance(outcome, BaseException):
+            raise outcome
+        if isinstance(outcome, str):
+            outcome = subprocess.CompletedProcess(self.args, 0, outcome + "\n", "")
+        self.returncode = outcome.returncode
+        return outcome.stdout, outcome.stderr
+
+    def kill(self):
+        if self.returncode is None:
+            self.returncode = -signal.SIGKILL
+
+    def wait(self, timeout=None):
+        if self.returncode is None:
+            pytest.fail("waited on a docker client that is still running")
+        return self.returncode
+
+
 @pytest.fixture
 def host(monkeypatch, tmp_path):
     (tmp_path / "sys/module/veth").mkdir(parents=True)
@@ -113,6 +149,7 @@ def host(monkeypatch, tmp_path):
         return subprocess.CompletedProcess(argv, 0, answer + "\n", "")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **popen: DockerRun(argv, answers["docker", "run"], **popen))
     monkeypatch.setattr(os, "geteuid", lambda: 0)
     monkeypatch.setattr(platform, "release", lambda: "7.0.0")
     for module in ("bridge", "vxlan", "8021q", "vrf", "macvlan", "bonding", "sch_ingress",
@@ -339,13 +376,10 @@ def bond_check(report):
 
 
 def forbid_probe(monkeypatch):
-    fake = subprocess.run
+    def popen(argv, **kwargs):
+        pytest.fail(f"the bond probe ran: {argv}")
 
-    def run(argv, **kwargs):
-        assert tuple(argv[:2]) != ("docker", "run"), "the bond probe ran"
-        return fake(argv, **kwargs)
-
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", popen)
 
 
 def test_native_lab06_passes_when_the_kernel_reads_back_strict_lacp(host):
@@ -386,18 +420,9 @@ def test_native_lab06_fails_unless_the_kernel_reads_back_strict_lacp(host, optio
     (subprocess.CompletedProcess((), 0, '[{"linkinfo": {"info_data": "min_links lacp_strict"}}]', ""),
      '"info_data": "min_links lacp_strict"'),
 ])
-def test_probe_errors_and_unreadable_replies_do_not_count_as_support(host, monkeypatch, result, diagnostic):
-    _, root = host
-    fake = subprocess.run
-
-    def run(argv, **kwargs):
-        if tuple(argv[:2]) != ("docker", "run"):
-            return fake(argv, **kwargs)
-        if isinstance(result, Exception):
-            raise result
-        return result
-
-    monkeypatch.setattr(subprocess, "run", run)
+def test_probe_errors_and_unreadable_replies_do_not_count_as_support(host, result, diagnostic):
+    answers, root = host
+    answers["docker", "run"] = result
     report = preflight.run(LAB06, root, require_images=False)
     assert not report["passed"] and failed(report) == [BOND]
     assert diagnostic in bond_check(report)["observed"]
@@ -407,20 +432,24 @@ def test_probe_runs_ip_from_the_inspected_native_image_without_host_access(host,
     _, root = host
     pins = preflight.read_versions()
     ids = {pins[key]: f"sha256:{n:064x}" for n, key in enumerate(("FRR_IMAGE", "HOST_IMAGE", "FRR_MH_IMAGE"), 1)}
-    fake, probes, commands = subprocess.run, [], []
+    fake, start, clients, commands = subprocess.run, subprocess.Popen, [], []
 
     def docker(argv, **kwargs):
         commands.append(tuple(argv[:3]))
         if tuple(argv[:3]) == ("docker", "image", "inspect"):
             return subprocess.CompletedProcess(argv, 0, ids[argv[-1]] + "\n", "")
-        if tuple(argv[:2]) == ("docker", "run"):
-            probes.append((tuple(argv), kwargs))
         return fake(argv, **kwargs)
 
+    def popen(argv, **kwargs):
+        clients.append(start(argv, **kwargs))
+        return clients[-1]
+
     monkeypatch.setattr(subprocess, "run", docker)
+    monkeypatch.setattr(subprocess, "Popen", popen)
     report = preflight.run(LAB06, root, require_images=True)
     assert report["passed"], failed(report)
-    [(argv, kwargs)] = probes
+    [client] = clients
+    argv = client.args
     image = argv.index(ids[pins["FRR_MH_IMAGE"]])
     label = argv[argv.index("--label") + 1]
     assert argv[:image] == (
@@ -428,13 +457,14 @@ def test_probe_runs_ip_from_the_inspected_native_image_without_host_access(host,
         "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--entrypoint", "ip",
     )
     assert argv[image + 1:] == ("-j", "-d", "-batch", "-")
-    add, show = kwargs["input"].splitlines()
+    add, show = client.input.splitlines()
     assert add.startswith("link add bond0 type bond mode 802.3ad ") and add.endswith(" min_links 1 lacp_strict on")
     assert show == "link show dev bond0"
-    assert 0 < kwargs["timeout"] <= 60
+    [timeout] = client.waits
+    assert 0 < timeout <= 60
     assert ("docker", "rm", "-f") not in commands and ("docker", "ps", "-aq") not in commands
     evidence = bond_check(report)["evidence"]
-    assert evidence.startswith(" ".join(argv)) and evidence.endswith(kwargs["input"])
+    assert evidence.startswith(" ".join(argv)) and evidence.endswith(client.input)
 
 
 TIMEOUT = subprocess.TimeoutExpired("docker", 30)
@@ -442,25 +472,33 @@ DAEMON_DOWN = subprocess.CompletedProcess((), 1, "", "Cannot connect to the Dock
 
 
 class Daemon:
-    def __init__(self, monkeypatch, abort):
-        self.abort, self.creates, self.broken = abort, True, {}
+    def __init__(self, monkeypatch, *outcomes, late_listing=True):
+        self.outcomes, self.late_listing, self.broken = outcomes, late_listing, {}
         self.containers = {"c" * 64: "containerlab=fabric", "d" * 64: ""}
-        self.labels, self.created, self.cleanup = [], [], []
+        self.labels, self.created, self.in_flight = [], [], {}
         self.fake = subprocess.run
         monkeypatch.setattr(subprocess, "run", self.run)
+        monkeypatch.setattr(subprocess, "Popen", self.popen)
+
+    def popen(self, argv, **kwargs):
+        self.client = DockerRun(argv, *self.outcomes, **kwargs)
+        self.labels.append(argv[argv.index("--label") + 1])
+        self.created.append(f"{len(self.created) + 1:064x}")
+        self.in_flight[self.client] = self.created[-1], self.labels[-1]
+        return self.client
+
+    def finish_abandoned_creates(self):
+        for client in [c for c in self.in_flight if c.returncode is not None and c.returncode < 0]:
+            container, label = self.in_flight.pop(client)
+            self.containers[container] = label
+        return self.containers
 
     def run(self, argv, **kwargs):
         argv = tuple(argv)
         command = argv[1] if argv[0] == "docker" else None
-        if command == "run":
-            label = argv[argv.index("--label") + 1] if "--label" in argv else ""
-            self.labels.append(label)
-            if self.creates:
-                self.created.append(f"{len(self.containers):064x}")
-                self.containers[self.created[-1]] = label
-            raise self.abort
         if command == "rm" or (command == "ps" and not {"-a", "-aq", "--all"}.isdisjoint(argv)):
-            self.cleanup.append(argv)
+            if not self.late_listing:
+                self.finish_abandoned_creates()
             broken = self.broken.get(command)
             if isinstance(broken, BaseException):
                 raise broken
@@ -476,49 +514,78 @@ class Daemon:
         return self.fake(argv, **kwargs)
 
 
-def test_a_timed_out_probe_removes_only_its_own_container(host, monkeypatch):
+def test_docker_finishes_a_probe_it_was_still_creating_at_the_deadline(host, monkeypatch):
+    _, root = host
+    docker = Daemon(monkeypatch, TIMEOUT, KERNEL_7_0)
+    others = dict(docker.containers)
+    report = preflight.run(LAB06, root, require_images=False)
+    assert docker.finish_abandoned_creates() == others
+    assert failed(report) == [BOND]
+    assert bond_check(report)["observed"] == "probe timed out after 30s"
+
+
+@pytest.mark.parametrize(("outcomes", "returncode"), [
+    ((KeyboardInterrupt(), KERNEL_7_0), 0),
+    ((KeyboardInterrupt(), KeyboardInterrupt()), None),
+])
+def test_ctrl_c_leaves_docker_to_finish_the_probe_and_keeps_the_interrupt(host, monkeypatch, outcomes, returncode):
+    _, root = host
+    docker = Daemon(monkeypatch, *outcomes)
+    others = dict(docker.containers)
+    with pytest.raises(KeyboardInterrupt):
+        preflight.run(LAB06, root, require_images=False)
+    assert docker.client.returncode == returncode and docker.finish_abandoned_creates() == others
+
+
+def test_a_probe_docker_cannot_finish_names_the_label_of_its_late_container(host, monkeypatch):
     _, root = host
     docker = Daemon(monkeypatch, TIMEOUT)
     others = dict(docker.containers)
+    observed = bond_check(preflight.run(LAB06, root, require_images=False))["observed"]
+    [label] = docker.labels
+    assert observed == (f"probe timed out after 30s; killed the docker client after {preflight.SETTLE_TIMEOUT}s more; "
+                        f"no probe container labelled {label} listed yet")
+    assert {owner for c, owner in docker.finish_abandoned_creates().items() if c not in others} == {label}
+
+
+@pytest.mark.parametrize("result", [
+    subprocess.CompletedProcess((), 125, "", "docker: Error response from daemon: conflict\n"),
+    subprocess.CompletedProcess((), -9, "", ""),
+])
+def test_a_client_that_fails_after_the_deadline_claims_no_cleanup(host, monkeypatch, result):
+    _, root = host
+    docker = Daemon(monkeypatch, TIMEOUT, result)
+    observed = bond_check(preflight.run(LAB06, root, require_images=False))["observed"]
+    [label] = docker.labels
+    assert observed == (f"probe timed out after 30s; docker client exited {result.returncode}; "
+                        f"no probe container labelled {label} listed yet")
+
+
+def test_a_killed_probe_client_removes_only_its_own_container(host, monkeypatch):
+    _, root = host
+    docker = Daemon(monkeypatch, TIMEOUT, late_listing=False)
+    others = dict(docker.containers)
     report = preflight.run(LAB06, root, require_images=False)
     [container] = docker.created
-    assert docker.containers == others
+    assert docker.finish_abandoned_creates() == others
     assert failed(report) == [BOND]
-    assert bond_check(report)["observed"] == f"probe timed out after 30s; removed probe container {container}"
+    assert bond_check(report)["observed"] == (
+        f"probe timed out after 30s; killed the docker client after {preflight.SETTLE_TIMEOUT}s more; "
+        f"removed probe container {container}")
 
 
 def test_each_probe_reclaims_by_its_own_random_label(host, monkeypatch):
     _, root = host
-    docker = Daemon(monkeypatch, TIMEOUT)
+    docker = Daemon(monkeypatch, TIMEOUT, late_listing=False)
     docker.broken["ps"] = DAEMON_DOWN
     preflight.run(LAB06, root, require_images=False)
-    stranded = dict(docker.containers)
+    stranded = dict(docker.finish_abandoned_creates())
     del docker.broken["ps"]
     preflight.run(LAB06, root, require_images=False)
-    assert docker.containers == stranded
+    assert docker.finish_abandoned_creates() == stranded
     first, second = (label.partition("=") for label in docker.labels)
     assert first[0] == second[0] and first[2] != second[2]
     assert all(len(bytes.fromhex(token)) >= 16 for token in (first[2], second[2]))
-
-
-def test_a_probe_that_left_no_container_reports_no_cleanup(host, monkeypatch):
-    _, root = host
-    docker = Daemon(monkeypatch, TIMEOUT)
-    docker.creates = False
-    others = dict(docker.containers)
-    report = preflight.run(LAB06, root, require_images=False)
-    assert docker.containers == others
-    assert not [argv for argv in docker.cleanup if argv[1] == "rm"]
-    assert bond_check(report)["observed"] == "probe timed out after 30s"
-
-
-def test_an_interrupted_probe_removes_its_container_and_keeps_the_interrupt(host, monkeypatch):
-    _, root = host
-    docker = Daemon(monkeypatch, KeyboardInterrupt())
-    others = dict(docker.containers)
-    with pytest.raises(KeyboardInterrupt):
-        preflight.run(LAB06, root, require_images=False)
-    assert docker.created and docker.containers == others
 
 
 @pytest.mark.parametrize(("command", "trouble"), [
@@ -529,13 +596,14 @@ def test_an_interrupted_probe_removes_its_container_and_keeps_the_interrupt(host
 ])
 def test_cleanup_trouble_keeps_the_original_failure_without_claiming_removal(host, monkeypatch, command, trouble):
     _, root = host
-    docker = Daemon(monkeypatch, TIMEOUT)
+    docker = Daemon(monkeypatch, TIMEOUT, late_listing=False)
     docker.broken[command] = trouble
     observed = bond_check(preflight.run(LAB06, root, require_images=False))["observed"]
     [container] = docker.created
     assert container in docker.containers
-    assert observed.startswith("probe timed out after 30s; could not ") and "removed" not in observed
-    docker.abort = KeyboardInterrupt()
+    assert observed.startswith("probe timed out after 30s; killed the docker client after ")
+    assert "; could not " in observed and "removed" not in observed
+    docker.outcomes = (KeyboardInterrupt(), TIMEOUT)
     with pytest.raises(KeyboardInterrupt):
         preflight.run(LAB06, root, require_images=False)
 

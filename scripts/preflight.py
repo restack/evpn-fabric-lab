@@ -20,6 +20,7 @@ from scripts.runtime import LABS, check_lab, read_versions
 ModuleAvailability = Literal["loaded", "builtin", "module", "missing"]
 KernelOption = Literal["enabled", "disabled", "unknown"]
 PROBE_TIMEOUT = 30
+SETTLE_TIMEOUT = 10
 STRICT_LACP = "min_links 1, lacp_strict true"
 STRICT_BOND = (
     "link add bond0 type bond mode 802.3ad miimon 100 lacp_rate fast xmit_hash_policy layer3+4 min_links 1 lacp_strict on\n"
@@ -88,6 +89,8 @@ def remove_probe(label: str) -> str:
     containers = output("docker", "ps", "-aq", "--no-trunc", "--filter", f"label={label}")
     if containers is None:
         return f"; could not look for a probe container labelled {label}"
+    if not containers:
+        return f"; no probe container labelled {label} listed yet"
     notes = []
     for container in containers.split():
         outcome = "removed" if output("docker", "rm", "-f", container) is not None else "could not remove"
@@ -95,26 +98,38 @@ def remove_probe(label: str) -> str:
     return "".join(notes)
 
 
+def settle_probe(proc: subprocess.Popen, label: str) -> str:
+    try:
+        proc.communicate(timeout=SETTLE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        return f"; killed the docker client after {SETTLE_TIMEOUT}s more{remove_probe(label)}"
+    return f"; docker client exited {proc.returncode}{remove_probe(label)}" if proc.returncode else ""
+
+
 def strict_lacp_readback(argv: tuple[str, ...], label: str) -> tuple[bool, str]:
     try:
-        proc = subprocess.run(argv, input=STRICT_BOND, capture_output=True, text=True, errors="replace",
-                              timeout=PROBE_TIMEOUT, check=False)
-    except subprocess.TimeoutExpired:
-        return False, f"probe timed out after {PROBE_TIMEOUT}s{remove_probe(label)}"
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, errors="replace", process_group=0)
     except OSError as exc:
         return False, f"probe failed: {exc}"
+    try:
+        stdout, stderr = proc.communicate(STRICT_BOND, timeout=PROBE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return False, f"probe timed out after {PROBE_TIMEOUT}s{settle_probe(proc, label)}"
     except BaseException:
-        remove_probe(label)
+        settle_probe(proc, label)
         raise
     if proc.returncode:
-        error = proc.stderr.strip().partition("\n")[0]
+        error = stderr.strip().partition("\n")[0]
         return False, f"probe exited {proc.returncode}: {error}"
     try:
-        [link] = json.loads(proc.stdout)
+        [link] = json.loads(stdout)
         info = link["linkinfo"]["info_data"]
         values = {key: info[key] for key in ("min_links", "lacp_strict") if key in info}
     except (ValueError, KeyError, TypeError):
-        return False, f"unreadable ip reply {proc.stdout.strip()!r}"
+        return False, f"unreadable ip reply {stdout.strip()!r}"
     observed = ", ".join(f"{key} {json.dumps(values[key])}" if key in values else f"{key} absent"
                          for key in ("min_links", "lacp_strict"))
     min_links = values.get("min_links")
