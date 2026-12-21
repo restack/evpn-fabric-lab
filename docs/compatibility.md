@@ -51,6 +51,8 @@ Each cold deployment started with the veth and VXLAN modules unloaded. Preflight
 
 On 6.8.0-155, `ip` from iproute2 7.3.0 created each attachment bond with `min_links 1 lacp_strict on` and exited successfully. The Netlink readback listed `min_links` and had no `lacp_strict` attribute. The verifier stops when the option is missing, so the runner never cut a member. All other checks passed in all three rounds, including the forwarding, flood and packet checks. The option controls carrier during [member repair](../images/frr-mh/README.md#member-repair). No trial on 6.8.0-155 cut or restored a member, so carrier behavior during failure and repair remains untested on that kernel.
 
+The preflight at `24b0fbd` did not read the bond back, so it passed on 6.8.0-155. Later revisions add the [strict readback check](#experimental-multihoming). Guest E did not run that check.
+
 On the Debian build, every preflight module check passed. Debian's configuration leaves `CONFIG_NET_TC_SKB_EXT` unset, and the native preflight requires it, so Lab 06 never deployed.
 
 We probed each kernel inside a disposable container namespace with the lab images.
@@ -384,9 +386,27 @@ and gact. The native build also uses `cls_fw`, `act_skbedit` and
 `CONFIG_NET_TC_SKB_EXT`. The host kernel must support flower's `l2_miss`
 and the [bonding driver's `lacp_strict` option](https://www.kernel.org/doc/html/latest/networking/bonding.html).
 The lab sets `min_links 1 lacp_strict on` on the attachment leaves.
-Preflight cannot prove that the kernel understands these options.
+Preflight cannot prove `l2_miss` support.
 On Ubuntu's `6.8.0-155-generic` the command with `lacp_strict` succeeded and the Netlink readback omitted the option.
 See [other kernels](#other-kernels).
+
+For `lacp_strict`, native preflight reads the kernel's answer back.
+After every other required check passes, it starts a temporary container from the inspected `FRR_MH_IMAGE` ID.
+The container runs with `--network none`, so it gets its own network namespace with only loopback.
+It has no lab volumes, no host network and only the `NET_ADMIN` capability.
+Its `ip` creates a bond with the lab's settings and reads it back with `ip -j -d`.
+The bond stays in the container's namespace, and Docker removes the container on exit.
+The check `preflight.bond.lacp_strict` passes only for `min_links 1` and `lacp_strict true`.
+A failed command, a timeout or an unreadable reply also fails it.
+If `bonding` is not loaded yet, the kernel may load the module on the host.
+On the [tested stack](#tested-stack) with `7.0.0-44-generic`, the check read back `min_links 1, lacp_strict true`.
+The unit tests replay the 6.8.0-155 readback, and the check fails with `min_links 1, lacp_strict absent`.
+
+Standalone `make preflight` warns and skips the probe while the native image is missing.
+`make up` requires the image and the check before it creates a run directory.
+Build the image and run preflight again.
+A rebuild does not help a kernel that drops the option.
+The probe tests one bond without members, so it says nothing about carrier during member repair.
 `make verify` checks the installed flags, filters, bond settings and packets.
 
 | Mode on this host | Who installs the forwarding state? | Evidence |
