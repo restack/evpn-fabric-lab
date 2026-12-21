@@ -302,7 +302,7 @@ def ipv4(src, dst, payload, ttl, proto=1, df=True):
 
 def frame(packet):
     request = packet["leg"] == "request"
-    icmp = struct.pack("!BBHHH", 8 if request else 0, 0, 0, 7, packet["seq"]) + bytes(64)
+    icmp = struct.pack("!BBHHH", 8 if request else 0, 0, 0, 7, packet["seq"]) + packet.get("payload", bytes(64))
     ip = ipv4(packet["src"], packet["dst"], icmp, packet["ttl"], df=request)
     inner = bytes.fromhex(packet["dmac"].replace(":", "") + packet["smac"].replace(":", "")) + b"\x08\x00" + ip
     if "vni" not in packet:
@@ -336,10 +336,12 @@ def echoes(src, dst, smac, dmac, ttls, answered=True, **outer):
 def external_taps():
     approved, rejected = ("192.168.10.11", "203.0.113.1"), ("192.168.10.11", "198.51.100.1")
     handoff = echoes(*approved, BORDER_MAC, CE_MAC, (62, 64))
+    pin = dict(leg="request", seq=1, src="10.254.0.11", dst="10.254.0.13", smac=RMAC1, dmac=RMAC3,
+               ttl=64, payload=bytes(range(56)))
     return {
         ("leaf1", "eth5"): echoes(*approved, HOSTA, RMAC1, (64, 62)) + echoes(*rejected, HOSTA, RMAC1, (64,), answered=False),
-        ("leaf1", "eth1"): echoes(*approved, RMAC1, RMAC3, (63, 63), near="10.254.0.11", far="10.254.0.13", vni=50001),
-        ("leaf1", "eth2"): [],
+        ("leaf1", "eth1"): echoes(*approved, RMAC1, RMAC3, (63, 63), near="10.254.0.11", far="10.254.0.13", vni=50001) + [pin],
+        ("leaf1", "eth2"): [pin.copy()],
         ("border1", "eth6"): handoff,
         ("ce1", "eth2"): copy.deepcopy(handoff),
     }
@@ -376,6 +378,8 @@ def test_the_external_window_replays_paired_echoes_at_every_hop(tmp_path):
 
 
 WIRE_FAULTS = {
+    "no-uplink-pin": lambda taps: taps["leaf1", "eth2"].clear(),
+    "reverse-only": lambda taps: taps["leaf1", "eth2"][0].update(leg="reply", src="10.254.0.13", dst="10.254.0.11"),
     "bridged-ttl-at-access": lambda taps: taps["leaf1", "eth5"][1].update(ttl=64),
     "routed-twice-at-handoff": lambda taps: taps["ce1", "eth2"][0].update(ttl=61),
     "l2-vni-on-uplink": lambda taps: taps["leaf1", "eth1"][2].update(vni=10010),

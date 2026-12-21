@@ -46,6 +46,8 @@ def captures(saved, observed, taps, *, isolation):
         decode = decode_wire if tap.uplink else decode_access
         packets = [tenants.decode(frame, tap) if isolation else decode(frame, with_ttl=True) for frame in frames]
         assert None not in packets and packets == json.loads(decoded.read_text()), tap
+        if tap.uplink and not isolation:
+            irb.decode_pins(packets, frames)
         seen[tap] = packets
     return seen
 
@@ -65,8 +67,11 @@ def replay_irb(window, seen, observed):
     flows, stray, pinned = irb._trace(window, seen)
     assert not stray, stray
     assert observed["stray"] == [] and observed["unpinned"] == []
-    assert observed["pinned"] == {pin.tap.name: pinned[pin.tap] for pin in window.pins}
-    assert all(pinned[pin.tap] for pin in window.pins)
+    assert all(pinned[pin.tap] == 1 for pin in window.pins)
+    requests = {pin.tap.name: pinned[pin.tap] for pin in window.pins}
+    # Older summaries counted both directions. The raw requests are mandatory in either format.
+    both = {pin.tap.name: sum(p["proto"] == 1 for p in seen[pin.tap]) for pin in window.pins}
+    assert observed["pinned"] in (requests, both)
     extra = window.extra(seen)
     assert extra == window.expected and extra.items() <= observed.items(), extra
     for flow in window.flows:

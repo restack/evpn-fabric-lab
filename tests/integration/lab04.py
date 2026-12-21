@@ -5,6 +5,7 @@ from ipaddress import ip_network
 from pathlib import Path
 from typing import NamedTuple
 
+from scripts import verify_irb_wire as irb
 from scripts.fault_wire import edge
 from scripts.runtime import LABS
 from scripts.verify_capture import capture_frames_and_status, decode_access, decode_wire
@@ -234,6 +235,15 @@ def replay_wire(path, manifest, check):
         seen[node, iface] = [decode(record, with_ttl=True) for record in records]
         assert status["complete"] and status.items() <= statuses[f"{node} {iface}"].items(), (check["id"], node, iface)
         assert None not in seen[node, iface] and json.loads(saved.read_text()) == seen[node, iface], (check["id"], node, iface)
+        if decode is decode_wire and check["id"] != "irb.wire.hosts":
+            if check["id"] == "irb.wire.external":
+                remote = manifest["irb"]["external"]["border"]
+            else:
+                (remote,) = [side.leaf for side, _ in sides(manifest) if side.leaf != node]
+            endpoints = (manifest["nodes"][node]["vtep"], manifest["nodes"][remote]["vtep"])
+            irb.decode_pins(seen[node, iface], records)
+            requests = [p["pin"] for p in seen[node, iface] if irb.pin_request(p, *endpoints)]
+            assert len(requests) == 1, (check["id"], node, iface, requests)
 
     for flow in flows:
         answered = flow.hops[0].ttls[1] is not None

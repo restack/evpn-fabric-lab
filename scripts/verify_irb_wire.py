@@ -26,6 +26,9 @@ CASES = ("routed", "external", "stretched")
 UPLINK_BPF = f"ip and (udp port {VXLAN_PORT} or icmp or ip[6:2] & 0x3fff != 0)"
 BROADCAST = "ff:ff:ff:ff:ff:ff"
 LEGS = {"request": "icmp-echo-request", "reply": "icmp-echo-reply"}
+# iputils writes a timeval over the first 16 bytes of its default 56-byte pattern.
+PIN_BYTES = 56
+PIN_SUFFIX = bytes(range(16, PIN_BYTES)).hex()
 BENIGN = ("arp-request", "arp-reply", "ethertype-0x86dd")
 ADDRESSES = ("inner_src", "inner_dst", "outer_src", "outer_dst")
 SUMMARY = ("kind", "inner_src", "inner_dst", "inner_src_mac", "inner_dst_mac", "icmp_id", "icmp_seq", "vni",
@@ -287,12 +290,13 @@ def _probe(session: Session, window: Window, expected: dict) -> tuple[bool, Any]
     observed.update(flows=flows, stray=stray, **window.extra(seen))
     if window.pins:
         observed["pinned"] = {pin.tap.name: pinned[pin.tap] for pin in window.pins}
-        observed["unpinned"] = [name for name, count in observed["pinned"].items() if not count]
+        observed["unpinned"] = [name for name, count in observed["pinned"].items() if count != 1]
     sound = (
         len(observed["taps"]) == len(window.taps)
         and all(tap["complete"] and not tap["malformed"] for tap in observed["taps"].values())
         and observed["timely"]
         and all(stimulus["ran"] for stimulus in observed["stimuli"].values())
+        and all(observed["stimuli"].get(f"{pin.tap.name} pin", {}).get("transmitted") == 1 for pin in window.pins)
     )
     delivered = all(
         {key: (flows[name]["ping"] or {}).get(key) for key in want["ping"]} == want["ping"]
@@ -316,6 +320,8 @@ def _capture(session: Session, taps: tuple[Tap, ...],
         decode = decode_wire if tap.uplink else decode_access
         seen[tap] = [decoder(record, tap) if decoder else decode(record, with_ttl=True) for record in records]
         session.save(tap.node, f"{tap.iface}.json", json.dumps(seen[tap], indent=2) + "\n")
+        if tap.uplink and decoder is None:
+            decode_pins(seen[tap], records)
         statuses[tap.name] = {**status, "malformed": seen[tap].count(None)}
 
     stimuli: dict[str, dict] = {}
@@ -366,6 +372,26 @@ def _ping(session: Session, node: str, name: str, argv: list[str], count: int) -
     return {**result, "ran": result["exit"] in (0, 1) and result["transmitted"] == count}
 
 
+def decode_pins(packets: list, records: list[bytes]) -> None:
+    for packet, frame in zip(packets, records, strict=True):
+        if (not packet or packet["proto"] != 1 or packet["fragmented"]
+                or packet["outer_len"] != ICMP_IPV4_HEADERS + PIN_BYTES):
+            continue
+        echo = decode_access(frame, with_payload=True) or {}
+        payload = echo.get("icmp_payload", "")
+        if (echo.get("kind") in LEGS.values() and echo.get("icmp_seq") == 1
+                and len(payload) == 2 * PIN_BYTES and payload.endswith(PIN_SUFFIX)):
+            src, dst = packet["outer_src"], packet["outer_dst"]
+            if echo["kind"] == LEGS["reply"]:
+                src, dst = dst, src
+            packet["pin"] = (src, dst, echo["icmp_id"], payload)
+
+
+def pin_request(packet: dict, src: str, dst: str) -> bool:
+    return ("pin" in packet and packet["outer_src"] == src and packet["outer_dst"] == dst
+            and packet["pin"][:2] == (src, dst))
+
+
 def _trace(window: Window, seen: dict[Tap, list]) -> tuple[dict[str, dict], list[dict], Counter]:
     report = {
         flow.name: {
@@ -377,8 +403,13 @@ def _trace(window: Window, seen: dict[Tap, list]) -> tuple[dict[str, dict], list
         }
         for flow in window.flows
     }
-    pairs = {frozenset((pin.src, pin.dst)) for pin in window.pins}
     pinned: Counter = Counter()
+    requests = set()
+    for pin in window.pins:
+        for packet in seen.get(pin.tap, []):
+            if packet and pin_request(packet, pin.src, pin.dst):
+                requests.add(packet["pin"])
+                pinned[pin.tap] += 1
 
     def claim(tap: Tap, packet: dict) -> bool:
         for flow in window.flows:
@@ -401,10 +432,8 @@ def _trace(window: Window, seen: dict[Tap, list]) -> tuple[dict[str, dict], list
                     and (packet["inner_src"], packet["inner_dst"]) == (flow.errors_from, flow.src)):
                 found["errors"] += 1
                 return True
-        if (tap.uplink and "vni" not in packet and packet["proto"] == 1 and not packet["fragmented"]
-                and frozenset((packet["outer_src"], packet["outer_dst"])) in pairs):
-            pinned[tap] += 1
-            return True
+        if tap.uplink and packet["proto"] == 1:
+            return packet.get("pin") in requests
         return packet.get("kind") in BENIGN
 
     stray = []

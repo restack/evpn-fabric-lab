@@ -101,7 +101,7 @@ def between_hosts(packet):
 
 
 def pin(src, dst):
-    return echo({**UPLINK_MAC, "ip": src}, {**UPLINK_MAC, "ip": dst}, size=56, flags=0)
+    return echo({**UPLINK_MAC, "ip": src}, {**UPLINK_MAC, "ip": dst}, data=bytes(range(56)), flags=0)
 
 
 def patch(frame, offset, value):
@@ -429,6 +429,58 @@ def test_the_rejected_probe_must_be_sent_unanswered_and_absent_beyond_the_leaf(l
         assert external["observed"]["stimuli"]["192.168.10.11 to 198.51.100.1"]["ran"] is False
     if fault == "unpinned":
         assert external["observed"]["unpinned"] == ["leaf1 eth2"]
+
+
+@pytest.mark.parametrize("replace", [
+    lambda q: [answer(q, ttl=63)],
+    lambda q: [patch(q, 34, b"\x03\x01")],
+    lambda q: [patch(q, 35, b"\x01")],
+    lambda q: [patch(q, 40, b"\x00\x02")],
+    lambda q: [q[:-1]],
+    lambda q: [q[:-1] + b"\xff"],
+    lambda q: [q, q],
+], ids=["reply", "error", "bad-code", "wrong-seq", "truncated", "foreign-payload", "duplicate"])
+def test_each_uplink_needs_one_outbound_pin_request(lab, tmp_path, replace):
+    lab.answers[REJECTED] = {"exit": 1, "transmitted": 3, "received": 0}
+    traffic = copy.deepcopy(B_EXTERNAL)
+    packets = traffic["leaf1 eth2"]
+    packets.extend(replace(packets.pop()))
+    feed(lab, B_HOSTS, traffic)
+
+    check = by_id(run(tmp_path, lab04("external")))[EXTERNAL]
+
+    assert not check["passed"]
+    assert check["observed"]["unpinned"] == ["leaf1 eth2"]
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_a_matching_reply_can_take_the_other_uplink(lab, tmp_path, foreign):
+    lab.answers[REJECTED] = {"exit": 1, "transmitted": 3, "received": 0}
+    traffic = copy.deepcopy(B_EXTERNAL)
+    packets = traffic["leaf1 eth2"]
+    packets[-1] = patch(packets[-1], 38, b"\x00\x37")
+    reply = answer(packets[-1], ttl=63)
+    traffic["leaf1 eth1"].append(patch(reply, 38, b"\x00\x38") if foreign else reply)
+    feed(lab, B_HOSTS, traffic)
+
+    check = by_id(run(tmp_path, lab04("external")))[EXTERNAL]
+
+    assert check["passed"] is not foreign
+    assert check["observed"]["pinned"] == {"leaf1 eth1": 1, "leaf1 eth2": 1}
+
+
+@pytest.mark.parametrize("outbound", [False, True])
+def test_the_peer_request_cannot_prove_local_egress(lab, tmp_path, outbound):
+    traffic = gateway_window("c5")
+    if not outbound:
+        traffic["leaf1 eth2"].pop()
+    traffic["leaf1 eth2"].append(traffic["leaf2 eth1"][-1])
+    feed(lab, traffic)
+
+    (gateway,) = run(tmp_path, lab04("stretched"), verify_irb_wire.gateways)
+
+    assert gateway["passed"] is outbound
+    assert gateway["observed"]["pinned"]["leaf1 eth2"] == int(outbound)
 
 
 def test_an_interrupt_keeps_finished_checks_and_closes_and_saves_every_started_tap(lab, tmp_path):

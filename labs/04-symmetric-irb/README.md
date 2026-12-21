@@ -106,6 +106,8 @@ The verifier checks the underlay, the EVPN sessions and the VRF and VNI bindings
 
 The 18 packets are three requests and three replies at each of three points. `eth1+eth2` counts both uplinks together, because either one can carry the flow.
 
+Cases B and C also check that each uplink capture can see traffic. The leaf sends one separate underlay ping per interface. Each tap must record its own outbound echo request to the expected VTEP. Replies may take a different uplink. Tenant traffic can still use a single uplink.
+
 ### Follow B's route into leaf1's tenant tables
 
 Learned host entries can age out while the hosts stay idle. Run these commands soon after `make verify`, or run `make verify` again first.

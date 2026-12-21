@@ -8,7 +8,7 @@ from test_verify_static import FakeRun
 
 from scripts import fault_probe, render, verify_convergence, verify_tenants, verify_tenants_wire
 from scripts.verify import Session
-from scripts.verify_capture import decode_access, frames
+from scripts.verify_capture import decode_access, decode_wire, frames
 from tests.integration import lab07
 
 lab = captures.lab
@@ -94,6 +94,19 @@ def test_replay_requires_raw_capture_and_ping_evidence(tmp_path, manifest, sessi
     check = windows[index]
     lab07.replay_wire(tmp_path, manifest, check)
     (session.dir / owner / check["id"] / filename).write_text("[]")
+    with pytest.raises(AssertionError):
+        lab07.replay_wire(tmp_path, manifest, check)
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_a_reply_in_place_of_a_pin_fails_even_with_matching_counts(tmp_path, manifest, session, windows, index):
+    check = windows[index]
+    lab07.replay_wire(tmp_path, manifest, check)
+    path = session.dir / "leaf1" / check["id"] / "eth2"
+    packets = frames(path.with_suffix(".pcap").read_bytes())
+    packets[-1] = captures.answer(packets[-1], ttl=63)
+    path.with_suffix(".pcap").write_bytes(pcap(packets))
+    path.with_suffix(".json").write_text(json.dumps([decode_wire(p, with_ttl=True) for p in packets]))
     with pytest.raises(AssertionError):
         lab07.replay_wire(tmp_path, manifest, check)
 
