@@ -9,16 +9,14 @@ interface Props {
 const { lab } = Astro.props;
 const m = model(import.meta.env.BASE_URL);
 
-const KIND: Record<Note['kind'], string> = { look: 'Check', observed: 'Recorded', predict: 'Predict' };
+const KIND: Record<Note['kind'], string> = { check: 'Check', recorded: 'Recorded', predict: 'Predict' };
 
-// The heading a reference points at, so each link says where it goes.
-function where(ref: Ref): string {
+function refHeading(ref: Ref): string {
   const file = refDoc(lab, ref);
   const doc = file === README ? m.readme : m.docs.get(file)!;
   const heading = ref.anchor && [...doc.sections, ...doc.headings.map((h) => ({ id: h.id, title: h.text }))].find((h) => h.id === ref.anchor);
   return heading ? heading.title : doc.title;
 }
-const isRunId = (run: string) => /^[a-z0-9]+$/.test(run);
 ---
 <section class="brief" aria-label="About this lab">
   <div class="intro">
@@ -67,10 +65,10 @@ const isRunId = (run: string) => /^[a-z0-9]+$/.test(run);
     </table>
     <dl class="facts">
       {lab.offline && (
-        <div><dt>Offline</dt><dd>{lab.offline.text} <a href={m.refHref(lab, lab.offline.at)}>{where(lab.offline.at)}</a></dd></div>
+        <div><dt>Offline</dt><dd>{lab.offline.text} <a href={m.refHref(lab, lab.offline.at)}>{refHeading(lab.offline.at)}</a></dd></div>
       )}
       {lab.needs?.map((need) => (
-        <div><dt>Also needs</dt><dd>{need.text} <a href={m.refHref(lab, need.at)}>{where(need.at)}</a></dd></div>
+        <div><dt>Also needs</dt><dd>{need.text} <a href={m.refHref(lab, need.at)}>{refHeading(need.at)}</a></dd></div>
       ))}
       <div>
         <dt>Concepts</dt>
@@ -93,8 +91,8 @@ const isRunId = (run: string) => /^[a-z0-9]+$/.test(run);
           <div>
             <p>{note.text}</p>
             <p class="meta">
-              {note.kind === 'observed' && (isRunId(note.run) ? <span>Run <code>{note.run}</code> · </span> : <span>From {note.run} · </span>)}
-              <a href={m.refHref(lab, note.at)}>{where(note.at)}</a>
+              {note.kind === 'recorded' && ('runId' in note ? <span>Run <code>{note.runId}</code> · </span> : <span>From {note.runs} · </span>)}
+              <a href={m.refHref(lab, note.at)}>{refHeading(note.at)}</a>
             </p>
           </div>
         </li>
@@ -310,11 +308,11 @@ const isRunId = (run: string) => /^[a-z0-9]+$/.test(run);
     background: currentColor;
   }
 
-  [data-kind='look'] {
+  [data-kind='check'] {
     --kind: var(--restack-color-viz-2);
   }
 
-  [data-kind='observed'] {
+  [data-kind='recorded'] {
     --kind: var(--restack-color-viz-3);
   }
 

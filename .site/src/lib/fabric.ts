@@ -1,10 +1,6 @@
 import { parse } from 'yaml';
 import { readRepoFile } from './repo.ts';
 
-// The front-page figure: Lab 01's two spines and two leaves from the inventory, in the three windows of
-// the uplink cut recorded in docs/clean-host.md. Both files are parsed at build time, so the figure
-// cannot drift from them. A change to either that the parser no longer understands stops the build.
-
 export interface Node {
   name: string;
   role: 'spine' | 'leaf';
@@ -25,12 +21,17 @@ export interface Link {
 
 export type WindowId = 'before' | 'down' | 'repair';
 
+export interface PingPath {
+  uplink: Link;
+  downlink: Link;
+}
+
 export interface Window {
   id: WindowId;
   label: string;
   nextHops: Link[];
-  flow: Link[];
-  down: Link | null;
+  ping: PingPath | null;
+  cut: Link | null;
   replies: number;
   sent: number;
   lost: number;
@@ -73,7 +74,6 @@ export function lab01Run(): Lab01Run {
     .filter(([, n]) => n.role === 'spine' || n.role === 'leaf')
     .map(([name, n]) => ({ name, role: n.role as Node['role'], asn: n.asn, routerId: n.router_id, vtep: n.vtep }));
   const role = (name: string) => inv.nodes[name]?.role;
-  // scripts/render.py gives a /31's first address to the spine end and the second to the leaf end.
   const links: Link[] = inv.links
     .filter((l) => l.subnet && role(l.a) === 'spine' && role(l.b) === 'leaf')
     .map((l) => {
@@ -95,6 +95,17 @@ export function lab01Run(): Lab01Run {
   const toLeaf2 = (spine: string) => must(links.find((l) => l.spine === spine && l.leaf === 'leaf2'), `the ${spine} link to leaf2`);
   const cut = must(links.find((l) => l.spine === cutNode && l.spineIf === cutIf), `link ${cutNode} ${cutIf}`);
   const first = must(uplinks.find((l) => l.leafIf === captured), `leaf1 ${captured}`);
+  const pathVia = (uplink: Link): PingPath => ({ uplink, downlink: toLeaf2(uplink.spine) });
+  const pingPath = (id: WindowId, nextHops: Link[]): PingPath | null => {
+    switch (id) {
+      case 'before':
+        return pathVia(first);
+      case 'down':
+        return pathVia(must(nextHops.length === 1 ? nextHops[0] : null, 'the one next hop left during the cut'));
+      case 'repair':
+        return null;
+    }
+  };
 
   const rows: [WindowId, string][] = [
     ['before', 'Before the cut'],
@@ -107,15 +118,12 @@ export function lab01Run(): Lab01Run {
     const addrs = [...hopsCell.matchAll(/`([\d.]+)`/g)].map((m) => m[1]);
     const nextHops = hopsCell.trim() === 'Both returned' ? uplinks : addrs.map((a) => must(uplinks.find((l) => l.spineIp === a), `next hop ${a}`));
     if (Number(replies) + Number(lost) !== Number(sent)) throw new Error(`${SOURCE}: the "${label}" counts do not add up`);
-    // The capture names the path before the cut. During the cut only one next hop remains. During repair
-    // the stream can change ports, and the run does not say which it used, so no path is drawn.
-    const flowUplink = id === 'before' ? first : id === 'down' && nextHops.length === 1 ? nextHops[0] : null;
     return {
       id,
       label,
       nextHops,
-      flow: flowUplink ? [flowUplink, toLeaf2(flowUplink.spine)] : [],
-      down: id === 'down' ? cut : null,
+      ping: pingPath(id, nextHops),
+      cut: id === 'down' ? cut : null,
       replies: Number(replies),
       sent: Number(sent),
       lost: Number(lost),

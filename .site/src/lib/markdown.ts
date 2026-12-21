@@ -173,6 +173,14 @@ function text(value: string): ElementContent {
   return { type: 'text', value };
 }
 
+function headingLink(id: string): Element {
+  return el('a', { className: ['anchor'], href: `#${id}`, ariaHidden: 'true', tabIndex: -1 }, [text('#')]);
+}
+
+export function sectionHeadingHtml(id: string, title: string): string {
+  return toHtml.stringify({ type: 'root', children: [el('h2', { id }, [headingLink(id), text(title)])] });
+}
+
 function textOf(node: HastContent | ElementContent): string {
   if (node.type === 'text') return node.value;
   return 'children' in node ? node.children.map((c) => textOf(c as ElementContent)).join('') : '';
@@ -190,8 +198,7 @@ function enhance(node: HastContent): HastContent {
   if (node.type !== 'element') return node;
   if (/^h[2-4]$/.test(node.tagName) && node.properties.id) {
     const id = String(node.properties.id);
-    // A pointer shortcut only: the contents list carries the same links, and the heading keeps a clean name.
-    node.children.unshift(el('a', { className: ['anchor'], href: `#${id}`, ariaHidden: 'true', tabIndex: -1 }, [text('#')]));
+    node.children.unshift(headingLink(id));
     return node;
   }
   if (node.tagName === 'table') {

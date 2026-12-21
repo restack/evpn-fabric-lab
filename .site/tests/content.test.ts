@@ -27,10 +27,11 @@ test('the Lab 01 figure follows the recorded uplink cut', () => {
   assert.deepEqual(before.nextHops.map((l) => l.spineIp), ['10.0.0.0', '10.0.0.2']);
   assert.deepEqual(down.nextHops.map((l) => l.spineIp), ['10.0.0.0']);
   assert.deepEqual(repair.nextHops.map((l) => l.spineIp), ['10.0.0.0', '10.0.0.2']);
-  assert.deepEqual(before.flow.map((l) => `${l.spine}-${l.leaf}`), ['spine2-leaf1', 'spine2-leaf2']);
-  assert.deepEqual(down.flow.map((l) => `${l.spine}-${l.leaf}`), ['spine1-leaf1', 'spine1-leaf2']);
-  assert.equal(repair.flow.length, 0);
-  assert.equal(down.down?.leafIf, 'eth2');
+  const hops = (w: typeof before) => w.ping && [w.ping.uplink, w.ping.downlink].map((l) => `${l.spine}-${l.leaf}`);
+  assert.deepEqual(hops(before), ['spine2-leaf1', 'spine2-leaf2']);
+  assert.deepEqual(hops(down), ['spine1-leaf1', 'spine1-leaf2']);
+  assert.equal(repair.ping, null);
+  assert.equal(down.cut?.leafIf, 'eth2');
   assert.deepEqual([before, down, repair].map((w) => `${w.replies}/${w.sent}`), ['40/40', '21/21', '86/98']);
   assert.equal(repair.lost, 12);
 });
