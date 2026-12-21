@@ -158,6 +158,49 @@ def assert_no_native_trials(run, capsys):
     assert len(rows) == 3 and not any(row["counted"] for row in rows.values())
 
 
+@pytest.mark.parametrize("stamp", [
+    "2026-12-19T17:11:26+00:00",
+    "2026-12-19T17:13:15+00:00",
+    "2026-12-19T18:13:15+01:00",
+    "2026-12-19T17:13:17",
+    "unknown",
+    None,
+])
+def test_queue_snapshot_must_cover_the_last_post_check(dual, capsys, stamp):
+    [file] = (dual / "collect").glob("*/metadata.json")
+    metadata = read(file)
+    if stamp is None:
+        del metadata["collected_at"]
+    else:
+        metadata["collected_at"] = stamp
+    save(file, metadata)
+    assert_no_native_trials(dual, capsys)
+
+
+def test_queue_snapshot_needs_a_dated_post_check(dual, capsys):
+    results = dual / "results.json"
+    data = read(results)
+    del data["events"][-1]["finished_at"]
+    save(results, data)
+    assert_no_native_trials(dual, capsys)
+
+
+@pytest.mark.parametrize("running", [False, True])
+def test_only_a_running_snapshot_can_cover_the_final_second(dual, capsys, running):
+    [snapshot] = (dual / "collect").iterdir()
+    fresh = shutil.copytree(snapshot, snapshot.with_name("another"))
+    file = snapshot / "metadata.json"
+    save(file, {**read(file), "collected_at": "2026-12-19T17:13:15+00:00"})
+    file = fresh / "metadata.json"
+    save(file, {**read(file), "collected_at": "2026-12-19T12:13:16-05:00",
+                "not_running": [] if running else ["spine1"]})
+    if running:
+        code, result, _ = judge(capsys, str(dual), "--strict", "--repetitions", "1")
+        assert code == 0 and result["complete"]
+    else:
+        assert_no_native_trials(dual, capsys)
+
+
 @pytest.mark.parametrize("damage", ["missing", "misdirected", "duplicate"])
 def test_router_queue_commands_must_cover_every_router_once(dual, capsys, damage):
     [snapshot] = (dual / "collect").iterdir()

@@ -5,6 +5,7 @@ import hashlib
 import json
 import traceback
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
 from scripts import convergence_report as report, mh_paths, mh_sources
@@ -176,6 +177,7 @@ def read_run(path, runs, claims):
             phases[event["phase"]] = event
             positions.setdefault(event["attempt"], []).append(index)
     run["rows"] = [attempt(run, stamp, grouped[stamp], positions[stamp]) for stamp in sorted(grouped)]
+    run["post_finishes"] = [phases["post"].get("finished_at") for phases in grouped.values() if "post" in phases]
     return run
 
 
@@ -202,6 +204,16 @@ def check_diagnostics(snapshot, manifest):
         lab06.check_updates(snapshot)
 
 
+def timestamp(value, field):
+    try:
+        stamp = datetime.fromisoformat(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"missing or invalid {field}") from exc
+    if stamp.tzinfo is None:
+        raise ValueError(f"{field} requires a time zone")
+    return stamp
+
+
 def native_stack(run):
     path, manifest = run["path"], run["manifest"]
     preflight = load(path / "preflight.json")
@@ -209,6 +221,10 @@ def native_stack(run):
     stack = dict(leaf_image_id=ids["preflight.image.FRR_MH_IMAGE"], kernel=preflight["host"]["kernel"],
                  source="preflight")
     inputs = load(path / "run.json")["input_hash"]
+    last_post = None
+    if "queue_hold_ms" in manifest["multihoming"]:
+        last_post = max(timestamp(value, "post finished_at") for value in run["post_finishes"])
+    covered = False
     for snapshot in sorted(path.glob("collect/*/")):
         file = snapshot / "metadata.json"
         metadata = load(file)
@@ -223,9 +239,11 @@ def native_stack(run):
             raise ValueError(f"{file} differs from the deployed run or kernel")
         lab06.check_images(path, manifest, metadata)
         check_diagnostics(snapshot, manifest)
+        if last_post is not None and timestamp(metadata.get("collected_at"), f"{file} collected_at") >= last_post:
+            covered = True
         stack["source"] = "collect"
-    if "queue_hold_ms" in manifest["multihoming"] and stack["source"] != "collect":
-        raise ValueError("missing router queue evidence. Run make collect while all routers are running")
+    if last_post is not None and not covered:
+        raise ValueError("missing router queue evidence. Run make collect after the final post check with all routers up")
     return stack
 
 
