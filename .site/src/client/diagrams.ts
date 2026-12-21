@@ -49,10 +49,12 @@ function expand(figure: HTMLElement): void {
 }
 
 async function draw(): Promise<void> {
+  const chunk = import('mermaid');
+  if (document.readyState !== 'complete') await new Promise((loaded) => addEventListener('load', loaded, { once: true }));
   const css = getComputedStyle(document.documentElement);
   const token = (name: string) => css.getPropertyValue(`--restack-color-${name}`).trim();
   const mono = css.getPropertyValue('--restack-font-family-mono').trim();
-  const [{ default: mermaid }] = await Promise.all([import('mermaid'), document.fonts.load(`13px ${mono}`).catch(() => [])]);
+  const [{ default: mermaid }] = await Promise.all([chunk, document.fonts.load(`13px ${mono}`).catch(() => [])]);
   const narrow = matchMedia('(max-width: 720px)').matches;
   mermaid.initialize({
     startOnLoad: false,
