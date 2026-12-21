@@ -67,10 +67,15 @@ function render(results: Entry[], query: string): void {
 }
 
 function load(url: string): Promise<Entry[]> {
-  return fetch(url).then((r) => {
-    if (!r.ok) throw new Error(`search index: HTTP ${r.status}`);
-    return r.json() as Promise<Entry[]>;
-  });
+  return fetch(url)
+    .then((r) => {
+      if (!r.ok) throw new Error(`search index: HTTP ${r.status}`);
+      return r.json() as Promise<Entry[]>;
+    })
+    .catch((error: unknown) => {
+      index = undefined;
+      throw error;
+    });
 }
 
 async function update(): Promise<void> {
@@ -79,8 +84,6 @@ async function update(): Promise<void> {
   try {
     render(rank(await index, query), query);
   } catch {
-    // Forget the failed request so the next open asks again.
-    index = undefined;
     list.innerHTML = '';
     status.textContent = 'The search index could not be loaded. Close search and open it again to retry.';
   }
@@ -126,6 +129,9 @@ if (dialog && input && list) {
     } else if (e.key === 'Enter' && document.activeElement === input) {
       e.preventDefault();
       links[0]?.click();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      dialog.close();
     }
   });
 }
