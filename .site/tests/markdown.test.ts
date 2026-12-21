@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { renderMarkdown } from '../src/lib/markdown.ts';
+import { parseMarkdown, renderMarkdown, sourceSections } from '../src/lib/markdown.ts';
 import { decode } from '../src/lib/verify.ts';
 
 const FROM = 'labs/01-l3-clos/README.md';
@@ -16,19 +16,40 @@ test('heading IDs match the anchors GitHub generates', () => {
   assert.match(doc.html, /<h2 id="case-a--route-between-subnets">/);
 });
 
+test('heading IDs keep inline code, emphasis, link text and underscores', () => {
+  const md = '# T\n\n## Set `EFL_BFD=1` for *one* [run](x.md)\n\n## The `vx0` entry\n\n## The `vx0` entry\n';
+  const ids = ['set-efl_bfd1-for-one-run', 'the-vx0-entry', 'the-vx0-entry-1'];
+  assert.deepEqual(render(md.replace('x.md', '../02-static-vxlan/README.md')).headings.map((h) => h.id), ids);
+  assert.deepEqual(sourceSections(parseMarkdown(md)).map((s) => s.id), ids);
+});
+
+test('source sections run from a level-two heading to the next one', () => {
+  const sections = sourceSections(parseMarkdown('# T\n\nIntro\n\n## One\n\n```sh\na\n```\n\n### Deeper\n\n- ```sh\n  b\n  ```\n\n## Two\n\n```sh\nc\n```\n'));
+  assert.deepEqual(sections.map((s) => [s.id, s.title, s.nodes.length]), [['one', 'One', 4], ['two', 'Two', 2]]);
+});
+
 test('code reaches the page byte for byte', () => {
-  const value = 'jq -r \'.[] | select(.x < 3 && .y > "a")\' "$run/x.json"\n\tdone & echo <tag>';
-  const doc = render(`# T\n\n\`\`\`bash\n${value}\n\`\`\`\n`);
-  const code = doc.html.match(/<code[^>]*>([\s\S]*?)<\/code>/)![1];
-  assert.equal(decode(code).replace(/\n$/, ''), value);
-  assert.match(doc.html, /<figure class="code" data-lang="bash">/);
-  assert.deepEqual(doc.code, [{ lang: 'bash', value }]);
+  const values = [
+    'jq -r \'.[] | select(.x < 3 && .y > "a")\' "$run/x.json"\n\tdone & echo <tag>',
+    'ping -c 3 198.51.100.1\n\n--- statistics ---\n',
+    '\nleading blank line',
+    'two trailing blank lines\n\n',
+    'trailing spaces  \n\tand a tab\t',
+    '',
+  ];
+  for (const value of values) {
+    const doc = render(`# T\n\n\`\`\`bash\n${value}\n\`\`\`\n`);
+    const code = doc.html.match(/<code[^>]*>([\s\S]*?)<\/code>/)![1];
+    assert.equal(decode(code), value);
+    assert.deepEqual(doc.code, [{ lang: 'bash', value }]);
+  }
+  assert.match(render('# T\n\n```bash\nx\n```\n').html, /<figure class="code" data-lang="bash">/);
 });
 
 test('Mermaid source becomes a diagram the browser draws', () => {
   const doc = render('# T\n\n```mermaid\nflowchart LR\n    a --> b\n```\n');
   assert.match(doc.html, /<figure class="diagram" data-diagram="">/);
-  assert.match(doc.html, /<pre class="diagram-source">flowchart LR\n {4}a --> b\n<\/pre>/);
+  assert.match(doc.html, /<pre class="diagram-source">flowchart LR\n {4}a --> b<\/pre>/);
 });
 
 test('tables scroll inside a labelled region', () => {

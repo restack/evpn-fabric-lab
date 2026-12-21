@@ -1,16 +1,25 @@
 // Runs after `astro build`: proves the built site against the repository. Exits 1 with a list of problems.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import type { Root, RootContent } from 'mdast';
+import { siteBase } from '../src/lib/base.ts';
 import { LABS } from '../src/lib/catalog.ts';
-import { parseMarkdown } from '../src/lib/markdown.ts';
+import { parseMarkdown, sourceSections, type CodeBlock } from '../src/lib/markdown.ts';
 import { README, START_SECTIONS, docRoute, renderedDocs } from '../src/lib/routes.ts';
 import { GITHUB, readRepoFile, repoEntry, repoRoot } from '../src/lib/repo.ts';
 import { checkCode, checkLinks, checkPrivate } from '../src/lib/verify.ts';
 
 const dist = path.resolve('dist');
-const base = `/${(process.env.SITE_BASE ?? '').replace(/^\/+|\/+$/g, '')}/`.replace(/^\/\/$/, '/');
+const base = siteBase(process.env.SITE_BASE);
+
+function fences(nodes: (Root | RootContent)[]): CodeBlock[] {
+  return nodes.flatMap((node) => {
+    if (node.type === 'code') return [{ lang: node.lang ?? null, value: node.value }];
+    return 'children' in node ? fences(node.children) : [];
+  });
+}
 
 function walk(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -44,27 +53,12 @@ for (const [route, file] of wanted) {
     problems.push(`${file} has no page at ${route}`);
     continue;
   }
-  const code: { lang: string | null; value: string }[] = [];
-  const visit = (node: { type: string; lang?: string | null; value?: string; children?: unknown[] }) => {
-    if (node.type === 'code') code.push({ lang: node.lang ?? null, value: node.value! });
-    for (const c of (node.children ?? []) as (typeof node)[]) visit(c);
-  };
-  visit(parseMarkdown(readRepoFile(file)));
-  problems.push(...checkCode(route, html, code));
+  problems.push(...checkCode(route, html, fences([parseMarkdown(readRepoFile(file))])));
 }
 
 // The start page shows these README sections in full.
-const readme = parseMarkdown(readRepoFile(README));
-const readmeCode: { lang: string | null; value: string }[] = [];
-let inSection = false;
-for (const node of readme.children) {
-  if (node.type === 'heading' && node.depth === 2) {
-    const id = node.children.map((c) => ('value' in c ? c.value : '')).join('').toLowerCase().replace(/[^a-z0-9 -]/g, '').replace(/ /g, '-');
-    inSection = (START_SECTIONS as readonly string[]).includes(id);
-  }
-  if (inSection && node.type === 'code') readmeCode.push({ lang: node.lang ?? null, value: node.value });
-}
-problems.push(...checkCode('/start/', pages.get('/start/') ?? '', readmeCode));
+const startSections = sourceSections(parseMarkdown(readRepoFile(README))).filter((s) => (START_SECTIONS as readonly string[]).includes(s.id));
+problems.push(...checkCode('/start/', pages.get('/start/') ?? '', fences(startSections.flatMap((s) => s.nodes))));
 
 // Nothing from the build machine reaches the site or its sources: the checkout path, the home directory and
 // the Git identity. EFL_SITE_PRIVATE_TERMS can name a file outside the repository with more terms, one per line,
@@ -73,12 +67,10 @@ const forbidden = [repoRoot.replace(/\/$/, ''), homedir()];
 if (process.env.EFL_SITE_PRIVATE_TERMS) {
   forbidden.push(...readFileSync(process.env.EFL_SITE_PRIVATE_TERMS, 'utf8').split('\n').map((t) => t.trim()).filter(Boolean));
 }
-try {
-  const email = execFileSync('git', ['config', 'user.email'], { encoding: 'utf8' }).trim();
-  if (email) forbidden.push(email);
-} catch {
-  // No Git identity configured: nothing personal to look for.
-}
+const email = spawnSync('git', ['-C', repoRoot, 'config', 'user.email'], { encoding: 'utf8' });
+if (email.error) throw email.error;
+if (email.status !== 0 && email.status !== 1) throw new Error(`git config user.email exited ${email.status}: ${email.stderr.trim()}`);
+if (email.stdout.trim()) forbidden.push(email.stdout.trim());
 const own = execFileSync('git', ['-C', repoRoot, 'ls-files', '--cached', '--others', '--exclude-standard', '.site'], { encoding: 'utf8' })
   .split('\n')
   .filter(Boolean);

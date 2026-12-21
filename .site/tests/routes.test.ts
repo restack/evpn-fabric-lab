@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { siteBase } from '../src/lib/base.ts';
 import { LinkError, resolveLink, withBase } from '../src/lib/routes.ts';
 
 const LAB01 = 'labs/01-l3-clos/README.md';
@@ -47,6 +48,12 @@ test('a link to a file that is not committed stops the build', () => {
 test('external links pass through unchanged', () => {
   const url = 'https://docs.frrouting.org/en/stable-10.7/bgp.html#clicmd-maximum-paths-1-128';
   assert.deepEqual(resolveLink(LAB01, url), { kind: 'external', url });
+});
+
+test('SITE_BASE becomes one base path with a slash at each end', () => {
+  for (const raw of [undefined, '', '/', '//']) assert.equal(siteBase(raw), '/');
+  for (const raw of ['evpn-fabric-lab', '/evpn-fabric-lab', 'evpn-fabric-lab/', '//evpn-fabric-lab//']) assert.equal(siteBase(raw), '/evpn-fabric-lab/');
+  assert.equal(siteBase('/docs/evpn/'), '/docs/evpn/');
 });
 
 test('routes take the base path', () => {

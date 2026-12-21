@@ -50,12 +50,20 @@ test('CSS asset URLs must carry the base path', () => {
 });
 
 test('code on the page must equal the source fences', () => {
-  const html = '<figure class="code" data-lang="bash"><pre><code>make up &#x26;&#x26; make verify\n</code></pre></figure>';
+  const html = '<figure class="code" data-lang="bash"><pre><code>make up &#x26;&#x26; make verify</code></pre></figure>';
   assert.deepEqual(checkCode('/x/', html, [{ lang: 'bash', value: 'make up && make verify' }]), []);
   assert.deepEqual(checkCode('/x/', html, [{ lang: 'bash', value: 'make up' }]), ['/x/: code block 1 differs from the source']);
   assert.deepEqual(checkCode('/x/', html, []), ['/x/: shows 1 code blocks, the source has 0']);
-  const curated = '<figure class="code" data-lang="bash" data-curated><pre><code>git clone x\n</code></pre></figure>';
+  const curated = '<figure class="code" data-lang="bash" data-curated><pre><code>git clone x</code></pre></figure>';
   assert.deepEqual(checkCode('/x/', curated, []), []);
+});
+
+test('a final newline in the source must reach the page', () => {
+  const html = (text: string) => `<figure class="code" data-lang="text"><pre><code>${text}</code></pre></figure>`;
+  const source = [{ lang: 'text', value: 'loss, time 412ms\n' }];
+  assert.deepEqual(checkCode('/x/', html('loss, time 412ms\n'), source), []);
+  assert.deepEqual(checkCode('/x/', html('loss, time 412ms'), source), ['/x/: code block 1 differs from the source']);
+  assert.deepEqual(checkCode('/x/', html('loss, time 412ms\n\n'), source), ['/x/: code block 1 differs from the source']);
 });
 
 test('private strings are found regardless of case', () => {

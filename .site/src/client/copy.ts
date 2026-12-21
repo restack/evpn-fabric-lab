@@ -1,4 +1,3 @@
-// Copies a code block exactly as the repository wrote it. The renderer adds one final newline, which is dropped.
 const live = document.createElement('p');
 live.className = 'sr-only';
 live.setAttribute('role', 'status');
@@ -21,7 +20,7 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('[data-copy]')
   button.setAttribute('aria-label', `Copy ${lang} block`);
   let timer = 0;
   button.addEventListener('click', async () => {
-    const ok = await write((code.textContent ?? '').replace(/\n$/, ''));
+    const ok = await write(code.textContent ?? '');
     if (!ok) {
       const range = document.createRange();
       range.selectNodeContents(code);

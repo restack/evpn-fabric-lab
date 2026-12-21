@@ -48,16 +48,39 @@ export function parseMarkdown(text: string): Root {
   return parser.parse(text);
 }
 
-// Heading IDs follow GitHub's anchors, which the repository's own links already use.
-export function headingIds(tree: Root): Heading[] {
+function slugHeadings(tree: Root): Map<MdHeading, Heading> {
   const slugger = new GithubSlugger();
-  const out: Heading[] = [];
+  const out = new Map<MdHeading, Heading>();
   walk(tree, (node) => {
     if (node.type !== 'heading') return;
     const text = toString(node);
-    out.push({ depth: (node as MdHeading).depth, text, id: slugger.slug(text) });
+    out.set(node, { depth: node.depth, text, id: slugger.slug(text) });
   });
   return out;
+}
+
+export function headingIds(tree: Root): Heading[] {
+  return [...slugHeadings(tree).values()];
+}
+
+export interface SourceSection {
+  id: string;
+  title: string;
+  nodes: RootContent[];
+}
+
+export function sourceSections(tree: Root): SourceSection[] {
+  const slugs = slugHeadings(tree);
+  const sections: SourceSection[] = [];
+  let open: SourceSection | undefined;
+  for (const node of tree.children) {
+    if (node.type === 'heading' && node.depth <= 2) {
+      open = node.depth === 2 ? { id: slugs.get(node)!.id, title: plain(toString(node)), nodes: [] } : undefined;
+      if (open) sections.push(open);
+    }
+    open?.nodes.push(node);
+  }
+  return sections;
 }
 
 type AnyNode = Root | RootContent;
@@ -73,19 +96,17 @@ function plain(text: string): string {
 
 export function renderMarkdown(file: string, text: string, base: string): RenderedDoc {
   const tree = parseMarkdown(text);
-  const headings = headingIds(tree);
+  const slugs = slugHeadings(tree);
+  const headings = [...slugs.values()];
   const links: RepoLink[] = [];
   const images: string[] = [];
   const code: CodeBlock[] = [];
 
-  let index = 0;
   walk(tree, (node) => {
     switch (node.type) {
-      case 'heading': {
-        const { id } = headings[index++];
-        node.data = { ...node.data, hProperties: { id } };
+      case 'heading':
+        node.data = { ...node.data, hProperties: { id: slugs.get(node)!.id } };
         break;
-      }
       case 'link':
       case 'definition': {
         const target = resolveLink(file, node.url);
@@ -123,15 +144,7 @@ export function renderMarkdown(file: string, text: string, base: string): Render
   const title = plain(toString(children[h1]));
   const body = children.filter((_, i) => i !== h1);
   const firstParagraph = body.find((n) => n.type === 'paragraph');
-
-  const sections: Section[] = [];
-  for (let i = 0; i < body.length; i++) {
-    const node = body[i];
-    if (node.type !== 'heading' || node.depth !== 2) continue;
-    let end = i + 1;
-    while (end < body.length && !(body[end].type === 'heading' && (body[end] as MdHeading).depth <= 2)) end++;
-    sections.push({ id: String(node.data?.hProperties?.id), title: plain(toString(node)), html: render(body.slice(i, end)) });
-  }
+  const sections: Section[] = sourceSections(tree).map((s) => ({ id: s.id, title: s.title, html: render(s.nodes) }));
 
   return {
     file,
@@ -188,13 +201,15 @@ function enhance(node: HastContent): HastContent {
     return el('div', { className: ['scroll', 'table-scroll'], role: 'region', ariaLabel: `Table: ${cols.join(', ')}` }, [node]);
   }
   if (node.tagName === 'pre') {
-    const codeEl = node.children.find((c): c is Element => c.type === 'element' && c.tagName === 'code');
-    const lang = String((codeEl?.properties.className as string[] | undefined)?.[0] ?? '').replace(/^language-/, '');
+    const codeEl = node.children.find((c): c is Element => c.type === 'element' && c.tagName === 'code')!;
+    const lang = String((codeEl.properties.className as string[] | undefined)?.[0] ?? '').replace(/^language-/, '');
+    const source = textOf(codeEl).replace(/\n$/, '');
     if (lang === 'mermaid') {
       return el('figure', { className: ['diagram'], dataDiagram: '' }, [
-        el('div', { className: ['scroll', 'diagram-scroll'] }, [el('pre', { className: ['diagram-source'] }, [text(textOf(node))])]),
+        el('div', { className: ['scroll', 'diagram-scroll'] }, [el('pre', { className: ['diagram-source'] }, [text(source)])]),
       ]);
     }
+    codeEl.children = [text(source)];
     return el('figure', { className: ['code'], dataLang: lang || 'text' }, [
       el('div', { className: ['code-bar'] }, [
         el('span', { className: ['code-lang'] }, [text(lang || 'text')]),

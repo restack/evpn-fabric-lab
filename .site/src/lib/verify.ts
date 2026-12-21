@@ -77,8 +77,8 @@ export function checkLinks(site: Built): string[] {
 // Every fenced block in the source must reach the page unchanged, so a copied command is the command in Git.
 export function checkCode(route: string, html: string, expected: { lang: string | null; value: string }[]): string[] {
   const shown = [
-    ...[...html.matchAll(/<figure class="code"(?![^>]*data-curated)[^>]*>[\s\S]*?<code[^>]*>([\s\S]*?)<\/code>/g)].map((m) => ({ mermaid: false, text: decode(m[1]).replace(/\n$/, '') })),
-    ...[...html.matchAll(/<pre class="diagram-source">([\s\S]*?)<\/pre>/g)].map((m) => ({ mermaid: true, text: decode(m[1]).replace(/\n$/, '') })),
+    ...[...html.matchAll(/<figure class="code"(?![^>]*data-curated)[^>]*>[\s\S]*?<code[^>]*>([\s\S]*?)<\/code>/g)].map((m) => ({ mermaid: false, text: decode(m[1]) })),
+    ...[...html.matchAll(/<pre class="diagram-source">([\s\S]*?)<\/pre>/g)].map((m) => ({ mermaid: true, text: decode(m[1]) })),
   ];
   const problems: string[] = [];
   const want = (mermaid: boolean) => expected.filter((c) => (c.lang === 'mermaid') === mermaid).map((c) => c.value);
