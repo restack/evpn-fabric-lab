@@ -72,6 +72,7 @@ Verification waits for the underlay, EVPN neighbors, Type 3 routes and flood ent
 | MAC-only Type 2 route | `02:00:00:00:10:11` under RD `10.255.0.11:10010` |
 | Route target and local preference | `65530:10010` and `175` on both paths |
 | Originator and cluster | Originator `10.255.0.11`, cluster `10.255.0.1` or `10.255.0.2` according to the RR |
+| AS path | Empty `aspath.segments` on both paths |
 | Zebra and Linux | Remote VTEP `10.254.0.11`, externally learned MAC on `vx0` for VLAN 10 and VNI 10010 |
 | Return packet | Outer destination `10.254.0.11`, inner destination `192.168.10.11` |
 

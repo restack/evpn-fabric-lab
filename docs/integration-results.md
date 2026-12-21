@@ -103,6 +103,24 @@ Neither refused `make up` created a run directory or deployed a topology. On 7.0
 
 In 12 extra runs on 7.0.0-44, a test driver shortened the deadline to 0.04 to 0.08 s. Each reported a timeout, and Docker still removed the probe container. In 22 `make preflight` or `make up` runs interrupted with SIGINT, 6 of them twice, no probe container or run directory remained. Lab 06 faults still have not run on 6.8.0-155. Untested are a daemon that stays unavailable past the extra 10 s, SIGTERM or SIGKILL of the CLI, and timeouts or interrupts on the other two kernels.
 
+### Mixed-AS EVPN recheck
+
+A new Ubuntu 24.04 guest on `7.0.0-44-generic` rechecked the [mixed-AS EVPN sessions](adr/0001-bgp-peering.md#recheck-an-frr-upgrade) without changing FRR. It used the stock `frr:10.7.1-1` and `host:0.15-1` images exported from the host (FRR `9da685a1a8e4`, host `72b8eecde733`), with no Lab 06 image. The veth module was already loaded, and the guest had no veths before the first run.
+
+At `fc817cf`, the Phase 0 walkthrough deployment `p01797888645` passed 39 of 39 baseline checks. Then `show bgp neighbors <peer> json` on all four routers recorded the eight EVPN session ends. Each had `remoteAs` and `localAs` 65530 and `nbrInternalLink: true` with no `nbrExternalLink` key. Route detail marked every received EVPN path `peer.type: "external"`.
+
+At `72d2eb9`, the guest ran the two commands from the ADR. The four-item command ran twice with no change between attempts.
+
+| Command | Result | Run IDs |
+| --- | --- | --- |
+| Four items, first attempt | Exit 1. Three items passed. Lab 03 stopped at its first verification with 84 of 86 checks passed. | Lab 03 `itf7f8c1e7d9` |
+| Four items, repeat | Exit 0. All four items passed. | Phase 0 `itb642907cf4`, `it6092a453cd`. Lab 03 `it91f621438a`, `it3189a7ee90`. Lab 04 external `itbe1f617aba`, `it76e0d90b68`. Lab 04 stretched `it144783faaf`, `it5685ab5b99`. |
+| `test_imet_join.py` | Exit 0. The before, joined and left phases passed 8, 12 and 9 checks. | `j3d022c0743d` |
+
+In the first attempt, tcpdump on leaf1's `eth3` printed a fragment of its startup line where the verifier expected the packet counters. The verifier treated the capture as not listening and sent no ping. `arp.suppressed-exchange` and `svi.arp-suppressed` failed, and the Lab 03 faults did not run. The reflected Type 2 and Type 3 checks in that deployment passed. The cause of the fragment is unknown.
+
+In the repeat and the IMET run, every reflected Type 2 and Type 3 path had empty `aspath.segments`, the original VTEP as next hop and the source leaf as originator. Each path had its reflector as cluster and local preference 175. Phase 0 `overlay-peer-down` and Lab 03 `vtep-withdraw` passed. In Lab 04 external, the Type 5 route for `203.0.113.0/24` kept the CE AS path `65201` through both reflectors. After the repeat and after the IMET run, the guest had no containers, veths or extra network namespaces.
+
 ## Lab 08
 
 Each run moved the only ready backend from worker 1 to worker 2 without replacing the Service.
