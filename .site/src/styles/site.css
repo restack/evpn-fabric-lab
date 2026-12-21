@@ -578,13 +578,15 @@ svg {
   display: block;
 }
 
+/* A short duration here would give every element a transition on every property, since transition-property
+   defaults to all. Code that styles an element and measures it at once, as Mermaid does, would then read
+   the old size. Turning motion off outright keeps measurements exact. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    animation: none !important;
+    transition: none !important;
     scroll-behavior: auto !important;
   }
 }
