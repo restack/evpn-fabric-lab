@@ -177,7 +177,8 @@ function enhance(node: HastContent): HastContent {
   if (node.type !== 'element') return node;
   if (/^h[2-4]$/.test(node.tagName) && node.properties.id) {
     const id = String(node.properties.id);
-    node.children.unshift(el('a', { className: ['anchor'], href: `#${id}`, ariaLabel: `Link to ${textOf(node)}` }, [text('#')]));
+    // A pointer shortcut only: the contents list carries the same links, and the heading keeps a clean name.
+    node.children.unshift(el('a', { className: ['anchor'], href: `#${id}`, ariaHidden: 'true', tabIndex: -1 }, [text('#')]));
     return node;
   }
   if (node.tagName === 'table') {

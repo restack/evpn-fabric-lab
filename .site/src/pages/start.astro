@@ -72,7 +72,7 @@ const optional = [
   </header>
 
   <div class="prose">
-    <h2 id="choose-a-path"><a class="anchor" href="#choose-a-path" aria-label="Link to Choose a path">#</a>Choose a path</h2>
+    <h2 id="choose-a-path"><a class="anchor" href="#choose-a-path" aria-hidden="true" tabindex="-1">#</a>Choose a path</h2>
     <ol class="paths">
       {paths.map((p) => (
         <li>
@@ -86,12 +86,12 @@ const optional = [
       ))}
     </ol>
 
-    <h2 id="get-the-source"><a class="anchor" href="#get-the-source" aria-label="Link to Get the source">#</a>Get the source</h2>
+    <h2 id="get-the-source"><a class="anchor" href="#get-the-source" aria-hidden="true" tabindex="-1">#</a>Get the source</h2>
     <p>Every command on this site runs from the root of a checkout.</p>
     <CodeBlock code={clone} />
     <p><code>tcpdump</code> reads the saved packet captures. Python 3.11 or newer runs the offline tests. Neither needs Docker.</p>
 
-    <h2 id="before-you-go-live"><a class="anchor" href="#before-you-go-live" aria-label="Link to Before you go live">#</a>Before you go live</h2>
+    <h2 id="before-you-go-live"><a class="anchor" href="#before-you-go-live" aria-hidden="true" tabindex="-1">#</a>Before you go live</h2>
     <div class="caution" role="note">
       <ul>
         <li>The labs run privileged containers and inject faults. Use a machine or VM that runs nothing else.</li>
@@ -109,7 +109,7 @@ const optional = [
   <div class="prose" set:html={section('inspect-a-run').html} />
 
   <div class="prose">
-    <h2 id="make-targets"><a class="anchor" href="#make-targets" aria-label="Link to Make targets">#</a>Make targets</h2>
+    <h2 id="make-targets"><a class="anchor" href="#make-targets" aria-hidden="true" tabindex="-1">#</a>Make targets</h2>
     <p>Every lab uses the same targets. Select a lab with <code>LAB</code>, a fault with <code>SCENARIO</code> and a deployment with <code>RUN_ID</code>. <code>make help</code> prints the accepted names.</p>
     <div class="scroll table-scroll" role="region" aria-label="Table: Target, What it does">
       <table>
@@ -122,7 +122,7 @@ const optional = [
       </table>
     </div>
 
-    <h2 id="optional-dependencies"><a class="anchor" href="#optional-dependencies" aria-label="Link to Optional dependencies">#</a>Optional dependencies</h2>
+    <h2 id="optional-dependencies"><a class="anchor" href="#optional-dependencies" aria-hidden="true" tabindex="-1">#</a>Optional dependencies</h2>
     <p>The core labs need only the host tools and images above. Install these when a lab or suite asks for them.</p>
     <div class="scroll table-scroll" role="region" aria-label="Table: Dependency, Needed for, Instructions">
       <table>
@@ -139,7 +139,7 @@ const optional = [
   <div class="prose" set:html={section('test-changes').html} />
 
   <div class="prose">
-    <h2 id="where-next"><a class="anchor" href="#where-next" aria-label="Link to Where next">#</a>Where next</h2>
+    <h2 id="where-next"><a class="anchor" href="#where-next" aria-hidden="true" tabindex="-1">#</a>Where next</h2>
     <p>
       <a href={m.href(m.labs[0].route)}>Phase 0</a> checks that EVPN can program Linux on your host.
       <a href={m.href(m.labs[1].route)}>Lab 01</a> walks through the uplink cut from the block above.

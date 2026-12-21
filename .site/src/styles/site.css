@@ -269,8 +269,7 @@ svg {
 
 .prose h2:hover .anchor,
 .prose h3:hover .anchor,
-.prose h4:hover .anchor,
-.prose .anchor:focus-visible {
+.prose h4:hover .anchor {
   opacity: 1;
 }
 
