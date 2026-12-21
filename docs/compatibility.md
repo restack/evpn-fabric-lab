@@ -405,14 +405,18 @@ In the [live recheck at `d4a3668`](integration-results.md#native-preflight-reche
 The probe has 30 s to produce a verdict. A reply after that still counts as a timeout.
 Preflight then gives the Docker client up to 10 s more, so `docker run --rm` can finish and remove the container.
 A Ctrl-C waits for the same allowance before preflight stops.
-If the client exits with an error in that time, or preflight has to kill it, preflight removes any container listed under the run's exact `efl.preflight` label.
+If the client exits with an error in that time, or preflight has to kill it, preflight looks up the run's exact `efl.preflight` label and tries to remove each container listed.
 That lookup and each removal can take up to 30 s more.
+The `observed` text then names each container ID it found, or the label if the lookup failed or found none.
 A daemon that is still unavailable, or a create that appears only after the lookup, can leave a probe container behind.
-The label is in the check's `evidence` in `artifacts/$LAB/preflight.json` and in its `observed` text whenever preflight looked for a container.
-List only that probe and remove the IDs it shows, rather than pruning containers:
+
+Each probe has its own label.
+After a standalone `make preflight`, the label is in the check's `evidence` in `artifacts/$LAB/preflight.json`.
+A rejected `make up` saves no report to a run directory, and the label from an earlier standalone run belongs to a different probe.
+To list only one probe, replace `TOKEN` with the exact token from that attempt:
 
 ```bash
-docker ps -a --filter label=efl.preflight=<token>
+docker ps -a --no-trunc --filter 'label=efl.preflight=TOKEN'
 ```
 
 Standalone `make preflight` warns and skips the probe while the native image is missing.
