@@ -5,10 +5,10 @@ override export SCENARIO := $(value SCENARIO)
 PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 
 .DEFAULT_GOAL := help
-.PHONY: help test-static test-integration build-images preflight render up verify fault collect down
+.PHONY: help test-static test-integration build-images preflight render up verify fault collect down site
 
 help:
-	@echo "targets: test-static test-integration build-images preflight render up verify fault collect down"
+	@echo "targets: test-static test-integration build-images preflight render up verify fault collect down site"
 	@echo "labs (LAB=...) with their fault scenarios (SCENARIO=...), optional RUN_ID=...:"
 	@$(PYTHON) -c 'from scripts.runtime import SCENARIOS; print(*(f"  {lab}: " + (" ".join(names) or "no fault scenarios") for lab, names in SCENARIOS.items()), sep="\n")'
 
@@ -23,3 +23,6 @@ build-images:
 
 preflight render up verify fault collect down:
 	$(PYTHON) -m scripts.lab $@
+
+site:
+	cd .site && npm ci --no-audit --no-fund && npm run check

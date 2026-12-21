@@ -115,6 +115,8 @@ EFL_BFD=1 EFL_KUBERNETES=1 \
   make test-integration
 ```
 
+`make site` builds the [learning site](.site/README.md) from these guides with Node.js and checks every link, anchor and command block.
+
 **Lab 06 is experimental.** It uses a [patched FRR build](images/frr-mh/README.md). Stock FRR duplicated traffic on the tested host. Read the [recovery measurements](labs/06-evpn-multihoming/measurements.md) before interpreting the results. These labs measure Linux software forwarding. Lab 09 simulates traffic between GPU hosts and does not measure RDMA or hardware throughput.
 
 ## License

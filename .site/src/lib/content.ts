@@ -146,6 +146,7 @@ export const MAKE_TARGETS: Record<string, string> = {
   fault: 'Verify, inject SCENARIO, restore it and verify again.',
   collect: 'Snapshot every node while the lab is up.',
   down: 'Remove this run’s deployment. The evidence stays.',
+  site: 'Build and check this website from the repository’s Markdown. Needs Node.js.',
 };
 
 export function makeTargets(): string[] {
