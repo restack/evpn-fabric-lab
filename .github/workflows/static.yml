@@ -1,4 +1,4 @@
-name: Static checks
+name: Static checks and Cloudflare Pages
 
 on:
   push:
@@ -21,3 +21,68 @@ jobs:
           python-version: "3.11"
       - run: python3 -m pip install -r requirements.txt
       - run: make test-static
+
+  site:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: .site/package-lock.json
+      - name: Build and check both site paths
+        env:
+          SITE_URL: https://evpn.restack.tech
+          SITE_BASE: /
+          ASTRO_TELEMETRY_DISABLED: "1"
+        run: make site
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.event_name == 'push' && github.repository == 'restack/evpn-fabric-lab'
+        with:
+          name: site
+          path: .site/dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    name: Deploy to Cloudflare Pages
+    needs: [test, site]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'restack/evpn-fabric-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency: cloudflare-pages-production
+    environment:
+      name: cloudflare-pages
+      url: https://evpn.restack.tech/
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install Wrangler
+        run: npm install --ignore-scripts --no-save --no-audit --no-fund wrangler@4.176.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: site
+          path: dist
+      - name: Prevent an older run from replacing the current site
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "::error::main has moved to $head. Deploy the latest run instead."
+            exit 1
+          fi
+      - name: Publish the checked site
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          ./node_modules/.bin/wrangler pages deploy dist \
+            --project-name evpn-fabric-lab --branch main --commit-hash "$GITHUB_SHA"
