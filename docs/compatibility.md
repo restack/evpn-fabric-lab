@@ -1,10 +1,10 @@
 # Compatibility and evidence
 
-These observations come from one x86-64 Linux host. They cover [Phase 0](../labs/00-compatibility/README.md), [Lab 01](../labs/01-l3-clos/README.md), [Lab 02](../labs/02-static-vxlan/README.md), [Lab 03](../labs/03-evpn-l2/README.md), the [three cases of Lab 04](../labs/04-symmetric-irb/README.md), [both cases of Lab 05](../labs/05-multi-tenancy/README.md), [experimental Lab 06](#experimental-multihoming), [Lab 07](../labs/07-failure-convergence/README.md), [Lab 08](../labs/08-kubernetes-cilium/README.md) and [Lab 09](../labs/09-ai-datacenter-fabric/README.md). Other kernels and FRR releases remain untested.
+These observations come from one x86-64 Linux host. They cover [Phase 0](../labs/00-compatibility/README.md), [Lab 01](../labs/01-l3-clos/README.md), [Lab 02](../labs/02-static-vxlan/README.md), [Lab 03](../labs/03-evpn-l2/README.md), the [three cases of Lab 04](../labs/04-symmetric-irb/README.md), [both cases of Lab 05](../labs/05-multi-tenancy/README.md), [experimental Lab 06](#experimental-multihoming), [Lab 07](../labs/07-failure-convergence/README.md), [Lab 08](../labs/08-kubernetes-cilium/README.md) and [Lab 09](../labs/09-ai-datacenter-fabric/README.md). A [kernel comparison](#other-kernels) repeated Phase 0 and Lab 06 on two more kernel builds. Other kernels and FRR releases remain untested.
 
 ## Tested stack
 
-For a fresh installation, use the [Ubuntu VM walkthrough](clean-host.md). The [separate VM trials](integration-results.md#ubuntu-vm-runs) use the same kernel release and include the first deployment before Linux loaded VXLAN.
+For a fresh installation, use the [Ubuntu VM walkthrough](clean-host.md). The [separate VM trials](integration-results.md#ubuntu-vm-runs) on guests A through D use the same kernel release and include the first deployment before Linux loaded VXLAN.
 
 | Component | Observed during the run |
 | --- | --- |
@@ -22,6 +22,51 @@ For a fresh installation, use the [Ubuntu VM walkthrough](clean-host.md). The [s
 Preflight checks network namespaces, IPv4 multipath and available kernel modules, including built-in support. Lab 02 uses an ordinary bridge and a fixed VNI. Phase 0 and Labs 03 through 09 use a VLAN-filtering bridge, a VXLAN device with `external vnifilter` and a bridge VLAN tunnel map. A known disabled `CONFIG_BRIDGE_VLAN_FILTERING` blocks these EVPN deployments. An unreadable kernel configuration produces a warning.
 
 Labs 03, 04, 05, 07, 08 and 09 check for `8021q` before creating VLAN interfaces. Labs 04, 05, 07, 08 and 09 also need `vrf` and `CONFIG_NET_L3_MASTER_DEV`. The stretched cases in Labs 04 and 05 require `macvlan` for the shared gateway. Lab 07 moves a host between two ports on a VLAN-filtering bridge. Its [MTU and silent-link faults](../labs/07-failure-convergence/README.md#change-the-fault) need additional Linux traffic control features. The runner checks the interfaces before it adds filters.
+
+## Other kernels
+
+Guest E in the [clean host guide](clean-host.md) ran Phase 0 and Lab 06 at `24b0fbd` on three kernel builds. It built the images once. Each kernel then booted its own copy of that disk with the same command line, Ubuntu 24.04.5 userspace, Docker, Containerlab and image IDs. Only the kernel changed.
+
+| Kernel | Package | Origin |
+| --- | --- | --- |
+| `7.0.0-44-generic` | `linux-image-generic-hwe-24.04` 7.0.0-44.44~24.04.1 | Ubuntu HWE, the [tested stack](#tested-stack) |
+| `6.8.0-155-generic` | `linux-image-generic` 6.8.0-155.155 | Ubuntu 24.04 general availability (GA) kernel |
+| `6.12.117+deb13-amd64` | `linux-image-6.12.117+deb13-amd64` 6.12.117-1 | Debian 13.8 build of the 6.12 series |
+
+The [GA kernel](https://ubuntu.com/kernel/lifecycle) is Ubuntu's supported kernel for 24.04, not an upstream long-term release. The [kernel.org list](https://www.kernel.org/category/releases.html) includes 6.12 as a long-term series. The Debian package uses Debian's patches and configuration, so these results apply to that build only. It requires Debian's `linux-base`. We unpacked it into its copy of the disk and generated its initramfs inside the guest instead of installing it with dpkg.
+
+| Step | 7.0.0-44 | 6.8.0-155 | 6.12.117+deb13 |
+| --- | --- | --- | --- |
+| Phase 0 from a cold boot, stock FRR | 39/39 | 39/39 | 39/39 |
+| Phase 0 integration item, stock FRR | Passed, 4 faults | Passed, 4 faults | Passed, 4 faults |
+| Lab 06 native preflight | Passed | Passed | Refused, `CONFIG_NET_TC_SKB_EXT` not set |
+| Lab 06 native first verification | 87/87 in each round | 85/87 in each round, `mh.lacp` on leaf1 and leaf2 | Not deployed |
+| Lab 06 faults and [strict report](../labs/06-evpn-multihoming/README.md#repeat-the-trials) | 9 of 9 attempts counted | No fault ran, incomplete | No fault ran |
+| Historical stock control, second verification | 83/87 | 83/87 | 83/87 |
+
+Each cold deployment started with the veth and VXLAN modules unloaded. Preflight reported them as available modules. The integration runs are listed under [kernel comparison](integration-results.md#kernel-comparison).
+
+On 6.8.0-155, `ip` from iproute2 7.3.0 created each attachment bond with `min_links 1 lacp_strict on` and exited successfully. The kernel's reply included `min_links` but not `lacp_strict`. The verifier stops when the option is missing, so the runner never cut a member. All other checks passed in all three rounds, including the forwarding, flood and packet checks. The option controls carrier during [member repair](../images/frr-mh/README.md#member-repair). This experiment did not test repair without it.
+
+On the Debian build, every preflight module check passed. Debian's configuration leaves `CONFIG_NET_TC_SKB_EXT` unset, and the native preflight requires it, so Lab 06 never deployed.
+
+We probed each kernel inside a disposable container namespace with the lab images.
+
+| Probe | 7.0.0-44 | 6.8.0-155 | 6.12.117+deb13 |
+| --- | --- | --- | --- |
+| `lacp_strict on` with iproute2 7.3.0 | Read back as `true` | Accepted, absent from the reply | Accepted, absent from the reply |
+| Same option with iproute2 6.15.0 from the regular image | Rejected by `ip` | Rejected by `ip` | Rejected by `ip` |
+| Flower `l2_miss`, `fw` and `skbedit` filters | Installed | Installed | Installed |
+| Unknown unicast flooded to a bridge port, matching `l2_miss 1` | 3 of 3 | 3 of 3 | 0 of 3 |
+| Known unicast, matching `l2_miss 0` | 3 of 3 | 3 of 3 | 3 of 3 |
+| Nexthop group FDB entry, `dynamic` | Rejected | Rejected | Rejected |
+| Same entry, `static` | Accepted | Accepted | Accepted |
+
+The bonding sysfs directory did not list `lacp_strict` on any of the three kernels. Read the Netlink reply instead. The `l2_miss` probe checked that the bridge had not learned the unknown MAC and had learned the known one. Its result on the Debian build is consistent with the disabled option. We did not test a build that differs only in that option.
+
+The historical stock control repeats the [recorded control](../tests/fixtures/README.md#unassisted-multihoming). It used revision `047da45`, recorded as `c12d185` before the history rewrite, with `dataplane: native` in a copy of the inventory and the regular FRR image. On all three kernels the second verification failed `l2.svd` on leaf2, `mh.forwarding` on leaf2 and leaf3 and `mh.wire`. Leaf3's Zebra logged `A nexthop fdb cannot be dynamic`. The first verification also failed `mh.control` because one MAC route had no best path yet. That revision predates the current verifier, inventory and FRR build. Compare the stock control across kernels, not with the native runs. The difference between the two profiles does not isolate the Zebra patches.
+
+On 6.8.0-155, every module that Phase 0 and Lab 06 load came from `linux-modules-6.8.0-155-generic`. Only `vrf`, which Labs 04, 05, 07, 08 and 09 use, came from `linux-modules-extra-6.8.0-155-generic`. The cloud image does not include that package.
 
 ## Read one packet
 
@@ -337,6 +382,8 @@ and gact. The native build also uses `cls_fw`, `act_skbedit` and
 and the [bonding driver's `lacp_strict` option](https://www.kernel.org/doc/html/latest/networking/bonding.html).
 The lab sets `min_links 1 lacp_strict on` on the attachment leaves.
 Preflight cannot prove that the kernel understands these options.
+Ubuntu's `6.8.0-155-generic` accepted `lacp_strict` without applying it.
+See [other kernels](#other-kernels).
 `make verify` checks the installed flags, filters, bond settings and packets.
 
 | Mode on this host | Who installs the forwarding state? | Evidence |

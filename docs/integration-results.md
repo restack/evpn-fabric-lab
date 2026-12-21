@@ -14,6 +14,13 @@ make build-images LAB=06-evpn-multihoming
 EFL_BFD=1 EFL_KUBERNETES=1 make test-integration
 ```
 
+Each integration item compares the host veths before and after its deployments. After a reboot, the [kernel comparison](#kernel-comparison) guest had no veth module loaded. iproute2 6.1 then printed one empty object per link for `ip -j link show type veth`, and the check refused to start because those entries had no interface index. This happened on all three kernels. Load the module first. On 7.0.0-44-generic, the Phase 0 item then passed in `it0446806e8a` and `itbc416d2adb`.
+
+```bash
+sudo modprobe veth
+EFL_INTEGRATION=1 .venv/bin/python -m pytest -q -s tests/integration/test_labs.py -k 00-compatibility
+```
+
 To replay the [Service experiments](../tests/fixtures/README.md#kubernetes) and [back-end cut](../tests/fixtures/README.md#lab-09-back-end-outage) offline, install the Python dependencies and run the following command. The repository includes the two recordings marked **fixture** below. The other IDs identify measurements from the test host. A new deployment generates a new ID.
 
 ```bash
@@ -22,7 +29,7 @@ To replay the [Service experiments](../tests/fixtures/README.md#kubernetes) and 
 
 ## Ubuntu VM runs
 
-The [four guests](clean-host.md) ran Ubuntu 24.04.5 with Linux `7.0.0-44-generic`, Python 3.12.3, Docker Engine 29.9.2 and Containerlab 0.78.0. All four VMs shared one physical machine and kernel release. GitHub Actions runs the offline checks separately.
+[Guests A through D](clean-host.md) ran Ubuntu 24.04.5 with Linux `7.0.0-44-generic`, Python 3.12.3, Docker Engine 29.9.2 and Containerlab 0.78.0. All four VMs shared one physical machine and kernel release. Guest E compared [three kernels](#kernel-comparison) on the same machine. GitHub Actions runs the offline checks separately.
 
 | Guest | Revision | Command | Items | Deployments | Faults | Checks |
 | --- | --- | --- | --- | ---: | ---: | ---: |
@@ -59,6 +66,26 @@ The first batches on A and B remain failed. These issues came up in the walkthro
 - **Lab 06.** In three attempts on each of A and B, the two fixed sources shared one request path. The runner stopped before cutting a link. It now [chooses the control address from member captures](../labs/06-evpn-multihoming/README.md#choose-the-control-address) and checks both directions again under timed traffic.
 - **Lab 07 limit.** The nine live scenarios in `it4e9acdff30` on B passed but replay rejected the 20 s limit recorded as `19.999999999999773`. At `ba43da9` the [poller](../scripts/convergence_state.py) saves the configured limit directly. Both the live deadline and the exact replay comparison still apply.
 - **Lab 07 tie.** In `it015c02f95e` on B, two copies of the sequence 32 reply on distinct taps shared one microsecond capture stamp. Leaf enumeration placed them in reverse path order. At `4d8bb84` [path ordering](../scripts/convergence_paths.py) breaks such exact ties by path step. The other checks and the order of copies with different stamps are unchanged. Replaying the raw evidence at `4d8bb84` passed that trace.
+
+### Kernel comparison
+
+Guest E ran only the Phase 0 and Lab 06 items at `24b0fbd`, once per kernel, plus the separate veth test above. It built the images once (host `d6952d385658`, FRR `3be61a436b06`, Lab 06 FRR `5e03a1da452b`). Each kernel booted a separate copy of that disk. See [other kernels](compatibility.md#other-kernels) for the packages, results and probes.
+
+| Kernel | Phase 0 item | Lab 06 items | Deployments | Faults | Checks |
+| --- | --- | --- | ---: | ---: | ---: |
+| `7.0.0-44-generic` | Passed | 3 passed | 8 | 13 | 3,052 |
+| `6.8.0-155-generic` | Passed | 3 failed at the first verification | 5 | 4 | 745 |
+| `6.12.117+deb13-amd64` | Passed | 3 failed at preflight | 2 | 4 | 484 |
+
+On 7.0.0-44-generic the strict native report counted all nine attempts. The table excludes the cold Phase 0 deployments and the historical stock controls. Every deployment ended down. The integration deployments added and removed no host veths. A second pass on the host replayed the saved evidence. Its strict reports matched the guest's reports byte for byte.
+
+| Kernel | Cold Phase 0 | Phase 0 item | Lab 06 native | Stock control |
+| --- | --- | --- | --- | --- |
+| `7.0.0-44-generic` | `p01797859239` | `it1f061b5e23`, `it754b44f86f` | `it124a568268`, `itdb00d6bc77` and `itf521e7f009` with faults; `itc9b9feb184`, `itc9d87463b1` and `iteb5687efe2` for peer frames | `sc87cce526ee` |
+| `6.8.0-155-generic` | `p01797860254` | `it2bbb3316ea`, `it814cdbcbaf` | `ita72ba806b7`, `itd003873073`, `it7f01eeea10` | `scd267c4a6e8` |
+| `6.12.117+deb13-amd64` | `p01797860845` | `it02af053c3c`, `it970ba5f267` | `it63811a7fd7`, `it334b15b319` and `it12d05ddf38` stopped before deployment | `sc3325b88dd1` |
+
+In a separate copy of the disk, `make build-images LAB=06-evpn-multihoming` rebuilt the images and changed all three local image IDs. The regular images kept their platform manifests and configurations. The Lab 06 image got a different configuration digest. None of the runs above used that rebuild.
 
 ## Lab 08
 

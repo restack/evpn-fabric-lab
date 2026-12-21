@@ -2,7 +2,7 @@
 
 For the [offline exercises](../README.md#read-a-packet), skip Docker, Containerlab and Kubernetes. The following setup is for **live deployments** on a dedicated Ubuntu 24.04 amd64 guest. It grants the lab account administrative control over the guest. Use a trusted checkout and keep unrelated Docker workloads off this machine.
 
-All four guests started from the same [Ubuntu Server cloud image](https://cloud-images.ubuntu.com/releases/24.04/release/) on one KVM host. Each booted its own kernel and started without Docker, Containerlab or the Python environment. The table gives the sizes used for the [suite runs](integration-results.md#ubuntu-vm-runs).
+All five guests started from the same [Ubuntu Server cloud image](https://cloud-images.ubuntu.com/releases/24.04/release/) on one KVM host. Each started without Docker, Containerlab or the Python environment. Guests A through D each booted their own kernel. Guest E built the images once and booted copies of that disk with three kernels. The table gives the sizes used for the [suite runs](integration-results.md#ubuntu-vm-runs).
 
 | Guest | Virtual CPUs | RAM | Disk | Suite |
 | --- | ---: | ---: | ---: | --- |
@@ -10,6 +10,7 @@ All four guests started from the same [Ubuntu Server cloud image](https://cloud-
 | B | 4 | 8 GiB | 32 GiB | Default, without Kubernetes tools |
 | C | 8 | 14 GiB | 60 GiB | Full, independent installation |
 | D | 8 | 14 GiB | 60 GiB | Full, [verifier regression](integration-results.md#verifier-regression) |
+| E | 8 | 14 GiB | 60 GiB | Phase 0 and Lab 06 items, [kernel comparison](integration-results.md#kernel-comparison) |
 
 ## Install the host tools
 
@@ -22,7 +23,7 @@ sudo apt-get install -y --no-install-recommends \
   make git python3-venv python3-pip iproute2 jq tcpdump xz-utils
 ```
 
-Reboot the guest into the [hardware enablement kernel](https://ubuntu.com/kernel/lifecycle) and check `uname -mr`. The test started on `6.8.0-155-generic` and ran the labs on `7.0.0-44-generic`. Ubuntu updates the HWE package over time. Lab 06 in particular needs [strict LACP carrier reporting and traffic control support](compatibility.md#experimental-multihoming).
+Reboot the guest into the [hardware enablement kernel](https://ubuntu.com/kernel/lifecycle) and check `uname -mr`. The test started on `6.8.0-155-generic` and ran the labs on `7.0.0-44-generic`. Ubuntu updates the HWE package over time. Lab 06 in particular needs [strict LACP carrier reporting and traffic control support](compatibility.md#experimental-multihoming). On the GA kernel `6.8.0-155-generic`, Phase 0 passed and Lab 06 stopped at its LACP check. See [other kernels](compatibility.md#other-kernels).
 
 ## Install Docker and Containerlab
 
