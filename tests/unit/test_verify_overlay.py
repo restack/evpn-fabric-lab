@@ -451,6 +451,15 @@ def test_reflection_needs_both_spines_local_preference_and_the_origin_rd(tmp_pat
     assert checks["overlay.type2-paths", "leaf2"]["observed"] == {"rds": ["10.255.0.11:2"], "prefixes": [], "paths": []}
 
 
+@pytest.mark.parametrize(("node", "own_asn"), [("spine1", 65000), ("leaf1", 65101)])
+def test_an_evpn_session_fails_on_the_end_that_ignores_local_as(tmp_path, wire, node, own_asn):
+    responses = healthy_overlay()
+    peers = responses[node, ("vtysh", "-c", "show bgp l2vpn evpn summary json")]["peers"]
+    next(iter(peers.values()))["localAs"] = own_asn
+
+    assert failed(overlay_checks(tmp_path, responses)) == [("overlay.evpn-sessions", node)]
+
+
 def leaf1_paths(responses, route_type):
     table = responses["leaf2", ("vtysh", "-c", f"show bgp l2vpn evpn route detail type {route_type} json")]
     [route] = [route for prefix, route in table["10.255.0.11:10010"].items() if prefix.startswith("[")]

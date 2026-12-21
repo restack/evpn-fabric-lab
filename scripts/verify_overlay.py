@@ -122,14 +122,15 @@ def _path(path: dict, label: dict) -> dict:
 
 def _reflected(session: Session, check_id: str, leaf: str, remote: str, route_type: int, prefix: str) -> dict:
     origin = session.manifest["nodes"][remote]
-    paths, label = reflected_paths(session.manifest, remote), advertised(session.manifest, remote, route_type)
+    label = advertised(session.manifest, remote, route_type)
+    paths = [{**path, "aspath": []} for path in reflected_paths(session.manifest, remote)]
 
     def probe() -> tuple[bool, Any]:
         table = session.vtysh(leaf, f"show bgp l2vpn evpn route detail type {route_type} json")
         routes = table.get(origin["rd"], {})
         found = sorted(
             (
-                _path(path, label)
+                {**_path(path, label), "aspath": path.get("aspath", {}).get("segments")}
                 for group in routes.get(prefix, {}).get("paths", [])
                 for path in (group if isinstance(group, list) else [group])
             ),

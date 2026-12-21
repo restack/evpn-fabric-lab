@@ -1,6 +1,9 @@
+import copy
 import json
 import shlex
 from pathlib import Path
+
+import pytest
 
 from scripts import verify_arp, verify_svi
 from scripts.fault_wire import edge
@@ -21,13 +24,13 @@ def packets(name, decoder):
     return [decoder(frame) for frame in frames((FIXTURES / name).read_bytes())]
 
 
-def replay(path, check_id, monkeypatch):
+def replay(path, check_id, monkeypatch, recording=RECORDING):
     render(LAB, "replay", path)
     run = Run(path)
 
     def execute(node, *argv, timeout):
         assert node == "leaf2"
-        return json.dumps(RECORDING[check_id][shlex.join(argv)])
+        return json.dumps(recording[check_id][shlex.join(argv)])
 
     monkeypatch.setattr(run, "exec", execute)
     monkeypatch.setattr(verify_svi, "CONVERGE_S", 0)
@@ -86,6 +89,55 @@ def test_type3_and_mac_only_type2_arrive_through_both_reflectors(tmp_path, monke
         _reflected(type2, "overlay.type2-paths", "leaf2", "leaf1", 2, _type2(type2.manifest, "hosta")),
     ]
     assert all(check["passed"] for check in checks), checks
+
+
+PREPENDED = {"string": "65101", "segments": [{"type": "as-sequence", "list": [65101]}], "length": 1}
+REFLECTED = {"overlay.type3-paths": (3, lambda manifest: _type3(manifest, "leaf1")),
+             "overlay.type2-paths": (2, lambda manifest: _type2(manifest, "hosta"))}
+
+
+def reflected(tmp_path, monkeypatch, check_id, change):
+    recording = copy.deepcopy(RECORDING)
+    [table] = recording[check_id].values()
+    [route] = [route for prefix, route in table["10.255.0.11:10010"].items() if prefix.startswith("[")]
+    [spine2] = [path for group in route["paths"] for path in group if path["peer"]["peerId"] == "10.255.0.2"]
+    change(spine2)
+    session = replay(tmp_path, check_id, monkeypatch, recording)
+    route_type, prefix = REFLECTED[check_id]
+    return _reflected(session, check_id, "leaf2", "leaf1", route_type, prefix(session.manifest))
+
+
+@pytest.mark.parametrize("check_id", REFLECTED)
+@pytest.mark.parametrize("change", [
+    lambda path: None,
+    lambda path: path["peer"].update(type="internal"),
+    lambda path: path["aspath"].update(string=""),
+], ids=["recorded", "peer-type-internal", "aspath-display-string"])
+def test_reflected_type2_and_type3_ignore_display_labels(tmp_path, monkeypatch, check_id, change):
+    check = reflected(tmp_path, monkeypatch, check_id, change)
+    assert check["passed"], check
+    assert [path["aspath"] for path in check["observed"]["paths"]] == [[], []]
+
+
+@pytest.mark.parametrize("check_id", REFLECTED)
+@pytest.mark.parametrize(("change", "aspath"), [
+    (lambda path: path.update(aspath=PREPENDED), PREPENDED["segments"]),
+    (lambda path: path.pop("aspath"), None),
+    (lambda path: path["aspath"].pop("segments"), None),
+], ids=["prepended-65101", "no-aspath", "no-segments"])
+def test_reflected_type2_and_type3_keep_the_empty_origin_aspath(tmp_path, monkeypatch, check_id, change, aspath):
+    check = reflected(tmp_path, monkeypatch, check_id, change)
+    assert not check["passed"]
+    assert [(path["peer"], path["aspath"]) for path in check["observed"]["paths"]] == [
+        ("10.255.0.1", []), ("10.255.0.2", aspath)]
+    assert [path["aspath"] for path in check["expected"]["paths"]] == [[], []]
+
+
+@pytest.mark.parametrize("check_id", REFLECTED)
+def test_reflected_type2_and_type3_keep_the_origin_vtep_next_hop(tmp_path, monkeypatch, check_id):
+    check = reflected(tmp_path, monkeypatch, check_id, lambda path: path["nexthops"][0].update(ip="10.255.0.2"))
+    assert not check["passed"]
+    assert [path["nexthop"] for path in check["observed"]["paths"]] == ["10.254.0.11", "10.255.0.2"]
 
 
 def test_macip_route_appears_with_the_svi_and_is_withdrawn_after_rollback(tmp_path, monkeypatch):
