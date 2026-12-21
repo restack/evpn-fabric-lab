@@ -1,6 +1,6 @@
 export function makeScrollingRegionsFocusable(root: ParentNode = document): void {
   for (const el of root.querySelectorAll<HTMLElement>('.scroll')) {
-    const overflows = el.scrollWidth > el.clientWidth + 1;
+    const overflows = el.scrollWidth > el.clientWidth;
     if (overflows) el.setAttribute('tabindex', '0');
     else el.removeAttribute('tabindex');
     el.closest('.diagram')?.toggleAttribute('data-overflow', overflows);

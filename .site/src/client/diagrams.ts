@@ -7,8 +7,9 @@ const MIN_FULL_SIZE_SCALE = 0.6;
 function size(svg: SVGSVGElement, minScale = MIN_READABLE_SCALE): void {
   const natural = svg.viewBox.baseVal.width;
   const box = svg.parentElement!;
-  const pad = parseFloat(getComputedStyle(box).paddingLeft) * 2;
-  if (natural) svg.style.width = `${Math.min(natural, Math.max(box.clientWidth - pad, natural * minScale))}px`;
+  const room = box.clientWidth - parseFloat(getComputedStyle(box).paddingLeft) * 2;
+  const readable = natural * minScale;
+  if (natural) svg.style.width = `${Math.min(natural, readable > room + 1 ? readable : room)}px`;
 }
 
 function fit(): void {
@@ -48,11 +49,11 @@ function expand(figure: HTMLElement): void {
 }
 
 async function draw(): Promise<void> {
-  const { default: mermaid } = await import('mermaid');
-  const narrow = matchMedia('(max-width: 720px)').matches;
   const css = getComputedStyle(document.documentElement);
   const token = (name: string) => css.getPropertyValue(`--restack-color-${name}`).trim();
   const mono = css.getPropertyValue('--restack-font-family-mono').trim();
+  const [{ default: mermaid }] = await Promise.all([import('mermaid'), document.fonts.load(`13px ${mono}`).catch(() => [])]);
+  const narrow = matchMedia('(max-width: 720px)').matches;
   mermaid.initialize({
     startOnLoad: false,
     securityLevel: 'strict',
