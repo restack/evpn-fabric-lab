@@ -38,6 +38,11 @@ const isRunId = (run: string) => /^[a-z0-9]+$/.test(run);
 
   <div class="block" id="run">
     <h2 class="brief-h">Run it</h2>
+    <p class="how">
+      {lab.runs.length > 1 ? 'Each case deploys with its own ' : 'Deploy with '}<code>LAB</code> set as shown.{' '}
+      The names listed with {lab.runs.length > 1 ? 'each' : 'it'} are its <code>SCENARIO</code> values for <code>make fault</code>.{' '}
+      <a href={m.href('/start/') + '#make-targets'}>Make targets</a>
+    </p>
     <table class="runs">
       <thead class="sr-only">
         <tr><th scope="col">Selection</th><th scope="col">Fault scenarios</th></tr>
@@ -161,6 +166,17 @@ const isRunId = (run: string) => /^[a-z0-9]+$/.test(run);
     letter-spacing: var(--restack-letter-spacing-caps);
     text-transform: uppercase;
     color: var(--restack-color-text-muted);
+  }
+
+  .how {
+    margin: 0 0 0.625rem;
+    font-size: var(--restack-font-size-small);
+    line-height: 1.55;
+    color: var(--restack-color-text-secondary);
+  }
+
+  .how a {
+    white-space: nowrap;
   }
 
   .runs {
