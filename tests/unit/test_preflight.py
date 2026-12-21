@@ -1,4 +1,6 @@
+import functools
 import gzip
+import json
 import os
 import platform
 import stat
@@ -75,10 +77,24 @@ def test_privilege_needs_root_or_setuid_containerlab_with_clab_admins(euid, clab
     assert (preflight.deploy_privilege(euid, clab, groups, 983) is not None) is allowed
 
 
+LAB06 = "06-evpn-multihoming"
+STRICT_LACP = "min_links 1, lacp_strict true"
+
+
+def bond_reply(**options):
+    info = {"mode": "802.3ad", "miimon": 100, "xmit_hash_policy": "layer3+4", "ad_lacp_rate": "fast", **options}
+    return json.dumps([{"ifname": "bond0", "linkinfo": {"info_kind": "bond", "info_data": info}}])
+
+
+KERNEL_7_0 = bond_reply(lacp_strict=True, min_links=1)
+UBUNTU_6_8 = bond_reply(min_links=1)
+
+
 @pytest.fixture
 def host(monkeypatch, tmp_path):
     (tmp_path / "sys/module/veth").mkdir(parents=True)
     answers = {
+        ("docker", "run"): KERNEL_7_0,
         ("docker", "version"): "29.9.2",
         ("containerlab", "version"): "0.78.0",
         ("ip", "-V"): "ip utility, iproute2-6.15.0",
@@ -312,3 +328,169 @@ def test_only_irb_labs_need_l3_master_devices_for_their_tenant_vrfs(host):
         report = preflight.run(lab, root, require_images=False)
         assert failed(report) == ([f"preflight.kernel.{L3_MASTER}"] if lab in IRB_LABS else []), lab
         assert report["passed"] is (lab not in IRB_LABS)
+
+
+BOND = "preflight.bond.lacp_strict"
+TWO_BONDS = json.dumps(json.loads(KERNEL_7_0) * 2)
+
+
+def bond_check(report):
+    return next((c for c in report["checks"] if c["id"] == BOND), None)
+
+
+def forbid_probe(monkeypatch):
+    fake = subprocess.run
+
+    def run(argv, **kwargs):
+        assert tuple(argv[:2]) != ("docker", "run"), "the bond probe ran"
+        return fake(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+
+def test_native_lab06_passes_when_the_kernel_reads_back_strict_lacp(host):
+    _, root = host
+    report = preflight.run(LAB06, root, require_images=False)
+    assert report["passed"], failed(report)
+    bond = bond_check(report)
+    assert (bond["passed"], bond["required"], bond["expected"], bond["observed"]) == (True, True, STRICT_LACP, STRICT_LACP)
+
+
+@pytest.mark.parametrize("options", [
+    {"min_links": 1},
+    {"min_links": 1, "lacp_strict": False},
+    {"min_links": 0, "lacp_strict": True},
+    {"lacp_strict": True},
+    {"min_links": 1, "lacp_strict": None},
+    {"min_links": True, "lacp_strict": 1},
+    {"min_links": 1.0, "lacp_strict": True},
+    {"min_links": "1", "lacp_strict": "true"},
+])
+def test_native_lab06_fails_unless_the_kernel_reads_back_strict_lacp(host, options):
+    answers, root = host
+    answers["docker", "run"] = bond_reply(**options)
+    report = preflight.run(LAB06, root, require_images=False)
+    assert not report["passed"] and failed(report) == [BOND]
+    assert bond_check(report)["required"]
+
+
+@pytest.mark.parametrize(("result", "diagnostic"), [
+    (subprocess.CompletedProcess((), 1, "", 'bond: unknown command "lacp_strict"?\nUsage: ...\nCommand failed -:1\n'),
+     'probe exited 1: bond: unknown command "lacp_strict"?'),
+    (subprocess.CompletedProcess((), 1, KERNEL_7_0, "Command failed -:2\n"), "probe exited 1: Command failed -:2"),
+    (subprocess.TimeoutExpired("docker", 30), "probe timed out"),
+    (FileNotFoundError(2, "No such file or directory"), "No such file or directory"),
+    (subprocess.CompletedProcess((), 0, 'Device "bond0" does not exist.', ""), 'Device "bond0" does not exist.'),
+    (subprocess.CompletedProcess((), 0, TWO_BONDS, ""), TWO_BONDS),
+    (subprocess.CompletedProcess((), 0, '[{"ifname": "bond0"}]', ""), '[{"ifname": "bond0"}]'),
+    (subprocess.CompletedProcess((), 0, '[{"linkinfo": {"info_data": "min_links lacp_strict"}}]', ""),
+     '"info_data": "min_links lacp_strict"'),
+])
+def test_probe_errors_and_unreadable_replies_do_not_count_as_support(host, monkeypatch, result, diagnostic):
+    _, root = host
+    fake = subprocess.run
+
+    def run(argv, **kwargs):
+        if tuple(argv[:2]) != ("docker", "run"):
+            return fake(argv, **kwargs)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(subprocess, "run", run)
+    report = preflight.run(LAB06, root, require_images=False)
+    assert not report["passed"] and failed(report) == [BOND]
+    assert diagnostic in bond_check(report)["observed"]
+
+
+def test_probe_runs_ip_from_the_inspected_native_image_without_host_access(host, monkeypatch):
+    _, root = host
+    pins = preflight.read_versions()
+    ids = {pins[key]: f"sha256:{n:064x}" for n, key in enumerate(("FRR_IMAGE", "HOST_IMAGE", "FRR_MH_IMAGE"), 1)}
+    fake, probes = subprocess.run, []
+
+    def docker(argv, **kwargs):
+        if tuple(argv[:3]) == ("docker", "image", "inspect"):
+            return subprocess.CompletedProcess(argv, 0, ids[argv[-1]] + "\n", "")
+        if tuple(argv[:2]) == ("docker", "run"):
+            probes.append((tuple(argv), kwargs))
+        return fake(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", docker)
+    report = preflight.run(LAB06, root, require_images=True)
+    assert report["passed"], failed(report)
+    [(argv, kwargs)] = probes
+    image = argv.index(ids[pins["FRR_MH_IMAGE"]])
+    assert argv[:image] == (
+        "docker", "run", "--rm", "-i", "--pull", "never", "--network", "none",
+        "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--entrypoint", "ip",
+    )
+    assert argv[image + 1:] == ("-j", "-d", "-batch", "-")
+    add, show = kwargs["input"].splitlines()
+    assert add.startswith("link add bond0 type bond mode 802.3ad ") and add.endswith(" min_links 1 lacp_strict on")
+    assert show == "link show dev bond0"
+    assert 0 < kwargs["timeout"] <= 60
+    evidence = bond_check(report)["evidence"]
+    assert evidence.startswith(" ".join(argv)) and evidence.endswith(kwargs["input"])
+
+
+def test_only_native_lab06_probes_the_bond(host, monkeypatch):
+    from scripts import render
+
+    _, root = host
+    forbid_probe(monkeypatch)
+    for name in LABS:
+        if name != LAB06:
+            assert preflight.run(name, root, require_images=True)["passed"], name
+    data = yaml.safe_load(render.INVENTORY.read_text())
+    data["multihoming"]["dataplane"] = "linux-assist"
+    monkeypatch.setattr(render, "INVENTORY", root / "fabric.yaml")
+    render.INVENTORY.write_text(yaml.safe_dump(data))
+    assisted = preflight.run(LAB06, root, require_images=True)
+    assert assisted["passed"] and bond_check(assisted) is None
+
+
+def disable_skb_ext(answers, root):
+    (root / "boot/config-7.0.0").write_text(f"{VLAN_FILTERING}=y\n# CONFIG_NET_TC_SKB_EXT is not set\n")
+
+
+@pytest.mark.parametrize(("prerequisite", "breaks"), [
+    ("preflight.kernel.CONFIG_NET_TC_SKB_EXT", disable_skb_ext),
+    ("preflight.kernel.bonding", lambda answers, root: (root / "sys/module/bonding").rmdir()),
+    ("preflight.docker", lambda answers, root: answers.pop(("docker", "version"))),
+])
+def test_native_lab06_does_not_probe_a_host_with_a_failed_prerequisite(host, monkeypatch, prerequisite, breaks):
+    answers, root = host
+    breaks(answers, root)
+    forbid_probe(monkeypatch)
+    report = preflight.run(LAB06, root, require_images=False)
+    assert not report["passed"] and failed(report) == [prerequisite]
+
+
+def test_standalone_preflight_skips_the_probe_until_the_native_image_is_built(host, monkeypatch):
+    answers, root = host
+    del answers[("docker", "image")]
+    forbid_probe(monkeypatch)
+    images = {"preflight.image.FRR_IMAGE", "preflight.image.HOST_IMAGE", "preflight.image.FRR_MH_IMAGE"}
+    standalone = preflight.run(LAB06, root, require_images=False)
+    assert standalone["passed"] and set(failed(standalone)) == images
+    deploy = preflight.run(LAB06, root, require_images=True)
+    assert not deploy["passed"] and set(failed(deploy)) == images
+
+
+@pytest.mark.parametrize(("change", "refusal"), [
+    ({("docker", "run"): UBUNTU_6_8},
+     "preflight failed: preflight.bond.lacp_strict "
+     "(expected min_links 1, lacp_strict true, observed min_links 1, lacp_strict absent)"),
+    ({("docker", "image"): None}, "preflight.image.FRR_MH_IMAGE (expected evpn-fabric-lab/frr-mh:"),
+])
+def test_up_refuses_native_lab06_before_creating_a_run(host, monkeypatch, tmp_path, capsys, change, refusal):
+    from scripts import lab
+
+    answers, root = host
+    answers.update(change)
+    monkeypatch.setattr(preflight, "run", functools.partial(preflight.run, root=root))
+    monkeypatch.setattr(lab, "ARTIFACTS", tmp_path / "artifacts")
+    assert lab.main(["up", "--lab", LAB06, "--run-id", "demo"]) == 1
+    assert refusal in capsys.readouterr().err
+    assert not lab.ARTIFACTS.exists()

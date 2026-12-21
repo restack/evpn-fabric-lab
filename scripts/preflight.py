@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import grp
 import gzip
+import json
 import os
 import platform
 import re
@@ -17,6 +18,12 @@ from scripts.runtime import LABS, check_lab, read_versions
 
 ModuleAvailability = Literal["loaded", "builtin", "module", "missing"]
 KernelOption = Literal["enabled", "disabled", "unknown"]
+PROBE_TIMEOUT = 30
+STRICT_LACP = "min_links 1, lacp_strict true"
+STRICT_BOND = (
+    "link add bond0 type bond mode 802.3ad miimon 100 lacp_rate fast xmit_hash_policy layer3+4 min_links 1 lacp_strict on\n"
+    "link show dev bond0\n"
+)
 
 
 def output(*argv: str) -> str | None:
@@ -74,6 +81,29 @@ def kernel_option(name: str, release: str, root: Path = Path("/")) -> tuple[Kern
                 return state, f"{line} in /{source}"
         return "unknown", f"unknown: {name} absent from /{source}"
     return "unknown", f"unknown: no readable /{sources[0]} or /{sources[1]}"
+
+
+def strict_lacp_readback(argv: tuple[str, ...]) -> tuple[bool, str]:
+    try:
+        proc = subprocess.run(argv, input=STRICT_BOND, capture_output=True, text=True, errors="replace",
+                              timeout=PROBE_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        return False, f"probe timed out after {PROBE_TIMEOUT}s"
+    except OSError as exc:
+        return False, f"probe failed: {exc}"
+    if proc.returncode:
+        error = proc.stderr.strip().partition("\n")[0]
+        return False, f"probe exited {proc.returncode}: {error}"
+    try:
+        [link] = json.loads(proc.stdout)
+        info = link["linkinfo"]["info_data"]
+        values = {key: info[key] for key in ("min_links", "lacp_strict") if key in info}
+    except (ValueError, KeyError, TypeError):
+        return False, f"unreadable ip reply {proc.stdout.strip()!r}"
+    observed = ", ".join(f"{key} {json.dumps(values[key])}" if key in values else f"{key} absent"
+                         for key in ("min_links", "lacp_strict"))
+    min_links = values.get("min_links")
+    return type(min_links) is int and min_links == 1 and values.get("lacp_strict") is True, observed
 
 
 def has_network_namespaces(root: Path = Path("/")) -> bool:
@@ -180,12 +210,19 @@ def run(lab: str, root: Path = Path("/"), *, require_images: bool) -> dict:
         state, observed = kernel_option(option, host["kernel"], root)
         checks.append(check(f"kernel.{option}", state == "enabled", "y or m", observed,
                             f"/boot/config-{host['kernel']}, /proc/config.gz", required=state != "unknown"))
+    image_ids = {}
     for key in images:
         image = pins.get(key, "")
-        image_id = output("docker", "image", "inspect", "--format", "{{.Id}}", image) if image else None
+        image_ids[key] = output("docker", "image", "inspect", "--format", "{{.Id}}", image) if image else None
         build = f"make build-images LAB={lab}" if key == "FRR_MH_IMAGE" else "make build-images"
-        checks.append(check(f"image.{key}", image_id is not None, f"{image or key} built ({build})",
-                            image_id, f"docker image inspect {image}", required=require_images))
+        checks.append(check(f"image.{key}", image_ids[key] is not None, f"{image or key} built ({build})",
+                            image_ids[key], f"docker image inspect {image}", required=require_images))
+    if image_ids.get("FRR_MH_IMAGE") is not None and all(c["passed"] for c in checks if c["required"]):
+        argv = ("docker", "run", "--rm", "-i", "--pull", "never", "--network", "none", "--cap-drop", "ALL",
+                "--cap-add", "NET_ADMIN", "--entrypoint", "ip", image_ids["FRR_MH_IMAGE"], "-j", "-d", "-batch", "-")
+        supported, observed = strict_lacp_readback(argv)
+        checks.append(check("bond.lacp_strict", supported, STRICT_LACP, observed,
+                            f"{' '.join(argv)} with stdin:\n{STRICT_BOND}"))
     labs = output("docker", "ps", "--filter", "label=containerlab", "--format", '{{.Label "containerlab"}}')
     return {
         "lab": lab,
