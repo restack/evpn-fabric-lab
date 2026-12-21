@@ -262,7 +262,7 @@ export const REFERENCE = [
     title: 'Evidence',
     docs: [
       { file: 'docs/compatibility.md', blurb: 'The tested stack, how recovery is measured and what each lab’s probes saw.' },
-      { file: 'docs/integration-results.md', blurb: 'Full-suite runs on three Ubuntu guests and how to repeat them.' },
+      { file: 'docs/integration-results.md', blurb: 'Results from four Ubuntu guests and how to repeat the checks.' },
       { file: 'tests/fixtures/README.md', blurb: 'The recorded routes, captures and runs that the offline tests replay.' },
     ],
   },
@@ -277,6 +277,7 @@ export const REFERENCE = [
     title: 'Builds and releases',
     docs: [
       { file: 'images/frr-mh/README.md', blurb: 'The experimental FRR build for Lab 06 and what it changes.' },
+      { file: 'docs/releases/v0.1.1.md', blurb: 'Stricter checks for recovery timing, uplink direction and multihoming evidence.' },
       { file: 'docs/releases/v0.1.0.md', blurb: 'Supported scope, requirements, validation and limitations of v0.1.0.' },
     ],
   },
