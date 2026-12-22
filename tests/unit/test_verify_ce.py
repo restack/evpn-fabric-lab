@@ -586,6 +586,12 @@ def test_withdrawn_approved_prefix_fails_only_its_origination_and_admission(tmp_
                      [("ce.policy", "ce1")], id="ce-sends-only-approved"),
         pytest.param(text("ce1", "  network 198.51.100.0/24\n", "  redistribute connected\n"),
                      [("ce.policy", "ce1")], id="ce-redistributes-instead-of-network"),
+        pytest.param(text("ce1", "RETURN seq 10 permit 192.168.10.11/32\n",
+                          "RETURN seq 10 permit 192.168.10.11/32\nip prefix-list RETURN seq 20 permit 192.168.10.99/32\n"),
+                     [("ce.policy", "ce1")], id="ce-return-admits-more"),
+        pytest.param(text("ce1", "SEND seq 10 permit 203.0.113.0/24", "SEND seq 30 permit 203.0.113.0/24"),
+                     [("ce.policy", "ce1")], id="ce-send-priority-swapped"),
+        pytest.param(text("ce1", "SEND seq 20 permit", "SEND seq 15 permit"), [], id="ce-send-renumbered"),
         pytest.param(data("ce1", CE_ADDR, lambda d: d[0].update(
                          addr_info=[addr for addr in d[0]["addr_info"] if addr["local"] != "198.51.100.1"])),
                      [("ce.originate", "ce1")], id="rejected-address-missing"),
