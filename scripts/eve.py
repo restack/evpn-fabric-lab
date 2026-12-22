@@ -19,6 +19,7 @@ LAB = "03-evpn-l2"
 LEAF, LEAF_IF, LEAF_BRIDGE = "leaf2", "eth4", "br0"
 BRIDGE = "br-efl"
 SYSFS = Path("/sys/class/net")
+PROCSYS = Path("/proc/sys/net/ipv6/conf")
 MTU, VLAN, VNI = 1500, 10, 10010
 CREATE_TIMEOUT = 60
 CHECKABLE = ("attached", "checking", "checked")
@@ -117,14 +118,14 @@ def pair(seen_host: dict, seen_leaf: dict, port: str) -> dict | None:
     return {"host": {key: a.get(key) for key in IDENTITY}, "leaf": {key: b.get(key) for key in IDENTITY}}
 
 
-def uplinks(devices: tuple[str, ...]) -> list[str]:
+def uplinks(devices: tuple[str, ...], quiet: tuple[str, ...]) -> list[str]:
     problems = []
     for dev in devices:
         for row in host("ip", "-j", "addr", "show", "dev", dev):
             for addr in row.get("addr_info") or []:
-                if addr.get("family") != "inet6" or addr.get("scope") != "link":
+                if dev in quiet or addr.get("family") != "inet6" or addr.get("scope") != "link":
                     problems.append(f"{dev} has address {addr.get('local')}/{addr.get('prefixlen')}")
-    for family in ("-4", "-6"):
+    for family in ("-4", "-6") if PROCSYS.is_dir() else ("-4",):
         for route in host("ip", family, "-j", "route", "show", "table", "all"):
             devs = {route.get("dev"), *((hop or {}).get("dev") for hop in route.get("nexthops") or [])} & set(devices)
             try:
@@ -136,16 +137,66 @@ def uplinks(devices: tuple[str, ...]) -> list[str]:
     return problems
 
 
+def ipv6_knob(dev: str) -> str:
+    if not PROCSYS.is_dir():
+        return "1"
+    try:
+        return (PROCSYS / dev / "disable_ipv6").read_text().strip()
+    except OSError as exc:
+        return f"unreadable: {exc}"
+
+
+def ipv6_problem(dev: str) -> str | None:
+    value = ipv6_knob(dev)
+    if value == "1":
+        return None
+    if value == "0":
+        return f"{dev} has IPv6 enabled (net.ipv6.conf.{dev}.disable_ipv6=0)"
+    return f"net.ipv6.conf.{dev}.disable_ipv6 is {value!r}, not 0 or 1"
+
+
 def isolation(seen_host: dict, nic: str, ports: list[str]) -> list[str]:
     problems = []
     bridge, card = seen_host["links"].get(BRIDGE), seen_host["links"].get(nic)
+    info = ((bridge or {}).get("linkinfo") or {}).get("info_data") or {}
     if kind(bridge) != "bridge" or bridge.get("master") or not up(bridge):
         problems.append(f"host bridge {BRIDGE} must be an up Linux bridge that is not enslaved")
+    elif (info.get("stp_state"), info.get("mcast_querier")) != (0, 0):
+        problems.append(f"host bridge {BRIDGE} must have STP and the multicast querier off, "
+                        f"found stp_state {info.get('stp_state')} and mcast_querier {info.get('mcast_querier')}")
     if (card or {}).get("master") != BRIDGE or not up(card):
         problems.append(f"EVE_NIC {nic} must be up on {BRIDGE}")
     if seen_host["ports"] != sorted(ports):
         problems.append(f"{BRIDGE} ports are {seen_host['ports']}, expected {sorted(ports)}")
-    return problems + uplinks((BRIDGE, *sorted(ports)))
+    quiet = (BRIDGE, *sorted(set(ports) - {nic}))
+    problems += [problem for dev in quiet if (problem := ipv6_problem(dev))]
+    return problems + uplinks((BRIDGE, *sorted(ports)), quiet)
+
+
+def owned(run: Run, state: dict, seen_host: dict, seen_leaf: dict) -> list[str]:
+    port, leaf = host_port(run.run_id), lab.owned_by(run).get(LEAF) or {}
+    if (not state.get("pair") or leaf.get("Id") != state["container"] or not leaf.get("State", {}).get("Running")
+            or pair(seen_host, seen_leaf, port) != state["pair"] or seen_host["links"][port].get("master") != BRIDGE):
+        return [f"{port} and {LEAF} {LEAF_IF} are not the recorded pair {state.get('pair')} on {BRIDGE} in the container eve-attach used"]
+    return []
+
+
+def silence(port: str) -> list[str]:
+    value = ipv6_knob(port)
+    if value == "1":
+        return []
+    if value != "0":
+        return [f"net.ipv6.conf.{port}.disable_ipv6 is {value!r}, not 0 or 1; nothing was written"]
+    argv = ["sudo", "-n", "sysctl", "-qw", f"net.ipv6.conf.{port}.disable_ipv6=1"]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, timeout=10, check=False)
+        if not proc.returncode:
+            return []
+        detail = f"exited {proc.returncode}: {tail(proc.stderr) or 'no output'}"
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        detail = f"failed: {exc}"
+    return [f"{port} has IPv6 enabled and `{shlex.join(argv)}` {detail}. eve-attach never prompts: "
+            "allow exactly that command or run sudo -v in this terminal, then run make eve-detach and make eve-attach again"]
 
 
 def bridge_ports(seen_leaf: dict) -> list[str]:
@@ -171,8 +222,8 @@ def leaf_problems(run: Run, seen_leaf: dict) -> list[str]:
 
 def attached_problems(run: Run, seen_host: dict, seen_leaf: dict, state: dict) -> list[str]:
     port = host_port(run.run_id)
-    if pair(seen_host, seen_leaf, port) != state.get("pair"):
-        return [f"{port} and {LEAF} {LEAF_IF} are not the recorded pair {state.get('pair')}"]
+    if problems := owned(run, state, seen_host, seen_leaf):
+        return problems
     a, b = seen_host["links"][port], seen_leaf["links"][LEAF_IF]
     problems = isolation(seen_host, state["nic"], [state["nic"], port])
     if a.get("master") != BRIDGE or not up(a) or a.get("mtu") != MTU:
@@ -308,7 +359,7 @@ def attach(lab_name: str | None, run_id: str | None, nic: str | None, artifacts:
         isolated("create.json")
         state = {
             "lab": run.lab, "run_id": run.run_id, "name": run.name, "input_hash": data["input_hash"], "container": container,
-            "nic": nic, "port": port, "cycle": cycle.name, "history": (previous or {}).get("history", []),
+            "nic": nic, "port": port, "cycle": cycle.name, "bound": False, "history": (previous or {}).get("history", []),
         }
         with handle_termination(defer=True):
             save(run, state, "attaching", f"creating {LEAF}:{LEAF_IF} to {BRIDGE}:{port}")
@@ -347,15 +398,21 @@ def settle(run: Run, state: dict, cycle: Path, code: int) -> None:
 
 
 def bind(run: Run, state: dict, cycle: Path) -> list[str]:
+    nic, port = state["nic"], state["port"]
     try:
-        seen_host = observe_host(state["nic"], state["port"])
-        if problems := isolation(seen_host, state["nic"], [state["nic"], state["port"]]):
+        seen_host, seen_leaf = observe_host(nic, port), observe_leaf(run)
+        problems = owned(run, state, seen_host, seen_leaf) or silence(port)
+        if not problems:
+            seen_host, seen_leaf = observe_host(nic, port), observe_leaf(run)
+            problems = owned(run, state, seen_host, seen_leaf) or isolation(seen_host, nic, [nic, port])
+        if problems:
             evidence(cycle, "host-bind.json", host=seen_host, problems=problems)
             return problems
         run.exec(LEAF, "sysctl", "-w", f"net.ipv6.conf.{LEAF_IF}.disable_ipv6=1")
         listed = rows(run.exec(LEAF, "ip", "-j", "addr", "show", "dev", LEAF_IF), f"{LEAF} ip addr")
         if addrs := [addr for row in listed for addr in row.get("addr_info") or []]:
             return [f"{LEAF} {LEAF_IF} still has addresses {addrs} with IPv6 disabled"]
+        save(run, state, "created", f"binding {LEAF} {LEAF_IF} to {LEAF_BRIDGE} with {port} IPv6-silent", bound=True)
         run.exec(LEAF, "ip", "link", "set", "dev", LEAF_IF, "master", LEAF_BRIDGE)
         run.exec(LEAF, "bridge", "vlan", "add", "dev", LEAF_IF, "vid", str(VLAN), "pvid", "untagged")
         run.exec(LEAF, "ip", "link", "set", "dev", LEAF_IF, "up")
@@ -420,29 +477,28 @@ def detach(lab_name: str | None, run_id: str | None, artifacts: Path) -> str:
         evidence(cycle, f"detach-{lab.stamp()}.json", alive=alive, host=seen_host, leaf=seen_leaf)
         present = port in seen_host["links"] or LEAF_IF in seen_leaf["links"]
         if present:
-            remove(run, state, seen_host, seen_leaf, cycle, alive)
-        save(run, state, "detached", "removed" if present else "nothing left to remove", events=len(events(run)))
+            remove(run, state, seen_host, seen_leaf, cycle)
+        clean = "aborted" if state.get("bound") is False else "detached"
+        save(run, state, clean, "removed" if present else "nothing left to remove", events=len(events(run)))
         again = f"run make verify LAB={LAB} RUN_ID={run.run_id} before more tests or another attach"
         if not alive:
             return f"{run.name} no longer has its EVE link ({LEAF} is not the running container that eve-attach used). Evidence: {cycle}"
         try:
             eve_verify.detached(run, run.path / "eve", state.get("mac"))
         except Exception as exc:
-            save(run, state, "detached", f"post-detach verification failed: {exc}", detach_check={"passed": False, "error": str(exc)})
+            save(run, state, clean, f"post-detach verification failed: {exc}", detach_check={"passed": False, "error": str(exc)})
             raise RuntimeError(f"the EVE link is gone but post-detach verification failed: {exc}; {again}") from exc
-        save(run, state, "detached", "post-detach verification passed", detach_check={"passed": True})
+        save(run, state, clean, "post-detach verification passed", detach_check={"passed": True})
     return f"removed {LEAF} {LEAF_IF} and {port} from {run.name}; {again}. Evidence: {cycle}"
 
 
-def remove(run: Run, state: dict, seen_host: dict, seen_leaf: dict, cycle: Path, alive: bool) -> None:
+def remove(run: Run, state: dict, seen_host: dict, seen_leaf: dict, cycle: Path) -> None:
     port = host_port(run.run_id)
-    found = pair(seen_host, seen_leaf, port)
-    if not alive or not found or found != state.get("pair") or seen_host["links"][port].get("master") != BRIDGE:
-        save(run, state, "ambiguous", f"{port} and {LEAF} {LEAF_IF} are not the recorded pair {state.get('pair')} on {BRIDGE}")
-        raise RuntimeError(f"{port} and {LEAF} {LEAF_IF} are not the recorded pair on {BRIDGE}; nothing was deleted; "
-                           f"evidence {cycle}; {recovery(run)}")
+    if problems := owned(run, state, seen_host, seen_leaf):
+        save(run, state, "ambiguous", "; ".join(problems))
+        raise RuntimeError(f"{'; '.join(problems)}; nothing was deleted; evidence {cycle}; {recovery(run)}")
     with handle_termination(defer=True):
-        save(run, state, "detaching", f"deleting {LEAF} {LEAF_IF} (ifindex {found['leaf']['ifindex']})")
+        save(run, state, "detaching", f"deleting {LEAF} {LEAF_IF} (ifindex {state['pair']['leaf']['ifindex']})")
         run.exec(LEAF, "ip", "link", "del", "dev", LEAF_IF)
         after_host, after_leaf = observe_host(state["nic"], port), observe_leaf(run)
         evidence(cycle, f"removed-{lab.stamp()}.json", host=after_host, leaf=after_leaf)

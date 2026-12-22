@@ -15,6 +15,8 @@ LAB = "03-evpn-l2"
 NIC = "eve0"
 VPCS = "00:50:79:66:68:00"
 VLAN10 = [{"vlan": 10, "flags": ["PVID", "Egress Untagged"]}]
+LINK_LOCAL = [{"family": "inet6", "local": "fe80::3", "prefixlen": 64, "scope": "link"}]
+SUDO = ["sudo", "-n", "sysctl", "-qw", "net.ipv6.conf.vr1.disable_ipv6=1"]
 HOSTA = "02:00:00:00:10:11"
 
 
@@ -55,16 +57,19 @@ class Verifier:
 
 
 class World(FakeHost):
-    def __init__(self, sysfs):
+    def __init__(self, sysfs, procsys):
         super().__init__()
         (sysfs / eve.BRIDGE).mkdir(parents=True)
+        self.procsys = procsys
+        bridge = {"vlan_filtering": 0, "stp_state": 0, "mcast_querier": 0}
         self.host_links = {row["ifname"]: row for row in (
-            link(1, "lo"), link(2, "eno1"), link(3, eve.BRIDGE, "bridge", data={"vlan_filtering": 0}), link(4, NIC, "tun", eve.BRIDGE),
+            link(1, "lo"), link(2, "eno1"), link(3, eve.BRIDGE, "bridge", data=bridge), link(4, NIC, "tun", eve.BRIDGE),
         )}
-        self.addrs = {"eno1": [{"family": "inet", "local": "192.0.2.10", "prefixlen": 24, "scope": "global"}],
-                      eve.BRIDGE: [{"family": "inet6", "local": "fe80::1", "prefixlen": 64, "scope": "link"}], NIC: []}
-        self.routes = {"-4": [{"dst": "default", "gateway": "192.0.2.1", "dev": "eno1"}],
-                       "-6": [{"dst": "fe80::/64", "dev": eve.BRIDGE}, {"type": "multicast", "dst": "ff00::/8", "dev": NIC}]}
+        for dev, value in (("lo", "0"), ("eno1", "0"), (eve.BRIDGE, "1"), (NIC, "1")):
+            self.knob(dev, value)
+        self.addrs = {"eno1": [{"family": "inet", "local": "192.0.2.10", "prefixlen": 24, "scope": "global"}], eve.BRIDGE: [], NIC: []}
+        self.routes = {"-4": [{"dst": "default", "gateway": "192.0.2.1", "dev": "eno1"}], "-6": [{"dst": "fe80::/64", "dev": "eno1"}]}
+        self.sudo_mode, self.port_ipv6, self.bound_silent = "ok", "0", None
         self.leaf = {row["ifname"]: row for row in (
             link(1, "lo"), link(11, "eth1"), link(12, "eth2"), link(13, "eth3", master="br0"),
             link(14, "br0", "bridge", data={"vlan_filtering": 1}), link(15, "vx0", "vxlan", master="br0"),
@@ -74,7 +79,37 @@ class World(FakeHost):
         self.mode, self.fail, self.during_create, self.bound_without_ipv6, self.next = "ok", None, None, None, 40
         self.verifier, self.verify_passes = Verifier(), True
 
+    def knob(self, dev, value=None):
+        path = self.procsys / dev / "disable_ipv6"
+        if value is None:
+            return path.read_text().strip()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{value}\n")
+
+    def silence(self, dev):
+        self.knob(dev, "1")
+        self.addrs.pop(dev, None)
+        self.routes["-6"] = [route for route in self.routes["-6"] if route.get("dev") != dev]
+
+    def sudo(self, argv):
+        self.calls.append(list(argv))
+        assert argv[:4] == SUDO[:4] and len(argv) == 5, argv
+        dev = argv[4].removeprefix("net.ipv6.conf.").removesuffix(".disable_ipv6=1")
+        assert argv[4] == f"net.ipv6.conf.{dev}.disable_ipv6=1" and self.host_links[dev]["master"] == eve.BRIDGE
+        if self.sudo_mode == "missing":
+            raise FileNotFoundError(2, "No such file or directory", "sudo")
+        if self.sudo_mode == "password":
+            return self.done(argv, 1, err="sudo: a password is required\n")
+        if self.sudo_mode == "ok":
+            self.silence(dev)
+        return self.done(argv)
+
+    def sudo_calls(self):
+        return [argv for argv in self.calls if argv[0] == "sudo"]
+
     def __call__(self, argv, **kwargs):
+        if argv[0] == "sudo":
+            return self.sudo(list(argv))
         if argv[0] != "ip":
             return super().__call__(argv, **kwargs)
         self.calls.append(list(argv))
@@ -107,6 +142,11 @@ class World(FakeHost):
         h, peer = self.next, self.next + 1
         self.next += 2
         self.host_links[port] = link(h, port, "veth", eve.BRIDGE, link_index=99 if self.mode == "wrong-peer" else peer, link_netnsid=3)
+        if self.port_ipv6 is not None:
+            self.knob(port, self.port_ipv6)
+        if self.port_ipv6 == "0":
+            self.addrs[port] = LINK_LOCAL
+            self.routes["-6"].append({"dst": "fe80::/64", "dev": port})
         if self.mode != "host-only":
             self.leaf["eth4"] = link(peer, "eth4", "veth", up=False, link_index=h, link_netnsid=0)
             self.leaf_addrs["eth4"] = [{"family": "inet6", "local": "fe80::2", "prefixlen": 64, "scope": "link"}]
@@ -119,6 +159,7 @@ class World(FakeHost):
         for name, row in list(self.host_links.items()):
             if eth4 and row["ifindex"] == eth4["link_index"]:
                 del self.host_links[name]
+                self.silence(name)
 
     def docker_exec(self, argv, rest):
         container, *command = rest
@@ -141,6 +182,7 @@ class World(FakeHost):
                     self.leaf_addrs.pop("eth4", None)
             case ["ip", "link", "set", "dev", "eth4", "master", bridge]:
                 self.bound_without_ipv6 = "eth4" not in self.leaf_addrs and self.sysctl == {"net.ipv6.conf.eth4.disable_ipv6": "1"}
+                self.bound_silent = self.knob("vr1") == "1" and "vr1" not in self.addrs
                 self.leaf["eth4"]["master"] = bridge
             case ["bridge", "vlan", "add", "dev", "eth4", "vid", "10", "pvid", "untagged"]:
                 self.vlans["eth4"] = VLAN10
@@ -158,8 +200,9 @@ class World(FakeHost):
 
 @pytest.fixture
 def world(monkeypatch, tmp_path):
-    fake = World(tmp_path / "sys")
+    fake = World(tmp_path / "sys", tmp_path / "proc")
     monkeypatch.setattr(subprocess, "run", fake)
+    monkeypatch.setattr(eve, "PROCSYS", tmp_path / "proc")
     monkeypatch.setattr(lab, "ARTIFACTS", tmp_path / "artifacts")
     monkeypatch.setattr(eve, "SYSFS", tmp_path / "sys")
     monkeypatch.setattr(preflight, "run", lambda lab_name, root=None, require_images=False: {"lab": lab_name, "passed": True, "checks": []})
@@ -204,6 +247,7 @@ def test_attach_check_detach_round_trip(world, monkeypatch, capsys):
         ["containerlab", "tools", "veth", "create", "-a", "clab-efl-e3-r1-leaf2:eth4", "-b", "bridge:br-efl:vr1", "-m", "1500"]
     ]
     assert world.bound_without_ipv6 and world.sysctl == {"net.ipv6.conf.eth4.disable_ipv6": "1"}
+    assert world.bound_silent and world.sudo_calls() == [SUDO]
     assert world.leaf["eth4"]["master"] == "br0" and world.vlans["eth4"] == VLAN10 and not world.leaf_addrs
     assert world.verifier.calls == [("baseline", "efl-e3-r1", path / "eve", None)]
     assert state()["state"] == "attached"
@@ -268,6 +312,10 @@ UNSAFE = {
     "multipath uplink": lambda w: w.routes["-4"].append({"dst": "default", "nexthops": [{"dev": "eno1"}, {"dev": NIC}]}),
     "extra leaf port": lambda w: w.leaf.update(eth9=link(19, "eth9", master="br0")),
     "leaf bridge without VLANs": lambda w: w.leaf["br0"]["linkinfo"].update(info_data={"vlan_filtering": 0}),
+    "ipv6 on bridge": lambda w: w.knob(eve.BRIDGE, "0"),
+    "link-local on bridge": lambda w: w.addrs.update({eve.BRIDGE: LINK_LOCAL}),
+    "stp on bridge": lambda w: w.host_links[eve.BRIDGE]["linkinfo"]["info_data"].update(stp_state=1),
+    "querier on bridge": lambda w: w.host_links[eve.BRIDGE]["linkinfo"]["info_data"].update(mcast_querier=1),
 }
 
 
@@ -444,3 +492,77 @@ def test_other_labs_never_read_eve_state(world):
     (path / "eve").mkdir()
     (path / "eve" / "state.json").write_text("not json")
     assert lab.main(["verify", "--lab", "01-l3-clos", "--run-id", "r1"]) == 0
+
+
+def test_eve_nic_may_keep_link_local_ipv6(world):
+    deploy(world)
+    world.knob(NIC, "0")
+    world.addrs[NIC] = LINK_LOCAL
+    world.routes["-6"].append({"dst": "fe80::/64", "dev": NIC})
+    assert run("attach", "--nic", NIC) == 0
+
+
+@pytest.mark.parametrize(("mode", "message"), [
+    ("password", "`sudo -n sysctl -qw net.ipv6.conf.vr1.disable_ipv6=1` exited 1: sudo: a password is required"),
+    ("missing", "`sudo -n sysctl -qw net.ipv6.conf.vr1.disable_ipv6=1` failed: [Errno 2]"),
+    ("noop", "vr1 has IPv6 enabled (net.ipv6.conf.vr1.disable_ipv6=0)"),
+])
+def test_a_port_that_stays_ipv6_capable_is_never_bound_and_detach_needs_no_sudo(world, capsys, mode, message):
+    deploy(world)
+    world.sudo_mode = mode
+    assert run("attach", "--nic", NIC) == 1
+    err = capsys.readouterr().err
+    assert message in err and "make eve-detach LAB=03-evpn-l2 RUN_ID=r1" in err
+    assert world.sudo_calls() == [SUDO] and "master" not in world.leaf["eth4"]
+    assert (state()["state"], state()["bound"]) == ("created", False) and verify() == 1
+    assert run("detach") == 0
+    assert world.sudo_calls() == [SUDO] and len(world.deletions()) == 1 and state()["state"] == "aborted"
+    world.sudo_mode = "ok"
+    assert run("attach", "--nic", NIC) == 0
+    assert state()["state"] == "attached" and world.bound_silent
+
+
+@pytest.mark.parametrize(("value", "message"), [
+    (None, "unreadable: [Errno 2] No such file"),
+    ("2", "net.ipv6.conf.vr1.disable_ipv6 is '2', not 0 or 1; nothing was written"),
+    ("", "net.ipv6.conf.vr1.disable_ipv6 is '', not 0 or 1; nothing was written"),
+], ids=["missing", "unexpected", "empty"])
+def test_an_unconfirmed_port_setting_never_reaches_sudo(world, capsys, value, message):
+    deploy(world)
+    world.port_ipv6 = value
+    assert run("attach", "--nic", NIC) == 1
+    assert message in capsys.readouterr().err
+    assert world.sudo_calls() == [] and "master" not in world.leaf["eth4"] and state()["bound"] is False
+    assert run("detach") == 0 and state()["state"] == "aborted"
+
+
+def test_an_already_silent_port_needs_no_sudo(world):
+    deploy(world)
+    world.port_ipv6 = "1"
+    assert run("attach", "--nic", NIC) == 0
+    assert world.sudo_calls() == [] and world.bound_silent
+
+
+@pytest.mark.parametrize("move", [
+    lambda world, state: world.host_links["vr1"].update(master="br-other"),
+    lambda world, state: world.leaf["eth4"].update(ifindex=77) or world.host_links["vr1"].update(link_index=77),
+    lambda world, state: state.update(container="another-leaf2-id"),
+], ids=["moved host master", "replaced pair", "other leaf2 container"])
+def test_ownership_is_proven_again_before_the_sudo_write(world, monkeypatch, move):
+    deploy(world)
+    settle = eve.settle
+    monkeypatch.setattr(eve, "settle", lambda run, state, *rest: settle(run, state, *rest) or move(world, state))
+    assert run("attach", "--nic", NIC) == 1
+    assert world.sudo_calls() == [] and "master" not in world.leaf.get("eth4", {})
+    assert state()["state"] == "created" and state()["bound"] is False
+
+
+@pytest.mark.parametrize("enable", [lambda world: world.knob("vr1", "0"), lambda world: world.knob(eve.BRIDGE, "0"),
+                                    lambda world: world.addrs.update(vr1=LINK_LOCAL)], ids=["port", "bridge", "port address"])
+def test_check_fails_closed_when_ipv6_returns(world, capsys, enable):
+    deploy(world)
+    assert run("attach", "--nic", NIC) == 0
+    enable(world)
+    assert run("check", "--mac", VPCS) == 1
+    assert "not as attached" in capsys.readouterr().err
+    assert [call[0] for call in world.verifier.calls] == ["baseline"] and "mac" not in state()
