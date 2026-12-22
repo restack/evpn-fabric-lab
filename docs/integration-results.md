@@ -213,7 +213,7 @@ In two more Lab 07 attempts a reply went to the wrong VTEP during VNI repair. Th
 
 ## Lab 03 EVE-NG hybrid run
 
-This single run demonstrates the first experiment in [Lab 03 on EVE-NG](../labs/03-evpn-l2/eve-ng.md). One VPCS on EVE Cloud1 joins VNI 10010 behind leaf2.
+Run `e71797915111` demonstrates the first experiment in [Lab 03 on EVE-NG](../labs/03-evpn-l2/eve-ng.md). One VPCS on EVE Cloud1 joins VNI 10010 behind leaf2.
 
 | Side | What ran |
 | --- | --- |
@@ -241,7 +241,9 @@ This run has three limits.
 
 - The Containerlab VM had passwordless sudo, so a missing sudo credential stayed untested.
 - EVE's management interface was reachable only through local port forwards, and IPv6 was off on every EVE interface.
-- The host-bridge layout and the native EVE Docker experiment remain untested.
+- The host-bridge layout remains untested. The native EVE Docker experiment has its [own record](#lab-03-native-eve-runs).
+
+Confirmation run `e71797919325` repeated the experiment at `1d17ef3` against the same Cloud1 network. `make verify` passed 86/86 before the attach and after the detach. The VPCS and hosta each got 5 of 5 replies, `make eve-check` passed 14/14 and the detach checks passed with none failed. Leaf2 `eth4` carried 10 echo frames, and its uplinks split them 5 and 5. That run made no EVE-side tap recording, so the tap figures above come only from `e71797915111`.
 
 To repeat it, follow the [guide](../labs/03-evpn-l2/eve-ng.md#add-a-mac-behind-leaf2) and compare your `$run/eve/*.json` summaries and both captures with the figures above. The guide's Python block prints the flood destinations and Type 3 paths for each phase.
 
@@ -261,17 +263,18 @@ Repeat it with `EFL_INTEGRATION=1 .venv/bin/python -m pytest -q -s tests/integra
 
 ## Lab 03 native EVE runs
 
-These manual runs built the Lab 03 fabric from EVE-NG Docker nodes, as described in [Run the fabric on EVE Docker nodes](../labs/03-evpn-l2/eve-native.md). They apply only to the versions below.
+These runs built the Lab 03 fabric from EVE-NG Docker nodes, as described in [Run the fabric on EVE Docker nodes](../labs/03-evpn-l2/eve-native.md). The manual runs at `4cbbec5` used a scratch helper and EVE's REST API. They found the EVE differences and produced the topology in the ZIP. The packaged trial at `1d17ef3` imported the delivered ZIPs and ran the packaged `restore.py` from the setup TARs with its `--check`, `full` and `linux` modes. Helpers did the unpacking and the checks after each restore. Results from one set do not stand in for the other. Both apply only to the versions below and to EVE's admin pod 0.
 
 | Item | Value |
 | --- | --- |
 | EVE | 7.4.0-2 Freemium, the same VM as the [hybrid run](#lab-03-eve-ng-hybrid-run), kernel `7.1.1-eve-ksm+`, Docker 29.5.2 with `overlay2` |
-| Plans | `make eve-plan` at revision `4cbbec5`, profiles `base` and `leaf3` |
 | Router image | `evpn-fabric-lab/frr:10.7.1-1`, image ID `sha256:1152027d87c3…`, FRRouting 10.7.1, iproute2 6.15.0 |
 | Host image | `evpn-fabric-lab/host:0.15-1-eve-abscmd`, image ID `sha256:ff198bb31d17…`, built on EVE from `evpn-fabric-lab/host:0.15-1` (`sha256:6a796919981e…`) with the same 15 layers |
-| Nodes | EVE's unchanged `docker` template, not privileged, `NetworkMode none`, 512 MB, port 0 unconnected, no Cloud or pnet network |
+| Nodes | EVE's unchanged `docker` template, not privileged, `NetworkMode none`, capabilities `NET_ADMIN` and `SYS_ADMIN`, 512 MB, port 0 unconnected, no Cloud or pnet network |
 
-The objects were created one at a time through EVE's documented REST API. A scratch helper applied the plan with the gates and steps that the walkthrough lists.
+### Manual runs at 4cbbec5
+
+The plans came from `make eve-plan` at revision `4cbbec5`, profiles `base` and `leaf3`. Every node, network, export and import went through EVE's documented REST API, one object at a time. A scratch helper applied the plan with the gates and steps that the walkthrough lists.
 
 The first attempt showed four differences from Containerlab. EVE refused to start the pinned host image with `docker effective argv0 not absolute: sleep`. `sysctl -w` failed with `Read-only file system`. FRR was already running. Every port started at MTU 1500. The corrected flow uses the derived host image, reads the sysctls back, loads `frr.conf` into the running FRR and sets MTU 1600 on the fabric ports.
 
@@ -293,6 +296,40 @@ During the DF 1472 pings in `base`, leaf1 captured 5 requests and 5 replies on `
 | up | `10.254.0.12`, `10.254.0.14` | `10.254.0.11`, `10.254.0.14` | two paths, next hop `10.254.0.14`, local preference 175 | hosta's and hostb's only |
 | down | `10.254.0.12` | `10.254.0.11` | absent | hosta's and hostb's only |
 
-While `vx0` was up, `arping` from hosta sent 3 broadcasts and received 3 replies, and leaf3 captured 3 ARP requests in VNI 10010 from `10.254.0.11`. After the last phase, hosta reached hostb 3/3. After restart and after import, 12 of 12 fabric directions passed DF 1600-byte pings and hosta to hostb passed DF 1472 5/5.
+While `vx0` was up, `arping` from hosta sent 3 broadcasts and received 3 replies, and leaf3 captured 3 ARP requests in VNI 10010 from `10.254.0.11`. After the last phase, hosta reached hostb 3/3. After restart and after import, 12 of 12 fabric directions passed DF 1600-byte pings and hosta to hostb passed DF 1472 5/5. The [leaf3 replay](../tests/unit/test_eve_leaf3_recordings.py) checks leaf1's recorded state from the reimported phase offline.
 
-These runs have four limits. A person ran each step with a scratch helper, so they are not a repository test. Each lab ran on one EVE VM. Leaf1 and leaf2 converged within the first one-second poll, which bounds the convergence time only loosely. Results from the pinned FRR stay separate from any FRR upgrade.
+These runs have four limits. A scratch helper and EVE's REST API ran each step, so they are not a repository test. Each lab ran on one EVE VM. Leaf1 and leaf2 showed each new state at the first one-second poll, which is an observation and not a measured convergence time. Results from the pinned FRR stay separate from any FRR upgrade.
+
+### Packaged trial at 1d17ef3
+
+On 2026-12-22, the packaged trial imported the exported ZIPs, unpacked the setup TARs and ran the packaged `restore.py` on EVE. A fresh `make eve-export` at `1d17ef3` reproduces these hashes, and the guide gates the TAR unpack on them.
+
+| File | SHA-256 |
+| --- | --- |
+| `efl-native-base.zip` | `25f42ea533f8a003244563925144dd8a46f41aaf007271976ba8546ff7beb2cd` |
+| `efl-native-base-setup.tar` | `a8e6f58ae2149b9a63f734b1d456d0684d0ae637ebe786ffb42458a545fe1888` |
+| `efl-native-leaf3.zip` | `6a2a5470854ec5efe74bb192fd19b7a071533b6e1f7163d39c10207540caa4e8` |
+| `efl-native-leaf3-setup.tar` | `0ab0d5fccec752af09a922c116683e6147cf20d24f83f44419a13b6e938c4366` |
+
+The import used the ZIPs from `74a3156`, which are byte-identical to the `1d17ef3` ZIPs. After a cold boot of the EVE VM, a REST API call created a new folder, and `POST /api/import` imported both ZIPs with `UNetLab file imported (80080)`. Each imported `.unl` was byte-identical to its ZIP entry. The first open through the API added the lab UUID and nothing else, and no container or runtime directory existed for either lab. Each `.unl` is byte-identical to the XML that EVE exported in the manual runs. The API listed 6 nodes and 6 bridge networks in `base` and 7 nodes and 8 in `leaf3`, with `eth0` unconnected and no other network type. The web interface import was not exercised.
+
+On EVE, both TARs and ZIPs passed `sha256sum -c`. Both TARs carried the same `restore.py` and a `host/Dockerfile` byte-identical to the one that built the derived host image. Each lab ran after its own cold boot of the EVE VM, with no other lab running. Its nodes started through the API, and the guide's UUID listing printed exactly that lab's UUID, with 6 and then 7 running nodes.
+
+| Lab | Step | Result |
+| --- | --- | --- |
+| `base` | `--mode linux --check` on the fresh import | Refused with exit 1 because FRR lacked `router bgp 65000`. No node changed |
+| `base` | `--mode full --check`, then `--mode full` | Exit 0 in 1.65 s and 4.18 s. `vtysh -C` passed on the 4 routers, every node matched the plan and FRR was saved with one daemon each |
+| `base` | `--mode full` again | Refused with exit 1 because spine1 was not freshly started. No node changed |
+| `base` | Checks after `full` | All 8 BGP sessions established, with 2 underlay and 2 overlay neighbors on each node. leaf2's Type 3 on leaf1 through both spines with local preference 175. Flood list `10.254.0.12`. Fabric ports at MTU 1600. 8 of 8 fabric directions DF 1600-byte 2/2. hosta to hostb DF 1472 5/5 |
+| `base` | Stop and start through the API, then `--mode full --check` | All 6 containers kept with MTU 1500 and no lab addresses. `full` refused with exit 1 because FRR already had `router bgp 65000` |
+| `base` | `--mode linux --check`, then `--mode linux` | Exit 0 in 1.49 s and 2.41 s. One FRR daemon of each kind on every router. Same sessions, routes, MTU and pings as after `full` |
+| `leaf3` | `--mode full --check`, `--mode full`, then `full` again | Exit 0, exit 0, then refused as not freshly started with no node changed |
+| `leaf3` | Guide's `vx0` down step on leaf3 | Exit 0 after each restore |
+| `leaf3` | Checks after `full` and again after stop, start and `--mode linux` | All 12 BGP sessions established, with 3 underlay and 3 overlay neighbors on each spine and 2 of each on each leaf. 12 of 12 fabric directions DF 1600-byte 2/2. hosta to hostb DF 1472 5/5. The three `vx0` phases matched the manual table |
+| Both | Final stop through the API | Every node stopped and `/api/status` reported 0 Docker nodes |
+
+Each DF 1472 capture on leaf1 held 14 frames on `eth3`, the 10 echoes as 1514-byte frames and 4 ARP frames. `eth1` carried the same 14 in VNI 10010, the echoes as 1564-byte frames, and `eth2` carried none. The inner echo requests had DF set, the outer packets did not, and nothing was fragmented. After the pings in `base`, leaf1 had hosta's local Type 2 route, hostb's MAC-only Type 2 route through both spines, two MACs in Zebra and no ARP or ND entries.
+
+In `leaf3`, the flood list on leaf1 went from `10.254.0.12` to `10.254.0.12` and `10.254.0.14` and back, and leaf2's list changed the same way. Both leaves showed each new state at the first or second half-second poll, logged as 0 or 1 whole seconds. That is an observation, not a time bound. Leaf3's Type 3 route had two paths, one through each spine. In every phase, leaf1's and leaf2's Type 2 routes were exactly the two host MAC routes and leaf3 originated no Type 2 route. While `vx0` was up, `arping` sent 3 broadcasts and got 3 replies, and leaf3 captured 3 ARP requests in VNI 10010 on `eth1` and none on `eth2`. After the last phase, hosta reached hostb 3 of 3. Both rounds gave the same results.
+
+The trial has six limits. Imports, first opens and node starts and stops went through the REST API, not the web interface. Helpers unpacked the TARs and ran the checks after each restore, so they are not a repository test, and the derived host image was already built. Only `base` ran the wrong-mode `--check` refusals, while both labs ran the repeated `full` refusal. Ctrl-C handling and the refusal of the base folder against the leaf3 lab were tested only with the unit tests' fake EVE. One node start in `base` failed when the scratch API helper logged in with an empty password, so no node started and that attempt was discarded. The start was then repeated and every result above comes from the repeated start. It ran on one EVE VM.
