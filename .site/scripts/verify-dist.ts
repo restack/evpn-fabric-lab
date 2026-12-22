@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { Root, RootContent } from 'mdast';
 import { siteBase } from '../src/lib/base.ts';
 import { LABS } from '../src/lib/catalog.ts';
+import { downloadProblems } from '../src/lib/downloads.ts';
 import { parseMarkdown, sourceSections, type CodeBlock } from '../src/lib/markdown.ts';
 import { README, START_SECTIONS, docRoute, renderedDocs } from '../src/lib/routes.ts';
 import { GITHUB, readRepoFile, repoEntry, repoRoot } from '../src/lib/repo.ts';
@@ -36,6 +37,7 @@ for (const f of files) {
 }
 
 const problems: string[] = [];
+problems.push(...downloadProblems(dist, files));
 problems.push(...checkLinks({ base, htmlByRoute: pages, distPaths: new Set(files), styles, tracked: (p) => repoEntry(p) !== null, github: GITHUB }));
 
 const index = JSON.parse(readFileSync(path.join(dist, 'search.json'), 'utf8')) as { u: string }[];

@@ -7,6 +7,7 @@ import { STAGES } from '../lib/catalog.ts';
 import { model } from '../lib/content.ts';
 import { sourceUrl } from '../lib/repo.ts';
 import { docRoute } from '../lib/routes.ts';
+import { EVE_DOWNLOADS, EVE_DOWNLOAD_DOC, downloadPath } from '../lib/downloads.ts';
 import { labLabel, withoutLabPrefix } from '../lib/search.ts';
 
 export function getStaticPaths() {
@@ -121,6 +122,22 @@ const description = isLabGuide ? `${lab!.question} ${lab!.summary}` : doc.intro 
     <a class="mono" href={sourceUrl(file)}>{file}</a>
   </div>
 
+  {file === EVE_DOWNLOAD_DOC && (
+    <section class="downloads" aria-labelledby="downloads-title">
+      <h2 id="downloads-title">Download the EVE-NG topologies</h2>
+      <p>Tested on EVE-NG 7.4.0-2 Freemium. Each ZIP holds one lab file, the topology alone, with no images, node configuration, saved state or accounts. An import needs the pinned images and the matching setup TAR, as this guide describes. Run one lab at a time.</p>
+      <ul>
+        {EVE_DOWNLOADS.map((d) => (
+          <li>
+            <a href={m.href(downloadPath(d.file))} download={d.file} type="application/zip">{d.file}</a>
+            <span>Profile <code>{d.profile}</code>, {d.shape}, {d.bytes.toLocaleString('en-US')} bytes</span>
+            <span class="digest">SHA-256 <code>{d.sha256}</code></span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )}
+
   <article class="prose" set:html={doc.html} />
 
   {isLabGuide && lab!.supporting.length > 0 && (
@@ -224,6 +241,52 @@ const description = isLabGuide ? `${lab!.question} ${lab!.summary}` : doc.intro 
 
   .source-line a {
     color: var(--restack-color-text-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .downloads {
+    margin: 1.5rem 0 2rem;
+    padding: 1.25rem;
+    border: 1px solid var(--restack-color-border);
+    border-radius: 0.5rem;
+    background: var(--restack-color-surface-raised);
+  }
+
+  .downloads h2 {
+    margin: 0 0 0.5rem;
+    font-size: var(--restack-font-size-heading);
+  }
+
+  .downloads p {
+    margin: 0 0 1rem;
+    color: var(--restack-color-text-secondary);
+  }
+
+  .downloads ul {
+    display: grid;
+    gap: 1rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .downloads li {
+    display: grid;
+    gap: 0.25rem;
+    min-width: 0;
+  }
+
+  .downloads li a {
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .downloads li span {
+    font-size: var(--restack-font-size-small);
+    color: var(--restack-color-text-muted);
+  }
+
+  .downloads .digest code {
     overflow-wrap: anywhere;
   }
 
