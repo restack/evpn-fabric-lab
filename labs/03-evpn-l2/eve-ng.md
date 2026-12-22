@@ -98,7 +98,19 @@ The next block runs in a subshell and stops at the first failed test or command.
 
 `make eve-attach` checks this layout again. `br-efl` must be an up Linux bridge with no master, with STP and the multicast querier off and with IPv6 disabled. `EVE_NIC` must be its only port. `br-efl` and the new host port hold no address at all. `EVE_NIC` may keep an IPv6 link-local address and its link-local and multicast routes, but never a global address, an IPv4 address or any other route. The block above turns IPv6 off on `EVE_NIC` as well, which the check also accepts. Keep one experiment per bridge. Only one run can attach to `br-efl` at a time, because the attach requires `EVE_NIC` to be the only port.
 
-In EVE, create a lab and add one VPCS node. Add a network of type Cloud1 and connect the node's single Ethernet port to it. The saved lab file names that port `eth0`, on network type `pnet1`. Do not use a Bridge network, a smart bridge VLAN, NAT or Cloud0 for this link, and do not tag the port. EVE records native VLAN 1 for the link internally, and the frames leave EVE untagged. VLAN 10 and VNI 10010 exist only on the lab side, where leaf2 puts `eth4` in VLAN 10 of `br0`. In the recorded run, EVE's second NIC `eth1` was the only port of `pnet1` before the node started and after it stopped. While the node ran, `pnet1` also held the VPCS-facing lab port.
+### Connect the VPCS to Cloud1
+
+In EVE, create a lab with one VPCS node and a network of type **Cloud1**. Connect the node's only port, `eth0`, to Cloud1. Leave the VPCS stopped until the fabric is ready. This is the EVE-NG 7.4.0-2 Freemium canvas for the hybrid lab.
+
+![EVE-NG shows Cloud1 connected to eth0 on the stopped VPCS1 node, with Networks highlighted in the sidebar.](images/eve-cloud1.png)
+
+Open **Networks** in the left sidebar. Check the Cloud1 row for **Network Type** `pnet1` and **Attached Nodes** `1`. A network named Cloud1 can still have the wrong type.
+
+![The EVE-NG Networks panel lists Cloud1 as pnet1 with one attached node.](images/eve-networks.png)
+
+Keep this link untagged. Do not use a Bridge network, a smart bridge VLAN, NAT or Cloud0. EVE records native VLAN 1 internally. On the Containerlab side, leaf2 puts `eth4` in VLAN 10 of `br0` for VNI 10010.
+
+In the recorded run, the EVE VM's second NIC, `eth1`, was the only port of `pnet1` before the VPCS started and after it stopped. While the VPCS ran, `pnet1` also held the VPCS-facing lab port.
 
 ## Add a MAC behind leaf2
 

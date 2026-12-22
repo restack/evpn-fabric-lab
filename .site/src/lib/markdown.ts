@@ -194,6 +194,12 @@ function rehypeReadingBlocks() {
 
 function readingBlock(node: HastContent): HastContent {
   if (node.type !== 'element') return node;
+  if (node.tagName === 'p' && node.children.length === 1) {
+    const image = node.children[0];
+    if (image.type === 'element' && image.tagName === 'img' && typeof image.properties.src === 'string') {
+      return el('a', { className: ['full-image'], href: image.properties.src }, [image, text('Open full size')]);
+    }
+  }
   if (/^h[2-4]$/.test(node.tagName) && node.properties.id) {
     const id = String(node.properties.id);
     node.children.unshift(headingLink(id));

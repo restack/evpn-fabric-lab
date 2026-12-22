@@ -70,6 +70,21 @@ test('an embedded image is served from its repository path', () => {
   assert.match(doc.title, /EVPN Fabric Lab/);
 });
 
+test('standalone screenshots open the local full-size image under either base', () => {
+  const file = 'labs/03-evpn-l2/eve-native.md';
+  const screenshot = '![Seven nodes](images/eve-leaf3.png)';
+  for (const base of ['/', '/evpn-fabric-lab/']) {
+    const doc = renderMarkdown(file, `# Lab\n\n${screenshot}\n`, base);
+    const src = `${base}source/labs/03-evpn-l2/images/eve-leaf3.png`;
+    assert.ok(doc.html.includes(`href="${src}"`));
+    assert.ok(doc.html.includes(`src="${src}"`));
+    assert.match(doc.html, /alt="Seven nodes"/);
+  }
+  const linked = renderMarkdown(file, `# Lab\n\n[${screenshot}](eve-ng.md)\n`, '/');
+  assert.equal(linked.html.match(/<a /g)?.length, 1);
+  assert.match(linked.html, /href="\/labs\/03-evpn-l2\/eve-ng\/"/);
+});
+
 test('a line break in a table cell renders, other raw HTML stops the build', () => {
   assert.match(render('# T\n\n| A |\n| --- |\n| x<br>y |\n').html, /x<br>\s*y/);
   assert.throws(() => render('# T\n\n<div>raw</div>\n'), /raw HTML/);

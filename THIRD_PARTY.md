@@ -4,6 +4,12 @@ The [MIT license](LICENSE) covers the original work in EVPN Fabric Lab.
 The Lab 06 patches follow the licenses of the files they modify. The
 software downloaded by the build and the lab runners retains its own terms.
 
+## EVE-NG screenshots
+
+The [hybrid](labs/03-evpn-l2/eve-ng.md) and [native](labs/03-evpn-l2/eve-native.md)
+guides show the project's Lab 03 topologies in EVE-NG 7.4.0-2 Freemium.
+The screenshots include EVE-NG's interface and default device icons.
+
 ## Lab 06 patches
 
 The [multihoming image](images/frr-mh/README.md) applies the following

@@ -328,6 +328,24 @@ svg {
   height: auto;
 }
 
+.prose .full-image {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin: 1.5rem auto;
+  text-align: right;
+  font-size: var(--restack-font-size-caption);
+}
+
+.prose .full-image img {
+  display: block;
+  max-height: 38rem;
+  margin-bottom: 0.375rem;
+  border: 1px solid var(--restack-color-border);
+  border-radius: var(--restack-radius-md);
+  cursor: zoom-in;
+}
+
 .prose hr {
   border: 0;
   border-top: 1px solid var(--restack-color-border-subtle);

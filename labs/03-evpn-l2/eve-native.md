@@ -116,6 +116,12 @@ If your export prints a different hash, your files differ from the tested ones. 
 
 In the EVE web interface, create a new folder and import the ZIP there without unzipping it (section 7.2.2.6). Open the imported lab once. EVE assigns the lab's UUID at that first open.
 
+Check the wiring before starting the nodes. In the `base` lab, each leaf connects to both spines and uses `eth3` for its host. Read the names below the icons. In this EVE-NG 7.4.0-2 Freemium screenshot, all six Docker nodes use the same router icon, including hosta and hostb.
+
+![The base lab in EVE-NG shows spine1 and spine2 above leaf1 and leaf2, with hosta below leaf1 and hostb below leaf2.](images/eve-base.png)
+
+The black squares next to the node names show that the nodes are stopped. If you imported the seven-node profile, compare it with the [leaf3 canvas](#add-leaf3-and-move-vx0).
+
 The packaged trial made the same steps through EVE's REST API. It created a new folder, imported both ZIPs with `POST /api/import`, and opened each lab once. Before the first open, each imported file was byte-identical to its ZIP entry. After it, the lab UUID was the only change, and no container existed yet.
 
 ## Unpack the setup
@@ -249,7 +255,11 @@ Leaf1 held hosta's route `[2]:[0]:[48]:[02:00:00:00:10:11]` as local, and hostb'
 
 ## Add leaf3 and move vx0
 
-Stop every node of the base lab. In a new shell with `PROFILE=leaf3`, unpack the leaf3 setup, then import, start and restore the `leaf3` lab. Set the node names and take leaf3's `vx0` down as above. Ping hostb from hosta once so that both host MACs are learned. Then bring `vx0` up on leaf3 and read leaf1.
+Stop every node of the base lab. In a new shell with `PROFILE=leaf3`, unpack the leaf3 setup and import the `leaf3` lab. Look for leaf3 on the right. Its `eth1` connects to spine1's `eth3` and its `eth2` connects to spine2's `eth3`. Leave it without a host so that joining the VNI adds only a Type 3 route.
+
+![The seven-node EVE-NG canvas has eight links. Leaf3 connects to both spines and has no host. Only leaf1 and leaf2 have access links.](images/eve-leaf3.png)
+
+Start and restore the `leaf3` lab. Set the node names and take leaf3's `vx0` down as above. Ping hostb from hosta so that both host MACs are learned. Then bring `vx0` up on leaf3 and read leaf1.
 
 ```bash
 if [ "$PROFILE" = leaf3 ] && [ "$nodes_ok" = 1 ]; then
