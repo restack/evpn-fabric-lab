@@ -226,7 +226,7 @@ If you cannot prove which run owns an interface, leave it in place. Run `make co
 
 ## Add a VTEP inside EVE
 
-The second experiment runs the whole fabric as EVE Docker nodes. [Run the fabric on EVE Docker nodes](eve-native.md) has the tested procedure. The [native EVE record](../../docs/integration-results.md#lab-03-native-eve-runs) holds its results. The repository's Containerlab control for the same experiment is the [third-VTEP record](../../docs/integration-results.md#lab-03-third-vtep-on-containerlab).
+The second experiment runs the whole fabric as EVE Docker nodes. [Run the fabric on EVE Docker nodes](eve-native.md) has the procedure, with a packaged ZIP and `restore.py`. The [native EVE record](../../docs/integration-results.md#lab-03-native-eve-runs) holds the results of the manual runs. The repository's Containerlab control for the same experiment is the [third-VTEP record](../../docs/integration-results.md#lab-03-third-vtep-on-containerlab).
 
 | Question | Hybrid run: add a MAC | Native run: add a VTEP |
 | --- | --- | --- |
@@ -243,7 +243,7 @@ The two-node smoke test now has recorded results. FRR 10.7.1 was already running
 
 ### Wire the base fabric from the plan
 
-The plan's Linux interface names hold in EVE, because EVE port N appears as `ethN` in the node. The bootstrap scripts cannot run as written. The host image needs a derived image with an absolute command, `/proc/sys` is read-only, FRR already runs, and every port starts at MTU 1500. [Apply the plan to each node](eve-native.md#apply-the-plan-to-each-node) shows the tested sequence. In the base lab, leaf2's Type 3 route on leaf1 had two paths, the flood list named only `10.254.0.12`, and a DF ping of 1472 bytes from hosta got 5 of 5 replies.
+The plan's Linux interface names hold in EVE, because EVE port N appears as `ethN` in the node. The bootstrap scripts cannot run as written. The host image needs a derived image with an absolute command, `/proc/sys` is read-only, FRR already runs, and every port starts at MTU 1500. [Apply the plan to each node](eve-native.md#apply-the-plan-to-each-node) shows how the packaged `restore.py` applies the plan. In the base lab, leaf2's Type 3 route on leaf1 had two paths, the flood list named only `10.254.0.12`, and a DF ping of 1472 bytes from hosta got 5 of 5 replies.
 
 ### Add leaf3 and move vx0
 
