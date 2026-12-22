@@ -222,14 +222,12 @@ def leaf_problems(run: Run, seen_leaf: dict) -> list[str]:
 
 def attached_problems(run: Run, seen_host: dict, seen_leaf: dict, state: dict) -> list[str]:
     port = host_port(run.run_id)
-    if problems := owned(run, state, seen_host, seen_leaf):
-        return problems
     a, b = seen_host["links"][port], seen_leaf["links"][LEAF_IF]
     problems = isolation(seen_host, state["nic"], [state["nic"], port])
-    if a.get("master") != BRIDGE or not up(a) or a.get("mtu") != MTU:
-        problems.append(f"host port {port} must be up on {BRIDGE} with MTU {MTU}")
-    if b.get("master") != LEAF_BRIDGE or b.get("operstate") != "UP" or b.get("mtu") != MTU:
-        problems.append(f"{LEAF} {LEAF_IF} must be UP on {LEAF_BRIDGE} with MTU {MTU}")
+    if not up(a) or a.get("mtu") != MTU:
+        problems.append(f"host port {port} must be up with MTU {MTU}")
+    if b.get("operstate") != "UP" or b.get("mtu") != MTU:
+        problems.append(f"{LEAF} {LEAF_IF} must be UP with MTU {MTU}")
     if seen_leaf["addrs"].get(LEAF_IF):
         problems.append(f"{LEAF} {LEAF_IF} must have no addresses, found {seen_leaf['addrs'][LEAF_IF]}")
     vlans = [(row.get("vlan"), sorted(row.get("flags") or [])) for row in seen_leaf["vlans"].get(LEAF_IF) or []]
@@ -304,8 +302,13 @@ def evidence(path: Path, name: str, **data) -> None:
     lab.write_json(path / name, {"at": lab.now(), **data})
 
 
-def recovery(run: Run) -> str:
-    return f"inspect it, then run make eve-detach LAB={LAB} RUN_ID={run.run_id}, or recover with make collect and make down"
+def recovery(run: Run, proven: bool) -> str:
+    detach, port = f"make eve-detach LAB={LAB} RUN_ID={run.run_id}", host_port(run.run_id)
+    if proven:
+        return f"inspect it, then run {detach}, or recover with make collect and make down"
+    return (f"nothing proves that {port} and {LEAF} {LEAF_IF} are the owned pair, so {detach} deletes neither; recover with "
+            f"make collect and make down LAB={LAB} RUN_ID={run.run_id}, inspect and remove any {port} left on the host, "
+            f"then run {detach} to record the cleanup")
 
 
 def create(log: Path, container: str, port: str) -> int:
@@ -337,7 +340,7 @@ def attach(lab_name: str | None, run_id: str | None, nic: str | None, artifacts:
             raise RuntimeError(f"{run.name} is {data.get('state')}, not up")
         previous = load_state(run)
         if previous and previous.get("state") not in lab.EVE_CLEAN:
-            raise RuntimeError(f"{run.name} already has an EVE attachment in state {previous.get('state')}; {recovery(run)}")
+            raise RuntimeError(f"{run.name} already has an EVE attachment in state {previous.get('state')}; {recovery(run, bool(previous.get('pair')))}")
         require_verified(run, previous)
         lab.require_running(run)
         if problems := lab.unready(run):
@@ -384,7 +387,7 @@ def settle(run: Run, state: dict, cycle: Path, code: int) -> None:
         seen_host, seen_leaf = observe_host(state["nic"], port), observe_leaf(run)
     except (RuntimeError, ValueError) as exc:
         save(run, state, "ambiguous", f"containerlab exited {code}; the result could not be observed: {exc}")
-        raise RuntimeError(f"could not observe the result of creating {port}: {exc}; {recovery(run)}") from exc
+        raise RuntimeError(f"could not observe the result of creating {port}: {exc}; {recovery(run, False)}") from exc
     found = pair(seen_host, seen_leaf, port)
     evidence(cycle, "created.json", returncode=code, host=seen_host, leaf=seen_leaf, pair=found)
     if not code and found and seen_host["links"][port].get("master") == BRIDGE:
@@ -394,7 +397,7 @@ def settle(run: Run, state: dict, cycle: Path, code: int) -> None:
         save(run, state, "aborted", f"containerlab exited {code} and created nothing")
         raise RuntimeError(f"containerlab exited {code} and created nothing; see {cycle / 'create.log'}")
     save(run, state, "ambiguous", f"containerlab exited {code}; {port} and {LEAF} {LEAF_IF} are not a proven pair")
-    raise RuntimeError(f"could not prove that {port} on {BRIDGE} and {LEAF} {LEAF_IF} form one pair; evidence {cycle}; {recovery(run)}")
+    raise RuntimeError(f"could not prove that {port} on {BRIDGE} and {LEAF} {LEAF_IF} form one pair; evidence {cycle}; {recovery(run, False)}")
 
 
 def bind(run: Run, state: dict, cycle: Path) -> list[str]:
@@ -419,7 +422,7 @@ def bind(run: Run, state: dict, cycle: Path) -> list[str]:
         seen_host, seen_leaf = observe_host(state["nic"], state["port"]), observe_leaf(run)
     except (RuntimeError, ValueError) as exc:
         return [str(exc)]
-    problems = attached_problems(run, seen_host, seen_leaf, state)
+    problems = owned(run, state, seen_host, seen_leaf) or attached_problems(run, seen_host, seen_leaf, state)
     evidence(cycle, "bound.json", host=seen_host, leaf=seen_leaf, problems=problems)
     return problems
 
@@ -437,15 +440,14 @@ def check(lab_name: str | None, run_id: str | None, mac: str | None, artifacts: 
         if state["state"] == "checked" and state.get("mac") != mac:
             raise RuntimeError(f"{run.name} already passed eve-check with {state.get('mac')}; detach before using {mac}")
         lab.require_running(run)
-        if lab.owned_by(run)[LEAF]["Id"] != state["container"]:
-            raise RuntimeError(f"{run.container(LEAF)} is not the container that eve-attach used; {recovery(run)}")
         cycle = run.path / "eve" / state["cycle"]
         seen_host, seen_leaf = observe_host(state["nic"], state["port"]), observe_leaf(run)
-        problems = attached_problems(run, seen_host, seen_leaf, state)
+        lost = owned(run, state, seen_host, seen_leaf)
+        problems = lost or attached_problems(run, seen_host, seen_leaf, state)
         reserved = mac in reserved_macs(run, seen_host, seen_leaf)
         evidence(cycle, f"check-{lab.stamp()}.json", mac=mac, reserved=reserved, host=seen_host, leaf=seen_leaf, problems=problems)
         if problems:
-            raise RuntimeError(f"the EVE link of {run.name} is not as attached: {'; '.join(problems)}; {recovery(run)}")
+            raise RuntimeError(f"the EVE link of {run.name} is not as attached: {'; '.join(problems)}; {recovery(run, not lost)}")
         if reserved:
             raise ValueError(f"EVE_MAC {mac} belongs to the lab or was present at baseline; use the MAC that VPCS prints with show ip")
         save(run, state, "checking", f"checking VPCS {mac}", mac=mac, macs=sorted({*state.get("macs", []), mac}))
@@ -496,7 +498,7 @@ def remove(run: Run, state: dict, seen_host: dict, seen_leaf: dict, cycle: Path)
     port = host_port(run.run_id)
     if problems := owned(run, state, seen_host, seen_leaf):
         save(run, state, "ambiguous", "; ".join(problems))
-        raise RuntimeError(f"{'; '.join(problems)}; nothing was deleted; evidence {cycle}; {recovery(run)}")
+        raise RuntimeError(f"{'; '.join(problems)}; nothing was deleted; evidence {cycle}; {recovery(run, False)}")
     with handle_termination(defer=True):
         save(run, state, "detaching", f"deleting {LEAF} {LEAF_IF} (ifindex {state['pair']['leaf']['ifindex']})")
         run.exec(LEAF, "ip", "link", "del", "dev", LEAF_IF)
@@ -504,7 +506,7 @@ def remove(run: Run, state: dict, seen_host: dict, seen_leaf: dict, cycle: Path)
         evidence(cycle, f"removed-{lab.stamp()}.json", host=after_host, leaf=after_leaf)
         if port in after_host["links"] or LEAF_IF in after_leaf["links"]:
             save(run, state, "ambiguous", f"{port} or {LEAF} {LEAF_IF} is still present after deletion")
-            raise RuntimeError(f"{port} or {LEAF} {LEAF_IF} is still present after deletion; evidence {cycle}; {recovery(run)}")
+            raise RuntimeError(f"{port} or {LEAF} {LEAF_IF} is still present after deletion; evidence {cycle}; {recovery(run, True)}")
 
 
 def main(argv: list[str] | None = None) -> int:

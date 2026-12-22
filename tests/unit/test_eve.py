@@ -1,6 +1,7 @@
 import fcntl
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -69,7 +70,7 @@ class World(FakeHost):
             self.knob(dev, value)
         self.addrs = {"eno1": [{"family": "inet", "local": "192.0.2.10", "prefixlen": 24, "scope": "global"}], eve.BRIDGE: [], NIC: []}
         self.routes = {"-4": [{"dst": "default", "gateway": "192.0.2.1", "dev": "eno1"}], "-6": [{"dst": "fe80::/64", "dev": "eno1"}]}
-        self.sudo_mode, self.port_ipv6, self.bound_silent = "ok", "0", None
+        self.sudo_mode, self.port_ipv6, self.bound_silent, self.sticky = "ok", "0", None, False
         self.leaf = {row["ifname"]: row for row in (
             link(1, "lo"), link(11, "eth1"), link(12, "eth2"), link(13, "eth3", master="br0"),
             link(14, "br0", "bridge", data={"vlan_filtering": 1}), link(15, "vx0", "vxlan", master="br0"),
@@ -87,7 +88,11 @@ class World(FakeHost):
         path.write_text(f"{value}\n")
 
     def silence(self, dev):
+        self.forget(dev)
         self.knob(dev, "1")
+
+    def forget(self, dev):
+        shutil.rmtree(self.procsys / dev, ignore_errors=True)
         self.addrs.pop(dev, None)
         self.routes["-6"] = [route for route in self.routes["-6"] if route.get("dev") != dev]
 
@@ -141,7 +146,8 @@ class World(FakeHost):
             return self.done(argv, 1)
         h, peer = self.next, self.next + 1
         self.next += 2
-        self.host_links[port] = link(h, port, "veth", eve.BRIDGE, link_index=99 if self.mode == "wrong-peer" else peer, link_netnsid=3)
+        master = "br-other" if self.mode == "elsewhere" else eve.BRIDGE
+        self.host_links[port] = link(h, port, "veth", master, link_index=99 if self.mode == "wrong-peer" else peer, link_netnsid=3)
         if self.port_ipv6 is not None:
             self.knob(port, self.port_ipv6)
         if self.port_ipv6 == "0":
@@ -159,10 +165,12 @@ class World(FakeHost):
         for name, row in list(self.host_links.items()):
             if eth4 and row["ifindex"] == eth4["link_index"]:
                 del self.host_links[name]
-                self.silence(name)
+                self.forget(name)
 
     def docker_exec(self, argv, rest):
         container, *command = rest
+        if container.endswith("-leaf1") and command == ["ip", "-j", "link", "show"]:
+            return self.done(argv, out=json.dumps([link(i, f"eth{i}", address=f"02:00:00:00:01:{i:02x}") for i in (1, 2, 3)]))
         if not container.endswith("-leaf2") or not self.containers.get(container, {}).get("State", {}).get("Running"):
             return super().docker_exec(argv, rest)
         if self.fail and command[:len(self.fail)] == self.fail:
@@ -189,7 +197,8 @@ class World(FakeHost):
             case ["ip", "link", "set", "dev", "eth4", "up"]:
                 self.leaf["eth4"].update(flags=["BROADCAST", "MULTICAST", "UP", "LOWER_UP"], operstate="UP")
             case ["ip", "link", "del", "dev", "eth4"]:
-                self.drop_pair()
+                if not self.sticky:
+                    self.drop_pair()
             case _:
                 return super().docker_exec(argv, rest)
         return self.done(argv)
@@ -357,6 +366,15 @@ def test_attach_needs_the_bridge_and_its_lock(world, capsys):
     assert world.calls == []
 
 
+def relayout(path):
+    manifest = json.loads((path / "manifest.json").read_text())
+    manifest["evpn"]["vlan"] = 20
+    (path / "manifest.json").write_text(json.dumps(manifest))
+    data = json.loads((path / "run.json").read_text())
+    data["inputs"]["manifest.json"] = lab.sha256(path / "manifest.json")
+    lab.write_json(path / "run.json", {**data, "input_hash": lab.digest(data["inputs"])})
+
+
 def add_event(path, command):
     results = json.loads((path / "results.json").read_text())
     lab.write_json(path / "results.json", {**results, "events": [*results["events"], {"command": command, "passed": True}]})
@@ -370,7 +388,9 @@ def add_event(path, command):
     (lambda world, path: lab.record(path, "failed"), "is failed, not up"),
     (lambda world, path: world.containers["clab-efl-e3-r1-leaf2"].update(State={"Running": False}), "missing or stopped: leaf2"),
     (lambda world, path: world.add("clab-efl-e3-r1-extra", {"containerlab": "efl-e3-r1"}), "clab-efl-e3-r1-extra"),
-], ids=["never verified", "failed verify", "fault after verify", "changed config", "failed run", "stopped leaf2", "foreign container"])
+    (lambda world, path: relayout(path), "is not the 03-evpn-l2 layout with leaf2 and VLAN 10 on VNI 10010"),
+], ids=["never verified", "failed verify", "fault after verify", "changed config", "failed run", "stopped leaf2", "foreign container",
+        "other layout"])
 def test_attach_needs_a_verified_running_unchanged_run(world, capsys, spoil, message):
     spoil(world, deploy(world))
     assert run("attach", "--nic", NIC) == 1
@@ -378,15 +398,20 @@ def test_attach_needs_a_verified_running_unchanged_run(world, capsys, spoil, mes
     assert world.clab_calls("tools") == [] and world.verifier.calls == []
 
 
-@pytest.mark.parametrize("mode", ["wrong-peer", "host-only", "exit"])
-def test_an_unproven_pair_is_recorded_as_ambiguous_and_never_deleted(world, capsys, mode):
+@pytest.mark.parametrize("mode", ["wrong-peer", "host-only", "exit", "elsewhere"])
+def test_an_unproven_pair_is_never_deleted_and_points_to_make_down(world, capsys, mode):
     deploy(world)
     world.mode = mode
     assert run("attach", "--nic", NIC) == 1
-    assert "could not prove" in capsys.readouterr().err
-    assert state()["state"] == "ambiguous" and world.sysctl == {}
+    err = capsys.readouterr().err
+    assert "could not prove" in err and "make eve-detach LAB=03-evpn-l2 RUN_ID=r1 deletes neither" in err
+    assert state()["state"] == "ambiguous" and world.sysctl == {} and world.sudo_calls() == []
     assert run("detach") == 1 and verify() == 1
+    assert "deletes neither; recover with make collect and make down LAB=03-evpn-l2 RUN_ID=r1" in capsys.readouterr().err
     assert world.deletions() == [] and "vr1" in world.host_links
+    assert lab.main(["collect", "--lab", LAB, "--run-id", "r1"]) == 0 and lab.main(["down", "--lab", LAB, "--run-id", "r1"]) == 0
+    world.host_links.pop("vr1", None)
+    assert run("detach") == 0 and state()["state"] == "aborted"
 
 
 def test_creation_that_made_nothing_is_aborted_and_can_be_retried(world, capsys):
@@ -410,16 +435,20 @@ def test_detach_deletes_only_the_recorded_pair_on_the_bridge(world, capsys, move
     assert run("attach", "--nic", NIC) == 0
     move(world)
     assert run("detach") == 1
-    assert "nothing was deleted" in capsys.readouterr().err
+    assert "nothing was deleted" in (err := capsys.readouterr().err) and "deletes neither" in err
     assert world.deletions() == [] and "eth4" in world.leaf and state()["state"] == "ambiguous"
 
 
-def test_check_refuses_a_pair_that_is_not_the_recorded_one(world, capsys):
+@pytest.mark.parametrize("move", [
+    lambda world: world.leaf["eth4"].update(ifindex=77) or world.host_links["vr1"].update(link_index=77),
+    lambda world: lab.write_json(lab.ARTIFACTS / LAB / "r1" / "eve" / "state.json", {**state(), "container": "another-leaf2-id"}),
+], ids=["replaced pair", "other leaf2 container"])
+def test_check_refuses_a_pair_that_is_not_the_recorded_one(world, capsys, move):
     deploy(world)
     assert run("attach", "--nic", NIC) == 0
-    world.leaf["eth4"]["ifindex"] = world.host_links["vr1"]["link_index"] = 77
+    move(world)
     assert run("check", "--mac", VPCS) == 1
-    assert "not the recorded pair" in capsys.readouterr().err
+    assert "not the recorded pair" in (err := capsys.readouterr().err) and "deletes neither" in err
     assert [call[0] for call in world.verifier.calls] == ["baseline"] and "mac" not in state()
 
 
@@ -455,7 +484,8 @@ def test_a_failed_check_keeps_its_address_for_the_detach(world, capsys):
     assert world.verifier.calls[-1][::3] == ("detached", VPCS)
 
 
-@pytest.mark.parametrize("mac", [HOSTA, "00:50:79:aa:bb:cc", "02:00:00:00:00:29"], ids=["hosta", "baseline", "eth4"])
+@pytest.mark.parametrize("mac", [HOSTA, "00:50:79:aa:bb:cc", "02:00:00:00:00:29", "02:00:00:00:01:02"],
+                         ids=["hosta", "baseline", "eth4", "leaf1"])
 def test_check_never_records_a_lab_or_baseline_mac(world, capsys, mac):
     deploy(world)
     world.verifier.macs = ["00:50:79:aa:bb:cc"]
@@ -566,3 +596,46 @@ def test_check_fails_closed_when_ipv6_returns(world, capsys, enable):
     assert run("check", "--mac", VPCS) == 1
     assert "not as attached" in capsys.readouterr().err
     assert [call[0] for call in world.verifier.calls] == ["baseline"] and "mac" not in state()
+
+
+DRIFT = {
+    "tagged eth4": (lambda w: w.vlans.update(eth4=[{"vlan": 10, "flags": ["PVID"]}]), "leaf2 eth4 VLANs are"),
+    "eth4 address": (lambda w: w.leaf_addrs.update(eth4=LINK_LOCAL), "leaf2 eth4 must have no addresses"),
+    "host port down": (lambda w: w.host_links["vr1"].update(flags=["BROADCAST"]), "host port vr1 must be up with MTU 1500"),
+    "host port MTU": (lambda w: w.host_links["vr1"].update(mtu=9000), "host port vr1 must be up with MTU 1500"),
+    "eth4 down": (lambda w: w.leaf["eth4"].update(operstate="DOWN"), "leaf2 eth4 must be UP with MTU 1500"),
+    "eth4 MTU": (lambda w: w.leaf["eth4"].update(mtu=9000), "leaf2 eth4 must be UP with MTU 1500"),
+    "eth4 off br0": (lambda w: w.leaf["eth4"].pop("master"), "leaf2 br0 ports are ['eth3', 'vx0']"),
+    "extra br0 port": (lambda w: w.leaf.update(eth9=link(19, "eth9", master="br0")), "leaf2 br0 ports are ['eth3', 'eth4', 'eth9', 'vx0']"),
+}
+
+
+@pytest.mark.parametrize(("change", "message"), DRIFT.values(), ids=DRIFT.keys())
+def test_check_refuses_a_drifted_link_that_detach_still_removes(world, capsys, change, message):
+    deploy(world)
+    assert run("attach", "--nic", NIC) == 0
+    change(world)
+    assert run("check", "--mac", VPCS) == 1
+    assert message in (err := capsys.readouterr().err) and "inspect it, then run make eve-detach LAB=03-evpn-l2 RUN_ID=r1" in err
+    assert [call[0] for call in world.verifier.calls] == ["baseline"]
+    assert run("detach") == 0 and "eth4" not in world.leaf
+
+
+def test_a_passed_check_keeps_its_mac(world, capsys):
+    deploy(world)
+    assert run("attach", "--nic", NIC) == 0
+    assert run("check", "--mac", VPCS) == 0
+    assert run("check", "--mac", "00:50:79:66:68:01") == 1
+    assert "already passed eve-check with 00:50:79:66:68:00" in capsys.readouterr().err
+    assert state()["mac"] == VPCS and [call[0] for call in world.verifier.calls] == ["baseline", "attached"]
+
+
+def test_a_pair_that_survives_deletion_can_be_detached_again(world, capsys):
+    deploy(world)
+    assert run("attach", "--nic", NIC) == 0
+    world.sticky = True
+    assert run("detach") == 1
+    assert "still present after deletion" in (err := capsys.readouterr().err) and "then run make eve-detach" in err
+    assert state()["state"] == "ambiguous" and verify() == 1
+    world.sticky = False
+    assert run("detach") == 0 and state()["state"] == "detached" and len(world.deletions()) == 2
