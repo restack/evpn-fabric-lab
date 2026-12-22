@@ -1,0 +1,10 @@
+PING 192.168.10.31 (192.168.10.31) from 192.168.10.11 : 56(84) bytes of data.
+64 bytes from 192.168.10.31: icmp_seq=1 ttl=64 time=1.60 ms
+64 bytes from 192.168.10.31: icmp_seq=2 ttl=64 time=1.36 ms
+64 bytes from 192.168.10.31: icmp_seq=3 ttl=64 time=3.97 ms
+64 bytes from 192.168.10.31: icmp_seq=4 ttl=64 time=1.30 ms
+64 bytes from 192.168.10.31: icmp_seq=5 ttl=64 time=1.05 ms
+
+--- 192.168.10.31 ping statistics ---
+5 packets transmitted, 5 received, 0% packet loss, time 803ms
+rtt min/avg/max/mdev = 1.047/1.855/3.971/1.072 ms

@@ -492,3 +492,7 @@ Run `python3 -m pytest -q tests/unit/test_ai_recordings.py` to replay the
 route snapshots, link transitions, probe results and packet timestamps.
 The tests also change individual records to check that an inconsistent
 capture or loss summary fails the replay.
+
+## Lab 03 EVE VPCS attachment
+
+The `eve/` files come from Lab 03 run `e71797915111` at `4cbbec5` with EVE-NG 7.4.0-2 Freemium on 2026-12-22. The recorded `manifest.json`, `topology.clab.yml` and both leaf `frr.conf` files match a fresh render with that run ID byte for byte. Each file is an unmodified copy. `eth4.pcap`, `eth1.pcap`, `eth2.pcap` and their `.log` counters come from `eve/attached/20261222T045340572577Z/leaf2/eve.vpcs-capture/`, which passed. `hosta-ping.txt` is the hosta ping output from the same check. `vpcs-tap.pcap` is the EVE host's capture on the VPCS tap `vun0010000001ff` with a 262144-byte snapshot. Its 27 frames are the VPCS duplicate-address and hosta ARP, five VPCS-first echoes with one identifier per sequence, a later hosta ARP refresh and the verifier's ten echoes with identifier 2750. These ten frames are byte-identical on the tap, on leaf2 `eth4` and inside VNI 10010 on leaf2 `eth1`. `eth2` carried none. The VPCS MAC was `00:50:79:66:68:01`. [The replay tests](../unit/test_eve_recordings.py) run `eve_verify`'s capture judge on these files.
