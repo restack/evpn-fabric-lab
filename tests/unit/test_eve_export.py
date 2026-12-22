@@ -1,16 +1,19 @@
 import hashlib
+import importlib.util
 import io
 import json
 import os
 import shutil
 import stat
+import sys
 import tarfile
 import threading
 import zipfile
+from xml.etree import ElementTree
 
 import pytest
 
-from scripts import eve_export, eve_plan
+from scripts import eve_export, eve_plan, render
 from scripts.runtime import ROOT
 
 LAB = "03-evpn-l2"
@@ -24,7 +27,7 @@ ZIPS = {
 }
 DOCKERFILE = b'FROM evpn-fabric-lab/host:0.15-1\nCMD ["/bin/sleep", "infinity"]\n'
 DOCKERFILE_SHA = "77aea6e98446df414d42ae13375a5dc99a4e883cd5424c0bd2218680e5fc0fb6"
-RESTORE = b"print('stand-in for scripts/eve_restore.py')\n"
+RESTORE = (ROOT / "scripts" / "eve_restore.py").read_bytes()
 
 
 def sha(data):
@@ -129,6 +132,37 @@ def test_the_tar_unpacks_into_one_sealed_folder(repo, tmp_path, profile):
     assert (unpacked.pop("restore.py"), unpacked.pop("host/Dockerfile")) == (RESTORE, DOCKERFILE)
     assert record == {path: sha(data) for path, data in unpacked.items()}
     assert sorted(record) == sorted(eve_plan.plan(LAB, profile))
+
+
+def unpacked_helper(folder, monkeypatch):
+    spec = importlib.util.spec_from_file_location("unpacked_restore", folder / "restore.py")
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("profile", eve_plan.PROFILES)
+def test_the_unpacked_restore_helper_expects_the_zipped_layout(repo, tmp_path, monkeypatch, profile):
+    name = f"efl-native-{profile}"
+    assert eve_export.main(["--lab", LAB, "--profile", profile]) == 0
+    with tarfile.open(out(tmp_path, profile) / f"{name}-setup.tar") as archive:
+        archive.extractall(tmp_path / "eve", filter="data")
+    with zipfile.ZipFile(out(tmp_path, profile) / f"{name}.zip") as archive:
+        lab = ElementTree.fromstring(archive.read(f"{name}.unl"))
+    helper = unpacked_helper(tmp_path / "eve" / name, monkeypatch)
+
+    plan = helper.load(tmp_path / "eve" / name)
+
+    manifest = json.loads(eve_plan.plan(LAB, profile)["manifest.json"])
+    zipped = [(node.get("name"), int(node.get("id")), node.get("image")) for node in lab.iter("node")]
+    expected = [(node.name, node.eve_id, helper.IMAGES["router" if node.router else "host"]) for node in plan.nodes]
+    assert plan.profile == profile and sorted(expected, key=lambda row: row[1]) == zipped
+    assert {node.name: node.role for node in plan.nodes} == {name: spec["role"] for name, spec in manifest["nodes"].items()}
+    assert helper.EVE_IDS[profile] == {name: number for number, name in enumerate(eve_export.IDS[profile], 1)}
+    images = render.load_images()
+    assert helper.IMAGES == {"router": images["router"], "host": images["host"] + eve_export.HOST_SUFFIX}
+    assert helper.HOST_CMD == ["/bin/sleep", "infinity"] and f"CMD {json.dumps(helper.HOST_CMD)}\n".encode() in DOCKERFILE
 
 
 MUTATIONS = [
