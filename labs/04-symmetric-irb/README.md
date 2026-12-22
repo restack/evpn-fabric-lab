@@ -291,6 +291,8 @@ Run both commands even when an earlier step failed. `make collect` saves a snaps
 
 ## Case B · Exchange filtered prefixes with ce1
 
+To put ce1 in another VM, follow [Run the external CE in EVE-NG](eve-ng.md). That variant keeps seven nodes in Containerlab and checks the return route on EVE. The steps below run all eight nodes locally.
+
 ### Deploy and read the CE policy
 
 ```bash
