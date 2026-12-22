@@ -25,6 +25,7 @@ from scripts.runtime import ARTIFACTS, LABS, ROOT, SCENARIOS, Interrupted, Run, 
 
 BUILD = ROOT / "build"
 ACTIVE = ("deploying", "up", "failed")
+EVE_LAB, EVE_CLEAN = "03-evpn-l2", ("detached", "aborted")
 LIFECYCLE_FILES = {".lock", "run.json", "results.json", "preflight.json", "deploy.log", "destroy.log"}
 CHECK_TYPES = {"id": str, "passed": bool, "node": str, "evidence": str}
 DEPLOY_TIMEOUT = 600
@@ -270,6 +271,15 @@ def require_running(run: Run) -> None:
     down = [node for node in run.manifest["nodes"] if not owned.get(node, {}).get("State", {}).get("Running")]
     if down:
         raise RuntimeError(f"{run.name} is not fully running (missing or stopped: {', '.join(down)}); see make collect or make down")
+
+
+def require_detached(run: Run) -> None:
+    state = read_json(run.path / "eve" / "state.json", {"state": "detached"})
+    if not isinstance(state, dict) or state.get("state") not in EVE_CLEAN:
+        raise RuntimeError(
+            f"{run.name} has an EVE attachment that is not detached; run make eve-detach LAB={run.lab} RUN_ID={run.run_id} "
+            "first, or recover with make collect and make down"
+        )
 
 
 def unready(run: Run) -> list[str]:
@@ -1335,6 +1345,8 @@ def dispatch(args: argparse.Namespace) -> int:
             for problem in problems:
                 print(f"error: {problem}", file=sys.stderr)
             return 1 if problems else 0
+        if lab == EVE_LAB:
+            require_detached(run)
         require_running(run)
         if args.command == "verify":
             return 0 if run_step(run, {"command": "verify", "phase": "baseline"}, verify_step(run, args.timeout))["passed"] else 1
