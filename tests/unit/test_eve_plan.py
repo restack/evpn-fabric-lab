@@ -2,7 +2,11 @@ import copy
 import difflib
 import hashlib
 import json
+import os
 import re
+import stat
+import threading
+from pathlib import Path
 
 import pytest
 import yaml
@@ -164,8 +168,8 @@ def test_leaf3_peers_both_spines_with_its_reserved_identity_and_no_hosts(plans):
 
 @pytest.fixture
 def out(tmp_path, monkeypatch):
-    monkeypatch.setattr(eve_plan, "OUT", tmp_path / "eve")
-    return tmp_path / "eve" / LAB / "base"
+    monkeypatch.setattr(eve_plan, "OUT", tmp_path / "build" / "eve")
+    return tmp_path / "build" / "eve" / LAB / "base"
 
 
 def record(files):
@@ -243,10 +247,56 @@ def test_symlinked_destinations_are_refused_and_their_targets_untouched(out, tmp
     assert eve_plan.main(["--lab", LAB]) == 1
 
     err = capsys.readouterr().err
-    assert "leaf1/frr.conf (not a regular file" in err and "wiring.md (not a regular file" in err
+    assert f"{out / 'leaf1'} (not a plain directory)" in err and "wiring.md (not a regular file" in err
     assert sorted(path.name for path in elsewhere.iterdir()) == ["frr.conf"]
     assert (elsewhere / "frr.conf").read_text() == "outside" and not (tmp_path / "outside.md").exists()
     assert sorted(path.name for path in out.iterdir()) == ["leaf1", "wiring.md"]
+
+
+@pytest.mark.parametrize("link", ["build", "build/eve", f"build/eve/{LAB}", f"build/eve/{LAB}/base"])
+def test_a_redirected_output_directory_is_refused_before_anything_is_written(out, tmp_path, capsys, link):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (tmp_path / link).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / link).symlink_to(elsewhere, target_is_directory=True)
+
+    assert eve_plan.main(["--lab", LAB]) == 1
+
+    assert f"{tmp_path / link} (not a plain directory)" in capsys.readouterr().err
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_a_node_directory_aliased_to_another_node_is_refused(out, capsys):
+    (out / "leaf2").mkdir(parents=True)
+    (out / "leaf1").symlink_to("leaf2", target_is_directory=True)
+
+    assert eve_plan.main(["--lab", LAB]) == 1
+
+    assert f"{out / 'leaf1'} (not a plain directory)" in capsys.readouterr().err
+    assert list((out / "leaf2").iterdir()) == []
+    assert sorted(path.name for path in out.iterdir()) == ["leaf1", "leaf2"]
+
+
+@pytest.mark.parametrize("name", [eve_plan.RECORD, eve_plan.WIRING, "leaf1/frr.conf"])
+def test_a_special_file_is_refused_without_being_opened(out, capsys, name):
+    path = out / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(path)
+    result = []
+    worker = threading.Thread(target=lambda: result.append(eve_plan.main(["--lab", LAB])), daemon=True)
+    worker.start()
+    worker.join(5)
+    hung = worker.is_alive()
+    if hung:
+        os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(5)
+
+    assert not hung and result == [1]
+    assert f"{name} (not a regular file under {out})" in capsys.readouterr().err
+    assert stat.S_ISFIFO(os.lstat(path).st_mode)
+    assert sorted(item.relative_to(out).as_posix() for item in out.rglob("*")) == sorted(
+        {name, *(parent.as_posix() for parent in Path(name).parents[:-1])}
+    )
 
 
 def test_the_tables_come_from_the_rendered_manifest(plans):

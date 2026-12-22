@@ -172,16 +172,29 @@ def replace(path: Path, data: bytes) -> None:
         raise
 
 
+def redirects(out: Path, names: list[str]) -> list[str]:
+    anchor = OUT.parent
+    directories = {anchor}
+    for name in names:
+        parts = (out / name).relative_to(anchor).parts[:-1]
+        directories.update(anchor.joinpath(*parts[:depth]) for depth in range(1, len(parts) + 1))
+    bad = {path for path in directories if path.is_symlink() or (path.exists() and not path.is_dir())}
+    files = [
+        name for name in names if not bad.intersection((out / name).parents)
+        and ((out / name).is_symlink() or ((out / name).exists() and not (out / name).is_file()))
+    ]
+    return [f"{path} (not a plain directory)" for path in sorted(bad)] + [f"{name} (not a regular file under {out})" for name in files]
+
+
 def write(files: dict[str, str], out: Path) -> None:
-    out = out.resolve()
-    previous = recorded(out)
-    blocked = []
-    for name, text in sorted(files.items()) + [(RECORD, "")]:
-        path = out / name
-        if path.is_symlink() or not path.parent.resolve().is_relative_to(out) or (path.exists() and not path.is_file()):
-            blocked.append(f"{name} (not a regular file under {out})")
-        elif name != RECORD and path.exists() and digest(path.read_bytes()) not in (previous.get(name), digest(text.encode())):
-            blocked.append(f"{name} (differs from this plan and from the last one make eve-plan recorded)")
+    blocked = redirects(out, [*sorted(files), RECORD])
+    if not blocked:
+        previous = recorded(out)
+        blocked = [
+            f"{name} (differs from this plan and from the last one make eve-plan recorded)"
+            for name, text in sorted(files.items())
+            if (out / name).exists() and digest((out / name).read_bytes()) not in (previous.get(name), digest(text.encode()))
+        ]
     if blocked:
         raise RuntimeError(f"refusing to overwrite in {out}: {'; '.join(blocked)}. "
                            "Keep your copy elsewhere and remove the file to regenerate it.")
