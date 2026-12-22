@@ -3,8 +3,10 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import stat
+import subprocess
 import sys
 import tarfile
 import threading
@@ -28,6 +30,9 @@ ZIPS = {
 DOCKERFILE = b'FROM evpn-fabric-lab/host:0.15-1\nCMD ["/bin/sleep", "infinity"]\n'
 DOCKERFILE_SHA = "77aea6e98446df414d42ae13375a5dc99a4e883cd5424c0bd2218680e5fc0fb6"
 RESTORE = (ROOT / "scripts" / "eve_restore.py").read_bytes()
+GUIDE = ROOT / "labs" / LAB / "eve-native.md"
+RESULTS = ROOT / "docs" / "integration-results.md"
+HASH_ROW = re.compile(r"^\| `(efl-native-[a-z0-9]+(?:\.zip|-setup\.tar))` \| `([0-9a-f]{64})` \|$", re.M)
 
 
 def sha(data):
@@ -332,3 +337,34 @@ def test_an_edited_artifact_or_redirected_output_blocks_the_write(repo, tmp_path
     assert eve_export.main(["--lab", LAB]) == 1
     assert f"{out(tmp_path)} (not a plain directory)" in capsys.readouterr().err
     assert list(elsewhere.iterdir()) == []
+
+
+@pytest.fixture(scope="module")
+def delivered():
+    return {profile: eve_export.export(profile, eve_plan.plan(LAB, profile)) for profile in eve_plan.PROFILES}
+
+
+@pytest.mark.parametrize("doc", [GUIDE, RESULTS], ids=["guide", "results"])
+@pytest.mark.parametrize("profile", eve_plan.PROFILES)
+def test_the_published_hash_tables_match_a_fresh_export(delivered, profile, doc):
+    rows = HASH_ROW.findall(doc.read_text())
+    published = [(name, digest) for name, digest in rows if name.startswith(f"efl-native-{profile}")]
+
+    assert sorted(published) == sorted((name, sha(data)) for name, data in delivered[profile].items())
+
+
+@pytest.mark.parametrize("profile", eve_plan.PROFILES)
+def test_the_guide_unpacks_only_the_delivered_setup_tar(delivered, tmp_path, profile):
+    [digest] = re.findall(rf"^    {profile}\) tar_sha=([0-9a-f]{{64}}) ;;$", GUIDE.read_text(), re.M)
+    name = f"efl-native-{profile}-setup.tar"
+    archive = tmp_path / name
+
+    def check():
+        return subprocess.run(["sha256sum", "-c", "-"], input=f"{digest}  {name}\n", cwd=tmp_path, capture_output=True,
+                              text=True, check=False, env={**os.environ, "LC_ALL": "C"})
+
+    archive.write_bytes(delivered[profile][name])
+    valid = check()
+    assert (valid.returncode, valid.stdout) == (0, f"{name}: OK\n")
+    archive.write_bytes(delivered[profile][name][:-1] + b"\x01")
+    assert check().returncode == 1
