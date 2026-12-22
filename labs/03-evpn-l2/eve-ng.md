@@ -40,7 +40,7 @@ Add the segment adapters while each VM is powered off, and write down the MAC th
 
 ### Start the EVE VM
 
-Start the installed EVE VM with your hypervisor's own controls, after its adapters are in place. If you keep the VM in a directory with a trusted, executable `boot.sh` that you wrote for it, you can start it from a Bash terminal on the host. This launcher is yours. It is not part of this repository or of any lab ZIP. Set `EVE_VM_DIR` if your VM lives somewhere other than the default.
+Start the installed EVE VM with your hypervisor after you configure its adapters. If you already use a trusted, executable `boot.sh` to start the VM, you can run it from a Bash terminal on the host. The repository and lab ZIPs do not include this script. The example uses `$HOME/vms/eve-ng` unless you set `EVE_VM_DIR` to your own directory.
 
 ```bash
 EVE_VM_DIR=${EVE_VM_DIR:-"$HOME/vms/eve-ng"}
@@ -48,6 +48,10 @@ EVE_VM_DIR=${EVE_VM_DIR:-"$HOME/vms/eve-ng"}
 ```
 
 The subshell leaves your terminal in the directory where you started. If `EVE_VM_DIR` does not exist, `cd` fails and no `boot.sh` runs. When EVE has booted, open the management URL you configured for its first adapter. This guide does not assume any address or port for it.
+
+If you are running the native lab, skip the NIC, bridge and sudo steps below and continue with [Move the images to EVE](eve-native.md#move-the-images-to-eve).
+
+### Prepare the Containerlab bridge for the hybrid lab
 
 On the Containerlab machine, find the interface with the MAC you wrote down.
 
