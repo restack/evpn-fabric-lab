@@ -303,12 +303,13 @@ def evidence(path: Path, name: str, **data) -> None:
 
 
 def recovery(run: Run, proven: bool) -> str:
-    detach, port = f"make eve-detach LAB={LAB} RUN_ID={run.run_id}", host_port(run.run_id)
+    scope, port = f"LAB={LAB} RUN_ID={run.run_id}", host_port(run.run_id)
+    detach, down = f"make eve-detach {scope}", f"make collect and make down {scope}"
     if proven:
-        return f"inspect it, then run {detach}, or recover with make collect and make down"
-    return (f"nothing proves that {port} and {LEAF} {LEAF_IF} are the owned pair, so {detach} deletes neither; recover with "
-            f"make collect and make down LAB={LAB} RUN_ID={run.run_id}, inspect and remove any {port} left on the host, "
-            f"then run {detach} to record the cleanup")
+        return f"inspect it, then run {detach}, or recover with {down}"
+    return (f"nothing proves that {port} and {LEAF} {LEAF_IF} are the owned pair, so {detach} deletes neither; leave any unproven "
+            f"link alone and inspect it, recover with {down}, and only if both {port} and {LEAF} {LEAF_IF} are absent "
+            f"run {detach} to record the cleanup")
 
 
 def create(log: Path, container: str, port: str) -> int:

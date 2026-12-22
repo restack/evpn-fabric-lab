@@ -407,7 +407,10 @@ def test_an_unproven_pair_is_never_deleted_and_points_to_make_down(world, capsys
     assert "could not prove" in err and "make eve-detach LAB=03-evpn-l2 RUN_ID=r1 deletes neither" in err
     assert state()["state"] == "ambiguous" and world.sysctl == {} and world.sudo_calls() == []
     assert run("detach") == 1 and verify() == 1
-    assert "deletes neither; recover with make collect and make down LAB=03-evpn-l2 RUN_ID=r1" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "deletes neither; leave any unproven link alone and inspect it, recover with make collect and make down LAB=03-evpn-l2 RUN_ID=r1" in err
+    assert "only if both" in err and "are absent run make eve-detach LAB=03-evpn-l2 RUN_ID=r1 to record the cleanup" in err
+    assert "remove" not in err and "left on the host" not in err
     assert world.deletions() == [] and "vr1" in world.host_links
     assert lab.main(["collect", "--lab", LAB, "--run-id", "r1"]) == 0 and lab.main(["down", "--lab", LAB, "--run-id", "r1"]) == 0
     world.host_links.pop("vr1", None)
