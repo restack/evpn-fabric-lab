@@ -277,6 +277,7 @@ export const REFERENCE = [
     title: 'Builds and releases',
     docs: [
       { file: 'images/frr-mh/README.md', blurb: 'The experimental FRR build for Lab 06 and what it changes.' },
+      { file: 'docs/releases/v0.2.1.md', blurb: 'Screenshots of Cloud1, the Networks panel and both Lab 03 topologies in EVE-NG.' },
       { file: 'docs/releases/v0.2.0.md', blurb: 'Lab 03 on EVE-NG Freemium, with stricter EVPN route and LACP checks.' },
       { file: 'docs/releases/v0.1.1.md', blurb: 'Stricter checks for recovery timing, uplink direction and multihoming evidence.' },
       { file: 'docs/releases/v0.1.0.md', blurb: 'Supported scope, requirements, validation and limitations of v0.1.0.' },
