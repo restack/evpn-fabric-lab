@@ -9,7 +9,7 @@ from test_eve_restore import FRESH_FRR, FRR_PS, link, wrong
 from test_verify_ce import CE_KERNEL, CE_RIB, CE_SUMMARY, CE_TABLE, PILOT_B, REJECTED, RETURN, TO_BORDER
 
 from scripts import eve_ce_router as router
-from scripts import eve_plan, eve_restore, render
+from scripts import eve_ce, eve_plan, eve_restore, render
 
 LAB = "04-irb-external"
 LAB_ID = "6f1c2b9e-4d3a-4f5e-9b7c-2a1d0e8f3c41"
@@ -40,13 +40,9 @@ def built():
 
 
 @pytest.fixture
-def plan(tmp_path, monkeypatch, built):
+def plan(tmp_path, monkeypatch):
     monkeypatch.setattr(eve_plan, "OUT", tmp_path / "build" / "eve")
-    out = eve_plan.OUT / LAB / "ce1"
-    scripts = Path(router.__file__).parent
-    files = {"router.py": (scripts / "eve_ce_router.py").read_bytes(), "eve_restore.py": (scripts / "eve_restore.py").read_bytes(),
-             **{name: built[name] for name in ("manifest.json", "ce1/frr.conf", "ce1/bootstrap.sh")}}
-    eve_plan.write(files, out)
+    out = eve_ce.plan()
     monkeypatch.chdir(out)
     return out
 
@@ -60,7 +56,8 @@ class FakeCe:
         self.addrs = {"lo": [{"family": "inet", "local": "127.0.0.1", "prefixlen": 8}]}
         self.ps, self.files, self.hostname = list(FRR_PS), {}, "ce1"
         self.config = CONFIGURED if configured else FRESH_FRR
-        self.replies = {**SHOWS, "ip -j neigh show dev eth1": '[{"dst":"10.1.0.0","lladdr":"02:00:00:00:04:04"}]'}
+        self.replies = {**SHOWS, "vtysh -c show version": "FRRouting 10.7.1_git (ce1) on Linux(7.1.1).\n",
+                        "ip -j neigh show dev eth1": '[{"dst":"10.1.0.0","lladdr":"02:00:00:00:04:04"}]'}
         self.images = [{"Id": IMAGE_ID, "RepoTags": [eve_restore.IMAGES["router"]], "Config": {"Cmd": ["/usr/lib/frr/docker-start"]}}]
         self.inspect = {
             "Id": self.id, "Name": f"/{CONTAINER}", "Image": IMAGE_ID, "State": {"Status": "running", "Running": True},
@@ -152,6 +149,14 @@ def test_the_rendered_plan_holds_exactly_the_pinned_ce_lines(plan):
     assert (plan / "ce1" / "bootstrap.sh").read_text().split("\n") == [*PINNED, *eve_restore.FRR_TAIL, ""]
     assert (plan / "ce1" / "frr.conf").read_text().split("\n") == [*PINNED_FRR, ""]
     assert set(json.loads((plan / eve_restore.RECORD).read_text())) == router.FILES
+
+
+def test_the_plan_pins_ce1_to_the_supported_image_and_the_check_shows_its_identity(plan, capsys):
+    assert json.loads((plan / "manifest.json").read_text())["nodes"]["ce1"]["image"] == "evpn-fabric-lab/frr:10.7.1-1"
+    eve = FakeCe()
+    assert run(eve, "full", "--check") == 0
+    assert eve.mutations() == []
+    assert f"image evpn-fabric-lab/frr:10.7.1-1 {IMAGE_ID} FRR 10.7.1_git" in capsys.readouterr().out
 
 
 def test_full_validates_frr_then_applies_only_the_ce_linux_lines_then_saves_frr(plan, capsys):
@@ -255,7 +260,11 @@ PRECHECK_FAULTS = {
     "stopped": (wrong("inspect.State", {"Status": "exited", "Running": False}), "state running"),
     "config hostname": (wrong("inspect.Config.Hostname", "border1"), "hostname ce1"),
     "hostname": (lambda eve: setattr(eve, "hostname", "border1"), "reports another hostname"),
+    "missing version": (lambda eve: eve.replies.update({"vtysh -c show version": ""}), "show version"),
+    "malformed tags": (lambda eve: eve.images[0].update(RepoTags=eve_restore.IMAGES["router"]), "the local image must be"),
     "no image": (lambda eve: eve.images.clear(), "the local image must be"),
+    "tag on another image": (lambda eve: eve.images[0].update(RepoTags=["evpn-fabric-lab/frr:review-candidate"]),
+                             "the local image must be evpn-fabric-lab/frr:10.7.1-1"),
     "second node": (lambda eve: eve.names.append(f"{LAB_ID}-0-2"), "needs exactly"),
     "no node": (lambda eve: eve.names.clear(), "has containers none"),
     "eth0 cabled": (wrong("links.eth0.flags", [*DOWN, "UP", "LOWER_UP"]), "eth0 has a carrier"),
@@ -401,6 +410,11 @@ NOT_PLAN = "manifest.json is not the 04-irb-external plan"
     (manifest(lambda m: m["nodes"]["ce1"].update(asn="65201")), NOT_PLAN),
     (manifest(lambda m: m.update(lab="03-evpn-l2")), NOT_PLAN),
     (manifest(lambda m: m["links"].append({**ce_link(m), "a": "spine1", "a_if": "eth9"})), NOT_PLAN),
+    (manifest(lambda m: m["nodes"]["ce1"].update(image="evpn-fabric-lab/frr:review-candidate")),
+     "image 'evpn-fabric-lab/frr:review-candidate', but this tool supports only evpn-fabric-lab/frr:10.7.1-1"),
+    (manifest(lambda m: m["nodes"]["ce1"].update(image="evpn-fabric-lab/frr:10.7.1-1 ")), "make eve-ce-plan"),
+    (manifest(lambda m: m["nodes"]["ce1"].update(image=["evpn-fabric-lab/frr:10.7.1-1"])), "make eve-ce-plan"),
+    (manifest(lambda m: m["nodes"]["ce1"].pop("image")), "make eve-ce-plan"),
 ])
 def test_an_edited_or_drifted_plan_is_refused_before_any_docker_call(plan, capsys, edit, message):
     edit(plan)

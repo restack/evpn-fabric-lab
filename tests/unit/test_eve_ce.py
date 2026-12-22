@@ -2,6 +2,7 @@ import json
 import subprocess
 
 import pytest
+import yaml
 
 from scripts import eve, eve_ce, eve_ce_router, eve_ce_verify, eve_plan, lab, preflight, render
 from scripts.runtime import Run
@@ -11,6 +12,10 @@ from tests.unit.test_lab import FakeHost
 LAB = "04-irb-external"
 BORDER = "clab-efl-i4b-r1-border1"
 ARGS = ["--lab", LAB, "--run-id", "r1"]
+TAG = "evpn-fabric-lab/frr:10.7.1-1"
+OTHER = "evpn-fabric-lab/frr:review-candidate"
+IMAGE_ID = "sha256:" + "1" * 64
+VERSION = "FRRouting 10.7.1_git (border1) on Linux(6.8.0)."
 
 
 class Hybrid(World):
@@ -19,8 +24,18 @@ class Hybrid(World):
         self.border = {"tenant-a": link(6, "tenant-a", "vrf")}
         self.addresses = []
         self.retain = False
+        self.local = {TAG: IMAGE_ID}
+        self.version = VERSION
+        self.deployed = lambda container: None
 
     def containerlab(self, argv, verb, rest):
+        if verb == "deploy":
+            result = FakeHost.containerlab(self, argv, verb, rest)
+            if BORDER in self.containers:
+                self.containers[BORDER].update(Image=IMAGE_ID)
+                self.containers[BORDER]["Config"]["Image"] = TAG
+                self.deployed(self.containers[BORDER])
+            return result
         if verb != "tools":
             return FakeHost.containerlab(self, argv, verb, rest)
         assert rest == ["veth", "create", "-a", f"{BORDER}:eth3", "-b", "bridge:br-efl:vr1", "-m", "1500"]
@@ -48,6 +63,8 @@ class Hybrid(World):
                 self.addresses.append({"local": "10.1.0.0", "prefixlen": 31})
             case ["ip", "link", "set", "eth3", "up"]:
                 pass
+            case ["vtysh", "-c", "show version"]:
+                return self.done(argv, out=f"{self.version}\nCopyright 1996-2005 Kunihiro Ishiguro, et al.\n")
             case ["ip", "link", "del", "dev", "eth3"]:
                 if not self.retain:
                     self.border.pop("eth3")
@@ -55,6 +72,20 @@ class Hybrid(World):
             case _:
                 return super().docker_exec(argv, rest)
         return self.done(argv)
+
+    def docker_image(self, argv, rest):
+        if rest[1:] != [TAG]:
+            return super().docker_image(argv, rest)
+        if TAG not in self.local:
+            return self.done(argv, 1, "[]\n", f"Error: No such image: {TAG}\n")
+        return self.done(argv, out=json.dumps([{"Id": self.local[TAG], "RepoTags": [TAG]}]))
+
+
+def pin(monkeypatch, tmp_path, tag):
+    pins = tmp_path / "versions.env"
+    pins.write_text(render.VERSIONS.read_text().replace(f"FRR_IMAGE={TAG}\n", f"FRR_IMAGE={tag}\n"))
+    load = render.load_images
+    monkeypatch.setattr(render, "load_images", lambda *a, **kw: load(pins, **kw))
 
 
 @pytest.fixture
@@ -82,8 +113,13 @@ def test_ordinary_render_and_ce_plan_are_consistent(tmp_path, monkeypatch):
     remote = eve_ce_router.load(plan)
     assert remote.node.name == "ce1" and remote.node.eve_id == 1
     full, files = render.build(LAB, "evece")
-    for name in ("manifest.json", "ce1/bootstrap.sh", "ce1/frr.conf"):
+    for name in ("ce1/bootstrap.sh", "ce1/frr.conf"):
         assert (plan / name).read_text() == files[name]
+    sealed = json.loads((plan / "manifest.json").read_text())
+    border = yaml.safe_load(files["topology.clab.yml"])["topology"]["nodes"]["border1"]
+    assert sealed["nodes"]["ce1"].pop("image") == TAG == border["image"]
+    assert sealed == full
+    assert len([path for path in plan.rglob("*") if path.is_file()]) == 6
     assert not (plan / "topology.clab.yml").exists()
     original = (plan / ".eve-plan.json").read_bytes()
     (plan / "my-notes").write_text("keep")
@@ -96,6 +132,51 @@ def test_ordinary_render_and_ce_plan_are_consistent(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match=LAB):
         render.build("04-symmetric-irb", "r1", eve_ce=True)
     assert full["nodes"]["ce1"]["asn"] == 65201
+
+
+@pytest.mark.parametrize("tag", [OTHER, "quay.io/frrouting/frr:10.7.1"])
+def test_an_unsupported_frr_pin_is_refused_by_plan_and_up_before_anything_runs(host, tmp_path, monkeypatch, capsys, tag):
+    monkeypatch.setattr(eve_plan, "OUT", tmp_path / "build" / "eve")
+    pin(monkeypatch, tmp_path, tag)
+    assert eve_ce.main(["plan", "--lab", LAB]) == 1
+    error = capsys.readouterr().err
+    assert tag in error and f"FRR_IMAGE={TAG}" in error and not eve_plan.OUT.exists()
+    assert deploy() == 1
+    error = capsys.readouterr().err
+    assert tag in error and f"FRR_IMAGE={TAG}" in error
+    assert not host.calls and not host.path.exists()
+
+
+def test_up_records_border1_image_evidence_before_linking(host):
+    assert deploy() == 0
+    evidence = lab.read_json(host.path / "eve-ce" / "image.json")
+    assert evidence == {"border1": {"tag": TAG, "id": IMAGE_ID, "frr": "10.7.1_git"}}
+
+
+def test_a_missing_version_stops_up_before_creating_the_link(host, capsys):
+    host.version = "% Command incomplete."
+    assert deploy() == 1
+    assert "show version" in capsys.readouterr().err and not host.clab_calls("tools")
+    assert lab.main(["down", *ARGS]) == 0
+
+
+BORDER_IMAGE_FAULTS = {
+    "rebuilt tag": lambda host, container: host.local.update({TAG: "sha256:" + "7" * 64}),
+    "running id": lambda host, container: container.update(Image="sha256:" + "6" * 64),
+    "running tag": lambda host, container: container["Config"].update(Image=OTHER),
+    "no local image": lambda host, container: host.local.clear(),
+    "malformed local id": lambda host, container: host.local.update({TAG: "frr"}),
+}
+
+
+@pytest.mark.parametrize("fault", BORDER_IMAGE_FAULTS)
+def test_border1_must_run_the_local_supported_image_before_the_link_is_made(host, capsys, fault):
+    host.deployed = lambda container: BORDER_IMAGE_FAULTS[fault](host, container)
+    assert deploy() == 1
+    assert TAG in capsys.readouterr().err
+    assert not host.clab_calls("tools") and not host.sudo_calls() and "eth3" not in host.border
+    assert not (host.path / eve_ce.STATE).exists()
+    assert lab.main(["down", *ARGS]) == 0 and not host.containers
 
 
 def test_hybrid_shares_policy_but_never_deploys_or_calls_the_ce(host, monkeypatch):
