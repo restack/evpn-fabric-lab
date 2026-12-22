@@ -4,7 +4,7 @@
 
 In the [Lab 01 run shown above](docs/clean-host.md#one-uplink-cut), leaf1 lost its link to spine2. The route through spine1 survived and all 21 probes during the outage got replies. **The loss came during repair.** Twelve of 98 probes went unanswered as the second path returned.
 
-[Learning site](https://evpn.restack.tech/) · [Packet](#read-a-packet) · [Quickstart](#prepare-the-host) · [Labs](#choose-a-lab) · [Results](docs/integration-results.md#ubuntu-vm-runs) · [v0.3.0 notes](docs/releases/v0.3.0.md)
+[Learning site](https://evpn.restack.tech/) · [Packet](#read-a-packet) · [Quickstart](#prepare-the-host) · [Labs](#choose-a-lab) · [Results](docs/integration-results.md#ubuntu-vm-runs) · [v0.3.1 notes](docs/releases/v0.3.1.md)
 
 ## Read a packet
 
