@@ -452,7 +452,9 @@ The two flows end in different places.
 make fault SCENARIO=type5-withdraw
 ```
 
-Ce1 removes `network 203.0.113.0/24` and puts it back. The probes run from A to `203.0.113.1`. The control runs from A to B, so it uses the same tenant VRF and L3 VNI as the probes. Run `b1797591689` printed these lines for the change.
+Ce1 removes `network 203.0.113.0/24` and puts it back. The IPv4 eBGP session stays up throughout this local experiment. [Stopping ce1 in EVE-NG](eve-ng.md#stop-and-restart-ce1) drops the entire session. In both cases the permitted Type 5 route disappears from leaf1. Check the neighbor state on border1 to tell the two causes apart.
+
+The probes run from A to `203.0.113.1`. The control runs from A to B, so it uses the same tenant VRF and L3 VNI as the probes. Run `b1797591689` printed these lines for the change.
 
 ```text
   leaf1,leaf2,border1,ce1 state during the fault is saved in faults/type5-withdraw/20261218T110232Z-08ad/fault.state.during/observed.json (matched 0.363 s after injection finished on poll 2)

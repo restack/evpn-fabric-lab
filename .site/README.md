@@ -43,7 +43,9 @@ SITE_BASE=/evpn-fabric-lab/ npm run preview   # http://localhost:4321/evpn-fabri
 | Start page sections | The README sections listed in `START_SECTIONS` |
 | Lab questions, summaries and notes | `src/lib/catalog.ts`, one entry per directory under `labs/` |
 | `LAB` and `SCENARIO` names | The `SCENARIOS` table in `scripts/runtime.py`, read at build time |
-| Front-page figure | `inventory/fabric.yaml` and the uplink cut recorded in `docs/clean-host.md` |
+| Home experiments | Lab 03 and 04 records in `docs/integration-results.md` and `tests/fixtures/eve/` |
+| EVE-NG chooser | `docs/eve-ng.md` and the linked lab guides |
+| Lab 01 figure | `inventory/fabric.yaml` and the uplink cut recorded in `docs/clean-host.md` |
 | Pinned versions | `versions.env` |
 | Make targets | The root `Makefile` and the descriptions in `src/lib/content.ts` |
 

@@ -206,17 +206,22 @@ Both phases should list the same flood destination for each leaf and the same tw
 
 The Cloud1 capture should show the EVE side of the exchange. The recorded run captured at two points. The capture on the VPCS tap started after the node was running and held 27 frames, with 7 ARP frames, 10 echo requests and 10 replies. The VPCS sent three duplicate-address probes for its own address and resolved hosta, and hosta resolved the VPCS. Five echoes came from the VPCS ping and five from `make eve-check`. The capture on EVE's `eth1` started before the attach. It held the same 27 frames plus 5 IPv6 frames. Three came from leaf2 `eth4` while Containerlab created the pair, before binding. Two were router solicitations that the VPCS sent when the node started, before the tap capture began. IPv6 frames therefore reach the segment. None of the five IPv6 frames on EVE's `eth1` used the host port's MAC.
 
-Without EVE, you can still read the recorded run. `tcpdump -nn -e -r tests/fixtures/eve/vpcs-tap.pcap` prints its 27 tap frames. The optional [replay test](../../tests/unit/test_eve_recordings.py) runs the verifier's capture judge on the three recorded leaf2 captures, `eth4`, `eth1` and `eth2`. A separate test in the same file checks that the same ten echo frames appear on the VPCS tap, leaf2 `eth4` and leaf2's uplink. It covers only those recorded files. Your own segment needs its own run.
-
-```bash
-.venv/bin/python -m pytest -q tests/unit/test_eve_recordings.py
-```
-
 Declare success only when all of these hold.
 
 - `make eve-check` printed `PASS eve-check`, and `attached.json` has `"passed": true`.
 - The VPCS console showed five replies from hosta, and the Cloud1 capture shows the ARP exchanges and both echo streams. Keep both with your notes.
 - After detaching, `make eve-detach` reports no verification failure and `make verify` passes again.
+
+### Replay the VPCS capture offline
+
+In [run `e71797915111`](../../docs/integration-results.md#lab-03-eve-ng-hybrid-run), five echoes from hosta to the VPCS yielded ten frames. Match them at three points. On leaf2’s uplink they travel inside VXLAN. On its access port and the EVE tap they travel untagged.
+
+```bash
+tcpdump -nn -e -r tests/fixtures/eve/vpcs-tap.pcap
+.venv/bin/python -m pytest -q tests/unit/test_eve_recordings.py
+```
+
+The tap also recorded ARP and a ping initiated by the VPCS, for 27 frames in all. The [replay test](../../tests/unit/test_eve_recordings.py) runs the capture checks on leaf2’s recorded `eth4`, `eth1` and `eth2` files. A separate test matches the ten hosta echo frames across the tap, `eth4` and the selected uplink. These checks need only the [offline environment](../../README.md#prepare-the-host).
 
 ## Remove the MAC and clean up
 

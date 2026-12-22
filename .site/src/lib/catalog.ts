@@ -256,7 +256,10 @@ export function refDoc(lab: Lab, ref: Ref): string {
 export const REFERENCE = [
   {
     title: 'Set up a host',
-    docs: [{ file: 'docs/clean-host.md', blurb: 'A clean Ubuntu 24.04 guest: host tools, Docker Engine, Containerlab, the Kubernetes tools and the first run.' }],
+    docs: [
+      { file: 'docs/clean-host.md', blurb: 'Set up Docker Engine, Containerlab and the Kubernetes tools on an Ubuntu 24.04 guest.' },
+      { file: 'docs/eve-ng.md', blurb: 'Add a host, join a third VTEP or advertise a prefix. Choose where to run the nodes and which files to prepare.' },
+    ],
   },
   {
     title: 'Evidence',
