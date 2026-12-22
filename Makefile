@@ -8,11 +8,11 @@ override export EVE_PROFILE := $(value EVE_PROFILE)
 PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 
 .DEFAULT_GOAL := help
-.PHONY: help test-static test-integration build-images preflight render up verify fault collect down site eve-plan eve-attach eve-check eve-detach
+.PHONY: help test-static test-integration build-images preflight render up verify fault collect down site eve-plan eve-export eve-attach eve-check eve-detach
 
 help:
 	@echo "targets: test-static test-integration build-images preflight render up verify fault collect down site"
-	@echo "EVE-NG (LAB=03-evpn-l2 RUN_ID=...): eve-plan [EVE_PROFILE=base|leaf3] eve-attach EVE_NIC=... eve-check EVE_MAC=... eve-detach"
+	@echo "EVE-NG (LAB=03-evpn-l2 RUN_ID=...): eve-plan|eve-export [EVE_PROFILE=base|leaf3] eve-attach EVE_NIC=... eve-check EVE_MAC=... eve-detach"
 	@echo "labs (LAB=...) with their fault scenarios (SCENARIO=...), optional RUN_ID=...:"
 	@$(PYTHON) -c 'from scripts.runtime import SCENARIOS; print(*(f"  {lab}: " + (" ".join(names) or "no fault scenarios") for lab, names in SCENARIOS.items()), sep="\n")'
 
@@ -30,6 +30,9 @@ preflight render up verify fault collect down:
 
 eve-plan:
 	$(PYTHON) -m scripts.eve_plan
+
+eve-export:
+	$(PYTHON) -m scripts.eve_export
 
 eve-attach eve-check eve-detach:
 	$(PYTHON) -m scripts.eve $(@:eve-%=%)

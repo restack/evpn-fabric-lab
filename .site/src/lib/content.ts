@@ -144,6 +144,7 @@ export const MAKE_TARGETS: Record<string, string> = {
   down: 'Remove this run’s deployment. The evidence stays.',
   site: 'Build and check this website from the repository’s Markdown. Needs Node.js.',
   'eve-plan': 'With LAB=03-evpn-l2, write EVE-NG wiring tables and node files under build/eve/. EVE_PROFILE=base or leaf3. Edited files are never overwritten.',
+  'eve-export': 'With LAB=03-evpn-l2, check the tracked EVE-NG export against the plan and write its import ZIP and setup TAR under build/eve/. EVE_PROFILE=base or leaf3.',
   'eve-attach': 'Connect leaf2 eth4 of the Lab 03 run RUN_ID to the isolated bridge br-efl, whose only port is EVE_NIC. Needs a passing make verify.',
   'eve-check': 'Check that the VPCS with EVE_MAC is learned behind leaf2 eth4 and answers hosta across the tunnel.',
   'eve-detach': 'Remove the recorded leaf2 eth4 link of RUN_ID and check that its MAC is withdrawn. Run make verify before more tests.',

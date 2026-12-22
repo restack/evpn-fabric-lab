@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<lab name="efl-native-base" version="1" scripttimeout="600" countdown="0" linkwidth="2" lock="0" grid="1" author="efl" sat="-1">
+  <description>Lab 03 base from make eve-plan EVE_PROFILE=base at 4cbbec5: 6 nodes, 6 links</description>
+  <topology>
+    <nodes>
+      <node id="1" name="spine1" type="docker" template="docker" image="evpn-fabric-lab/frr:10.7.1-1" ethernet="3" ram="512" cpu="1" console="telnet" e0dhcp="0" dock_ipv6="0" delay="0" sat="-1" icon="Router.png" width="0" config="0" left="300" top="100">
+        <interface id="1" name="eth1" type="ethernet" network_id="1" vid="1" labelpos="0.5" stub="0" width="2" curviness="10" beziercurviness="150" round="0" midpoint="0.5" srcpos="0.15" dstpos="0.85"/>
+        <interface id="2" name="eth2" type="ethernet" network_id="3" vid="1" labelpos="0.5" stub="0" width="2" curviness="10" beziercurviness="150" round="0" midpoint="0.5" srcpos="0.15" dstpos="0.85"/>
+      </node>
+      <node id="2" name="spine2" type="docker" template="docker" image="evpn-fabric-lab/frr:10.7.1-1" ethernet="3" ram="512" cpu="1" console="telnet" e0dhcp="0" dock_ipv6="0" delay="0" sat="-1" icon="Router.png" width="0" config="0" left="700" top="100">
+        <interface id="1" name="eth1" type="ethernet" network_id="2" vid="1" labelpos="0.5" stub="0" width="2" curviness="10" beziercurviness="150" round="0" midpoint="0.5" srcpos="0.15" dstpos="0.85"/>
+        <interface id="2" name="eth2" type="ethernet" network_id="4" vid="1" labelpos="0.5" stub="0" width="2" curviness="10" beziercurviness="150" round="0" midpoint="0.5" srcpos="0.15" dstpos="0.85"/>
+      </node>
+      <node id="3" name="leaf1" type="docker" template="docker" image="evpn-fabric-lab/frr:10.7.1-1" ethernet="4" ram="512" cpu="1" console="telnet" e0dhcp="0" dock_ipv6="0" delay="0" sat="-1" icon="Router.png" width="0" config="0" left="300" top="350">
+        <interface id="1" name="eth1" type="ethernet" network_id="1" vid="1" labelpos="0.5" stub="0" width="2" curviness="10" beziercurviness="150" round="0" midpoint="0.5" srcpos="0.15" dstpos="0.85"/>
+        <interface id="2" name="eth2" type="ethernet" network_id="2" vid="1" labelpos="0.5" stub="0" width="2" curviness="10" beziercurviness="150" round="0" midpoint="0.5" srcpos="0.15" dstpos="0.85"/>
+        <interface id="3" name="eth3" type="ethernet" network_id="5" vid="1" labelpos="0.5" stub="0" width="2" curviness="10" beziercurviness="150" round="0" midpoint="0.5" srcpos="0.15" dstpos="0.85"/>
+      </node>
+      <node id="4" name="leaf2" type="docker" template="docker" image="evpn-fabric-lab/frr:10.7.1-1" ethernet="4" ram="512" cpu="1" console="telnet" e0dhcp="0" dock_ipv6="0" delay="0" sat="-1" icon="Router.png" width="0" config="0" left="700" top="350">
+        <interface id="1" name="eth1" type="ethernet" network_id="3" vid="1" labelpos="0.5" stub="0" width="2" curviness="10" beziercurviness="150" round="0" midpoint="0.5" srcpos="0.15" dstpos="0.85"/>
+        <interface id="2" name="eth2" type="ethernet" network_id="4" vid="1" labelpos="0.5" stub="0" width="2" curviness="10" beziercurviness="150" round="0" midpoint="0.5" srcpos="0.15" dstpos="0.85"/>
+        <interface id="3" name="eth3" type="ethernet" network_id="6" vid="1" labelpos="0.5" stub="0" width="2" curviness="10" beziercurviness="150" round="0" midpoint="0.5" srcpos="0.15" dstpos="0.85"/>
+      </node>
+      <node id="5" name="hosta" type="docker" template="docker" image="evpn-fabric-lab/host:0.15-1-eve-abscmd" ethernet="2" ram="512" cpu="1" console="telnet" e0dhcp="0" dock_ipv6="0" delay="0" sat="-1" icon="Router.png" width="0" config="0" left="300" top="600">
+        <interface id="1" name="eth1" type="ethernet" network_id="5" vid="1" labelpos="0.5" stub="0" width="2" curviness="10" beziercurviness="150" round="0" midpoint="0.5" srcpos="0.15" dstpos="0.85"/>
+      </node>
+      <node id="6" name="hostb" type="docker" template="docker" image="evpn-fabric-lab/host:0.15-1-eve-abscmd" ethernet="2" ram="512" cpu="1" console="telnet" e0dhcp="0" dock_ipv6="0" delay="0" sat="-1" icon="Router.png" width="0" config="0" left="700" top="600">
+        <interface id="1" name="eth1" type="ethernet" network_id="6" vid="1" labelpos="0.5" stub="0" width="2" curviness="10" beziercurviness="150" round="0" midpoint="0.5" srcpos="0.15" dstpos="0.85"/>
+      </node>
+    </nodes>
+    <networks>
+      <network id="1" smart="0" native_vlan="1" vlan8021ad="0" type="bridge" name="L1-spine1.eth1-leaf1.eth1" left="300" top="225" style="Solid" linkstyle="Straight" color="" label="" visibility="0" icon="lan.png" width="0" hideme="0" l2filter_lldp="0" l2filter_stp="0" l2filter_cisco="0" l2filter_lacp="0"/>
+      <network id="2" smart="0" native_vlan="1" vlan8021ad="0" type="bridge" name="L2-spine2.eth1-leaf1.eth2" left="450" top="225" style="Solid" linkstyle="Straight" color="" label="" visibility="0" icon="lan.png" width="0" hideme="0" l2filter_lldp="0" l2filter_stp="0" l2filter_cisco="0" l2filter_lacp="0"/>
+      <network id="3" smart="0" native_vlan="1" vlan8021ad="0" type="bridge" name="L3-spine1.eth2-leaf2.eth1" left="550" top="225" style="Solid" linkstyle="Straight" color="" label="" visibility="0" icon="lan.png" width="0" hideme="0" l2filter_lldp="0" l2filter_stp="0" l2filter_cisco="0" l2filter_lacp="0"/>
+      <network id="4" smart="0" native_vlan="1" vlan8021ad="0" type="bridge" name="L4-spine2.eth2-leaf2.eth2" left="700" top="225" style="Solid" linkstyle="Straight" color="" label="" visibility="0" icon="lan.png" width="0" hideme="0" l2filter_lldp="0" l2filter_stp="0" l2filter_cisco="0" l2filter_lacp="0"/>
+      <network id="5" smart="0" native_vlan="1" vlan8021ad="0" type="bridge" name="L5-leaf1.eth3-hosta.eth1" left="300" top="475" style="Solid" linkstyle="Straight" color="" label="" visibility="0" icon="lan.png" width="0" hideme="0" l2filter_lldp="0" l2filter_stp="0" l2filter_cisco="0" l2filter_lacp="0"/>
+      <network id="6" smart="0" native_vlan="1" vlan8021ad="0" type="bridge" name="L6-leaf2.eth3-hostb.eth1" left="700" top="475" style="Solid" linkstyle="Straight" color="" label="" visibility="0" icon="lan.png" width="0" hideme="0" l2filter_lldp="0" l2filter_stp="0" l2filter_cisco="0" l2filter_lacp="0"/>
+    </networks>
+  </topology>
+</lab>

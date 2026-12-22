@@ -186,21 +186,27 @@ def redirects(out: Path, names: list[str]) -> list[str]:
     return [f"{path} (not a plain directory)" for path in sorted(bad)] + [f"{name} (not a regular file under {out})" for name in files]
 
 
-def write(files: dict[str, str], out: Path) -> None:
+def record(files: dict[str, bytes]) -> bytes:
+    return (json.dumps({name: digest(data) for name, data in sorted(files.items())}, indent=2) + "\n").encode()
+
+
+def write(files: dict[str, str | bytes], out: Path,
+          differs: str = "this plan and from the last one make eve-plan recorded") -> None:
+    files = {name: data if isinstance(data, bytes) else data.encode() for name, data in files.items()}
     blocked = redirects(out, [*sorted(files), RECORD])
     if not blocked:
         previous = recorded(out)
         blocked = [
-            f"{name} (differs from this plan and from the last one make eve-plan recorded)"
-            for name, text in sorted(files.items())
-            if (out / name).exists() and digest((out / name).read_bytes()) not in (previous.get(name), digest(text.encode()))
+            f"{name} (differs from {differs})"
+            for name, data in sorted(files.items())
+            if (out / name).exists() and digest((out / name).read_bytes()) not in (previous.get(name), digest(data))
         ]
     if blocked:
         raise RuntimeError(f"refusing to overwrite in {out}: {'; '.join(blocked)}. "
                            "Keep your copy elsewhere and remove the file to regenerate it.")
-    for name, text in files.items():
-        replace(out / name, text.encode())
-    replace(out / RECORD, (json.dumps({name: digest(text.encode()) for name, text in sorted(files.items())}, indent=2) + "\n").encode())
+    for name, data in files.items():
+        replace(out / name, data)
+    replace(out / RECORD, record(files))
 
 
 def main(argv: list[str] | None = None) -> int:
