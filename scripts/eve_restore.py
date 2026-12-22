@@ -29,7 +29,10 @@ FRR_TAIL = ["cp /efl/frr.conf /etc/frr/frr.conf", "chown frr:frr /etc/frr/frr.co
             "/usr/lib/frr/frrinit.sh start"]
 LINUX = re.compile(r"(ip|bridge)( [A-Za-z0-9_.:/-]+)+")
 ADDRESS = re.compile(r"ip address add (\S+) dev (\S+)")
-KEY = re.compile(r"router bgp \d+| bgp router-id \S+| neighbor \S+ remote-as \S+")
+PREFIX_LIST = re.compile(r"ip prefix-list (\S+)(?: seq (\d+))? ((?:permit|deny) .+)")
+SKIP = {"", "!", "end", "exit", "exit-vrf", "exit-vni", "exit-address-family"}
+BLOCKS = ("router bgp ", "route-map ")
+STATIC = ("ip route ", "ipv6 route ")
 VTYSH_ERROR = re.compile(r"line \d+: ")
 CONTAINER = re.compile(r"[0-9a-f]{64}")
 IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
@@ -39,6 +42,7 @@ FIXED = {"lo", "eth0"}
 FRESH_MTU = 1500
 FABRIC_MTU = 1600
 TIMEOUT = 120
+SHOWN = 3
 
 
 class Stop(Exception):
@@ -58,7 +62,7 @@ class Node:
     script: bytes = b""
     readback: tuple[str, str] = ("", "")
     frr: bytes = b""
-    keys: list[str] = field(default_factory=list)
+    view: dict[str, list[str]] = field(default_factory=dict)
     container: str = ""
 
     @property
@@ -190,8 +194,8 @@ def planned(name: str, eve_id: int, manifest: dict, prefix: str, sealed) -> Node
     node.script, node.readback = linux_part(node, sealed(f"{name}/bootstrap.sh"))
     if node.router:
         node.frr = sealed(f"{name}/frr.conf")
-        node.keys = [line for line in node.frr.decode(errors="replace").splitlines() if KEY.fullmatch(line)]
-        if not any(key.startswith("router bgp ") for key in node.keys):
+        node.view = effective(node.frr.decode(errors="replace"))
+        if not node.view["router bgp"]:
             raise Stop(f"{name}/frr.conf has no `router bgp` line")
     return node
 
@@ -278,8 +282,65 @@ def daemons(eve: Eve, node: Node) -> None:
         raise Stop(f"{node.name} runs FRR daemons {counts}, not exactly one of each; never start a second FRR")
 
 
-def running(eve: Eve, node: Node) -> set[str]:
-    return {line.rstrip() for line in eve.exec(node, "vtysh", "-c", "show running-config").splitlines()}
+def sections(text: str) -> dict[tuple[str, ...], list[str]]:
+    tree: dict[tuple[str, ...], list[str]] = {}
+    stack: list[tuple[int, str]] = []
+    for raw in text.splitlines():
+        line = " ".join(raw.split())
+        if line in SKIP:
+            continue
+        depth = len(raw) - len(raw.lstrip())
+        while stack and stack[-1][0] >= depth:
+            stack.pop()
+        tree.setdefault(tuple(header for _, header in stack), []).append(line)
+        stack.append((depth, line))
+    return tree
+
+
+def prefix_lists(lines: list[str]) -> dict[str, list[str]]:
+    rules = [match for line in lines if (match := PREFIX_LIST.fullmatch(line))]
+    lists: dict[str, list[str]] = {}
+    for rule in sorted(rules, key=lambda rule: int(rule[2] or 0)):
+        lists.setdefault(rule[1], []).append(rule[3])
+    return lists
+
+
+def ipv4_policy(lines: list[str], peer: str) -> list[str]:
+    defaults = {f"neighbor {peer} activate", f"neighbor {peer} soft-reconfiguration inbound"}
+    return sorted(line for line in lines if line not in defaults)
+
+
+def effective(text: str, peer: str | None = None) -> dict[str, list[str]]:
+    tree = sections(text)
+    top = tree.get((), [])
+    view = {block.strip(): sorted(line for line in top if line.startswith(block)) for block in BLOCKS}
+    view.update({f"ip prefix-list {name}": entries for name, entries in prefix_lists(top).items()})
+    if peer:
+        view["global"] = sorted(line for line in top if line.startswith(("frr defaults ", "hostname ", "log file ")))
+        view["static routes"] = [line for body in tree.values() for line in body if line.startswith(STATIC)]
+    for path, lines in tree.items():
+        if not path or not path[0].startswith(BLOCKS):
+            continue
+        ipv4 = len(path) == 2 and path[1] == "address-family ipv4 unicast"
+        view[" > ".join(path)] = ipv4_policy(lines, peer) if peer and ipv4 else sorted(lines)
+    return view
+
+
+def running(eve: Eve, node: Node, peer: str | None = None) -> dict[str, list[str]]:
+    return effective(eve.exec(node, "vtysh", "-c", "show running-config"), peer)
+
+
+def drift(node: Node, found: dict[str, list[str]]) -> str:
+    problems = []
+    for key in dict.fromkeys([*node.view, *found]):
+        want, got = node.view.get(key, []), found.get(key, [])
+        if want != got:
+            missing, extra = [line for line in want if line not in got], [line for line in got if line not in want]
+            if not missing and not extra:
+                missing, extra = want, got
+            problems.append(f"in `{key}` expected {missing or 'none'}, found {extra or 'none'}")
+    more = f" and {len(problems) - SHOWN} more" if len(problems) > SHOWN else ""
+    return f"{node.name} FRR does not match {node.name}/frr.conf: {'; '.join(problems[:SHOWN])}{more}" if problems else ""
 
 
 def precheck(eve: Eve, plan: Plan, lab_id: str, mode: str) -> None:
@@ -306,13 +367,13 @@ def precheck(eve: Eve, plan: Plan, lab_id: str, mode: str) -> None:
             continue
         daemons(eve, node)
         config = running(eve, node)
-        bgp = sorted(line for line in config if line.startswith("router bgp"))
-        missing = [key for key in node.keys if key not in config]
-        if mode == "full" and bgp:
-            raise Stop(f"{node.name} FRR already has `{bgp[0]}`, so this is not a fresh import; after a stop/start use --mode linux")
-        if mode == "linux" and missing:
-            raise Stop(f"{node.name} FRR lacks `{missing[0].strip()}` from the plan; --mode linux needs the configuration that "
-                       "--mode full saved, and a freshly imported lab needs --mode full")
+        if mode == "full" and config["router bgp"]:
+            raise Stop(f"{node.name} FRR already has `{config['router bgp'][0]}`, so this is not a fresh import; after a "
+                       "stop/start use --mode linux")
+        problem = drift(node, config) if mode == "linux" else ""
+        if problem:
+            raise Stop(f"{problem}; --mode linux needs the configuration that --mode full saved, and a freshly imported lab "
+                       "needs --mode full")
 
 
 def vtysh(eve: Eve, node: Node, *args: str) -> str:
@@ -375,10 +436,9 @@ def restore(directory: Path, lab_id: str, mode: str, check_only: bool, eve: Eve)
             if "saved to /etc/frr/" not in vtysh(eve, node, "-c", "write memory"):
                 raise Stop(f"{node.name}: `write memory` did not report a saved configuration")
             daemons(eve, node)
-            config = running(eve, node)
-            missing = [key for key in node.keys if key not in config]
-            if missing:
-                raise Stop(f"{node.name} FRR lacks `{missing[0].strip()}` after vtysh -f")
+            problem = drift(node, running(eve, node))
+            if problem:
+                raise Stop(f"after vtysh -f, {problem}")
             print(f"frr {node.name}: applied, saved, one daemon each")
     print(f"restore --mode {mode} of lab {lab_id} ({plan.profile}) done; this checked node state only, not sessions or traffic")
 

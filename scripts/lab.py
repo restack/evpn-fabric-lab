@@ -15,7 +15,7 @@ import sys
 import time
 import traceback
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import yaml
@@ -273,9 +273,13 @@ def require_running(run: Run) -> None:
         raise RuntimeError(f"{run.name} is not fully running (missing or stopped: {', '.join(down)}); see make collect or make down")
 
 
+def eve_attached(path: Path) -> bool:
+    state = read_json(path / "eve" / "state.json", {"state": "detached"})
+    return not isinstance(state, dict) or state.get("state") not in EVE_CLEAN
+
+
 def require_detached(run: Run) -> None:
-    state = read_json(run.path / "eve" / "state.json", {"state": "detached"})
-    if not isinstance(state, dict) or state.get("state") not in EVE_CLEAN:
+    if eve_attached(run.path):
         raise RuntimeError(
             f"{run.name} has an EVE attachment that is not detached; run make eve-detach LAB={run.lab} RUN_ID={run.run_id} "
             "first, or recover with make collect and make down"
@@ -602,9 +606,12 @@ def down(lab: str, run_id: str | None, artifacts: Path) -> str:
     if path is None:
         return f"{lab} has no active run; nothing to remove"
     with locked(path):
-        if read_json(path / "run.json", {}).get("state") == "down":
+        attached = lab == EVE_LAB and eve_attached(path)
+        if read_json(path / "run.json", {}).get("state") == "down" and not attached:
             return f"{lab} run {path.name} is already down; evidence kept in {path}"
         if not (path / "manifest.json").is_file():
+            if attached:
+                raise RuntimeError(f"{path} has an open EVE attachment. Please restore the manifest before cleanup")
             leftovers = [c.get("Name", "").lstrip("/") for c in carrying(topology_name(lab, path.name))]
             if leftovers:
                 raise RuntimeError(
@@ -615,7 +622,7 @@ def down(lab: str, run_id: str | None, artifacts: Path) -> str:
             return f"{lab} run {path.name} has no manifest and nothing in Docker carries its name"
         run = open_run(path, lab)
         owned = owned_by(run)
-        if owned or LABS[lab].kubernetes or "eve_ce" in run.manifest:
+        if owned or attached or LABS[lab].kubernetes or "eve_ce" in run.manifest:
             check_identity(run)
         if "eve_ce" in run.manifest:
             from scripts import eve_ce
@@ -625,18 +632,24 @@ def down(lab: str, run_id: str | None, artifacts: Path) -> str:
             from scripts import kube
 
             kube.down(run)
-        if owned:
-            code = containerlab(
-                path / "destroy.log", "destroy", "--cleanup", "--keep-mgmt-net", "--topo", str(run.topology), timeout=DESTROY_TIMEOUT
-            )
-            try:
-                remaining, foreign = survey(run)
-                left = ", ".join([run.container(node) for node in remaining] + foreign)
-            except RuntimeError as exc:
-                left = f"unknown, {exc}"
-            if code or left:
-                record(path, "failed", detail=f"destroy exited {code}; remaining: {left or 'none'}")
-                raise RuntimeError(f"containerlab destroy exited {code}; still present: {left or 'nothing'}; see {path / 'destroy.log'}")
+        teardown = nullcontext()
+        if attached:
+            from scripts import eve
+
+            teardown = eve.teardown(run)
+        with teardown:
+            if owned:
+                code = containerlab(
+                    path / "destroy.log", "destroy", "--cleanup", "--keep-mgmt-net", "--topo", str(run.topology), timeout=DESTROY_TIMEOUT
+                )
+                try:
+                    remaining, foreign = survey(run)
+                    left = ", ".join([run.container(node) for node in remaining] + foreign)
+                except RuntimeError as exc:
+                    left = f"unknown, {exc}"
+                if code or left:
+                    record(path, "failed", detail=f"destroy exited {code}; remaining: {left or 'none'}")
+                    raise RuntimeError(f"containerlab destroy exited {code}; still present: {left or 'nothing'}; see {path / 'destroy.log'}")
         record(path, "down", detail=f"removed {len(owned)} containers")
         network = f"{run.name}-mgmt"
         note = f"; Docker network {network} exists and was left alone" if network_exists(network) else ""

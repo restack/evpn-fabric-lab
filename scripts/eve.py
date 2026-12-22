@@ -79,8 +79,15 @@ def host(*argv: str, empty: bool = False) -> list[dict]:
     return rows(proc.stdout, f"`{shlex.join(argv)}` on the host", empty=empty)
 
 
+def by_name(links: list[dict], source: str) -> dict[str, dict]:
+    names = [link.get("ifname") for link in links]
+    if any(not isinstance(name, str) or not name for name in names) or len(set(names)) != len(links):
+        raise ValueError(f"{source} returned missing or duplicate interface names")
+    return dict(zip(names, links))
+
+
 def observe_host(nic: str, port: str) -> dict:
-    links = {row.get("ifname"): row for row in host("ip", "-j", "link", "show")}
+    links = by_name(host("ip", "-j", "link", "show"), "host ip link")
     for name in (BRIDGE, port):
         if name in links:
             links[name] = host("ip", "-d", "-j", "link", "show", "dev", name)[0]
@@ -95,7 +102,7 @@ def observe_leaf(run: Run) -> dict:
     vlans = rows(run.exec(LEAF, "bridge", "-j", "vlan", "show"), f"{LEAF} bridge vlan")
     addrs = rows(run.exec(LEAF, "ip", "-j", "addr", "show"), f"{LEAF} ip addr")
     return {
-        "links": {row.get("ifname"): row for row in links},
+        "links": by_name(links, f"{LEAF} ip link"),
         "vlans": {row.get("ifname"): row.get("vlans") for row in vlans},
         "addrs": {row.get("ifname"): row.get("addr_info") or [] for row in addrs},
     }
@@ -301,11 +308,18 @@ def state_file(run: Run) -> Path:
 
 def load_state(run: Run) -> dict | None:
     data = lab.read_json(state_file(run))
-    if data is None:
+    if data is None and not state_file(run).exists():
         return None
     expected = (run.lab, run.run_id, run.name, host_port(run.run_id))
     if not isinstance(data, dict) or (data.get("lab"), data.get("run_id"), data.get("name"), data.get("port")) != expected:
         raise RuntimeError(f"{state_file(run)} does not describe {run.name}; inspect it before acting")
+    check_nic(data.get("nic"), data["port"])
+    cycle = data.get("cycle")
+    if not isinstance(cycle, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", cycle):
+        raise RuntimeError(f"{state_file(run)} has an invalid attachment cycle. Inspect it before acting")
+    directory = run.path / "eve" / cycle
+    if directory.is_symlink() or not directory.is_dir():
+        raise RuntimeError(f"cannot find the original attachment directory {directory}")
     return data
 
 
@@ -324,9 +338,9 @@ def recovery(run: Run, proven: bool) -> str:
     detach, down = f"make eve-detach {scope}", f"make collect and make down {scope}"
     if proven:
         return f"inspect it, then run {detach}, or recover with {down}"
-    return (f"nothing proves that {port} and {LEAF} {LEAF_IF} are the owned pair, so {detach} deletes neither; leave any unproven "
-            f"link alone and inspect it, recover with {down}, and only if both {port} and {LEAF} {LEAF_IF} are absent "
-            f"run {detach} to record the cleanup")
+    return (f"nothing proves that {port} and {LEAF} {LEAF_IF} are the owned pair, so make eve-detach and make down delete neither; "
+            f"leave any unproven link alone and inspect it. Once both "
+            f"{port} and {LEAF} {LEAF_IF} are absent rerun {detach} or make down {scope} to record the cleanup")
 
 
 def create(log: Path, container: str, port: str, interface: str = LEAF_IF) -> int:
@@ -347,7 +361,7 @@ def create(log: Path, container: str, port: str, interface: str = LEAF_IF) -> in
 
 
 def check_nic(nic: str | None, port: str) -> None:
-    if not nic or not _IFNAME.fullmatch(nic) or nic in (BRIDGE, port):
+    if not isinstance(nic, str) or not _IFNAME.fullmatch(nic) or nic in (BRIDGE, port):
         raise ValueError(f"invalid EVE_NIC {nic!r}; expected the dedicated interface name on {BRIDGE}")
 
 
@@ -494,15 +508,8 @@ def detach(lab_name: str | None, run_id: str | None, artifacts: Path) -> str:
                 raise RuntimeError(f"host port {port} exists but no EVE attachment of {run.name} is recorded; it was left alone")
             return f"{run.name} has no EVE attachment; nothing to remove"
         cycle = run.path / "eve" / state["cycle"]
-        owned = lab.owned_by(run).get(LEAF)
-        alive = bool(owned and owned.get("State", {}).get("Running") and owned.get("Id") == state["container"])
-        seen_host = observe_host(state["nic"], port)
-        seen_leaf = observe_leaf(run) if alive else {"links": {}, "vlans": {}, "addrs": {}}
-        evidence(cycle, f"detach-{lab.stamp()}.json", alive=alive, host=seen_host, leaf=seen_leaf)
-        present = port in seen_host["links"] or LEAF_IF in seen_leaf["links"]
-        if present:
-            remove(run, state, seen_host, seen_leaf, cycle)
-        clean = "aborted" if state.get("bound") is False else "detached"
+        alive, present = unlink(run, state, cycle, "detach")
+        clean = closed(state)
         save(run, state, clean, "removed" if present else "nothing left to remove", events=len(events(run)))
         again = f"run make verify LAB={LAB} RUN_ID={run.run_id} before more tests or another attach"
         if not alive:
@@ -514,6 +521,45 @@ def detach(lab_name: str | None, run_id: str | None, artifacts: Path) -> str:
             raise RuntimeError(f"the EVE link is gone but post-detach verification failed: {exc}; {again}") from exc
         save(run, state, clean, "post-detach verification passed", detach_check={"passed": True})
     return f"removed {LEAF} {LEAF_IF} and {port} from {run.name}; {again}. Evidence: {cycle}"
+
+
+@contextmanager
+def teardown(run: Run):
+    with bridge_locked(required=False):
+        state = load_state(run)
+        if not state or state.get("state") in lab.EVE_CLEAN:
+            raise RuntimeError(f"the attachment record of {run.name} changed during teardown")
+        port, cycle = state["port"], run.path / "eve" / state["cycle"]
+        _, present = unlink(run, state, cycle, "down")
+        yield
+        try:
+            seen_host = observe_host(state["nic"], port)
+            problem = f"host port {port} is still present after make down destroyed {run.name}" if port in seen_host["links"] else None
+        except (RuntimeError, ValueError) as exc:
+            seen_host, problem = None, f"the host could not be read after make down destroyed {run.name}: {exc}"
+        evidence(cycle, f"down-{lab.stamp()}.json", host=seen_host, problem=problem)
+        if problem:
+            save(run, state, "ambiguous", problem)
+            lab.record(run.path, "failed", detail=problem)
+            raise RuntimeError(f"{problem}; {run.name} is not marked down; evidence {cycle}; {recovery(run, False)}")
+        save(run, state, closed(state), "removed by make down before destroy" if present else "nothing left at make down")
+
+
+def closed(state: dict) -> str:
+    return "aborted" if state.get("bound") is False else "detached"
+
+
+def unlink(run: Run, state: dict, cycle: Path, command: str) -> tuple[bool, bool]:
+    port, owned = state["port"], lab.owned_by(run).get(LEAF)
+    running = bool(owned and owned.get("State", {}).get("Running"))
+    alive = running and owned["Id"] == state.get("container")
+    seen_host = observe_host(state["nic"], port)
+    seen_leaf = observe_leaf(run) if running else {"links": {}, "vlans": {}, "addrs": {}}
+    evidence(cycle, f"{command}-{lab.stamp()}.json", alive=alive, host=seen_host, leaf=seen_leaf)
+    present = port in seen_host["links"] or LEAF_IF in seen_leaf["links"]
+    if present:
+        remove(run, state, seen_host, seen_leaf, cycle)
+    return alive, present
 
 
 def remove(run: Run, state: dict, seen_host: dict, seen_leaf: dict, cycle: Path) -> None:

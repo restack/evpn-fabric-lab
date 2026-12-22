@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 import subprocess
 
 import pytest
@@ -249,6 +250,103 @@ def test_linux_restore_reapplies_the_network_and_never_writes_frr(plan_dir, prof
     assert all(addresses(node) for node in eve.nodes.values())
 
 
+def as_frr_prints(text):
+    lines = re.sub(r"seq (\d+) ", lambda match: f"seq {int(match[1]) + 1} ", text).splitlines()
+    networks = [index for index, line in enumerate(lines) if line.startswith("  network ")]
+    for index, line in zip(networks, sorted(lines[index] for index in networks)):
+        lines[index] = line
+    return "\n".join(["Building configuration...", "", "Current configuration:", "!", "frr version 10.7.1_git", *lines, "end", ""])
+
+
+@pytest.mark.parametrize("profile", ["base", "leaf3"])
+def test_linux_accepts_the_saved_plan_as_frr_prints_it(plan_dir, profile):
+    plan_dir(profile)
+    eve = FakeEve(profile, mode="linux")
+    for node in eve.nodes.values():
+        if node.role != "host":
+            node.config = as_frr_prints(node.config)
+    assert "seq 11 permit" in eve.nodes["spine1"].config
+    assert run(eve, mode="linux") == 0
+    assert [(name, command) for name, command, _ in eve.mutations()] == [(name, "sh -s") for name in eve.nodes]
+
+
+EVPN_AF = " address-family l2vpn evpn\n"
+SAVED_DRIFT = {
+    "import RT": ("leaf1", "route-target import 65530:10010", "route-target import 65530:10999",
+                  ["in `router bgp 65101 > address-family l2vpn evpn > vni 10010` expected ['route-target import 65530:10010'], "
+                   "found ['route-target import 65530:10999']"]),
+    "export RT outside the VNI": ("leaf1", "   route-target export 65530:10010\n  exit-vni\n",
+                                  "  exit-vni\n  route-target export 65530:10010\n",
+                                  ["in `router bgp 65101 > address-family l2vpn evpn` expected none, found "
+                                   "['route-target export 65530:10010']",
+                                   "in `router bgp 65101 > address-family l2vpn evpn > vni 10010` expected "
+                                   "['route-target export 65530:10010'], found none"]),
+    "RD": ("leaf2", "rd 10.255.0.12:10010", "rd 10.255.0.99:10010",
+           ["in `router bgp 65102 > address-family l2vpn evpn > vni 10010` expected ['rd 10.255.0.12:10010'], "
+            "found ['rd 10.255.0.99:10010']"]),
+    "advertise-all-vni": ("leaf2", "  advertise-all-vni\n", "",
+                          ["in `router bgp 65102 > address-family l2vpn evpn` expected ['advertise-all-vni'], found none"]),
+    "extra VNI": ("leaf1", "  exit-vni\n", "  exit-vni\n  vni 10999\n   route-target import 65530:10999\n  exit-vni\n",
+                  ["in `router bgp 65101 > address-family l2vpn evpn` expected none, found ['vni 10999']",
+                   "in `router bgp 65101 > address-family l2vpn evpn > vni 10999` expected none, found "
+                   "['route-target import 65530:10999']"]),
+    "RR client": ("spine2", "  neighbor 10.255.0.12 route-reflector-client\n", "",
+                  ["in `router bgp 65000 > address-family l2vpn evpn` expected ['neighbor 10.255.0.12 route-reflector-client'], "
+                   "found none"]),
+    "EVPN activation": ("leaf1", "  neighbor 10.255.0.2 activate\n", "",
+                        ["in `router bgp 65101 > address-family l2vpn evpn` expected ['neighbor 10.255.0.2 activate'], found none"]),
+    "underlay peer in EVPN": ("leaf2", "  advertise-all-vni\n", "  advertise-all-vni\n  neighbor 10.0.0.4 activate\n",
+                              ["in `router bgp 65102 > address-family l2vpn evpn` expected none, found "
+                               "['neighbor 10.0.0.4 activate']"]),
+    "spine with a leaf role": ("spine1", EVPN_AF, EVPN_AF + "  advertise-all-vni\n",
+                               ["in `router bgp 65000 > address-family l2vpn evpn` expected none, found ['advertise-all-vni']"]),
+    "neighbor AS": ("spine1", "neighbor 10.0.0.1 remote-as 65101", "neighbor 10.0.0.1 remote-as 65102",
+                    ["in `router bgp 65000` expected ['neighbor 10.0.0.1 remote-as 65101'], found "
+                     "['neighbor 10.0.0.1 remote-as 65102']"]),
+    "second instance": ("leaf1", "exit-address-family\nexit\n", "exit-address-family\nexit\nrouter bgp 65101 vrf other\nexit\n",
+                        ["in `router bgp` expected none, found ['router bgp 65101 vrf other']"]),
+    "extra permit": ("spine1", "seq 60 permit 10.254.0.12/32\n",
+                     "seq 60 permit 10.254.0.12/32\nip prefix-list FABRIC-LOOPBACKS seq 70 permit 0.0.0.0/0 le 32\n",
+                     ["in `ip prefix-list FABRIC-LOOPBACKS` expected none, found ['permit 0.0.0.0/0 le 32']"]),
+    "local preference": ("leaf2", "set local-preference 175", "set local-preference 100",
+                         ["in `route-map EVPN-OUT permit 10` expected ['set local-preference 175'], found "
+                          "['set local-preference 100']"]),
+}
+
+
+@pytest.mark.parametrize("case", SAVED_DRIFT)
+def test_linux_refuses_saved_frr_that_drifted_from_the_plan_before_any_change(plan_dir, capsys, case):
+    plan_dir("base")
+    eve = FakeEve("base", mode="linux")
+    name, old, new, messages = SAVED_DRIFT[case]
+    node = eve.nodes[name]
+    assert node.config.count(old) == 1
+    node.config = as_frr_prints(node.config.replace(old, new))
+    assert run(eve, mode="linux") == 1
+    assert eve.mutations() == []
+    error = capsys.readouterr().err
+    assert f"{name} FRR does not match {name}/frr.conf: " in error and "--mode linux needs the configuration" in error
+    assert all(message in error for message in messages) and "No node's network or FRR state was changed." in error
+
+
+def test_full_refuses_frr_that_does_not_hold_the_plan_after_it_is_applied(plan_dir, capsys):
+    plan_dir("base")
+    eve = FakeEve("base")
+    original = eve.execute
+
+    def execute(node, command, stdin):
+        result = original(node, command, stdin)
+        if node.name == "leaf2" and command[:2] == ["vtysh", "-f"]:
+            node.config = node.config.replace("  advertise-all-vni\n", "")
+        return result
+    eve.execute = execute
+    assert run(eve) == 1
+    error = capsys.readouterr().err
+    assert "after vtysh -f, leaf2 FRR does not match leaf2/frr.conf: in `router bgp 65102 > address-family l2vpn evpn` " \
+           "expected ['advertise-all-vni'], found none" in error
+    assert "FRR configuration was sent to spine1, spine2, leaf1, leaf2" in error
+
+
 def wrong(attribute, value):
     def change(node):
         target, *path = attribute.split(".")
@@ -336,8 +434,8 @@ def test_a_base_plan_on_a_leaf3_lab_is_refused_by_its_ports(plan_dir, capsys):
 
 @pytest.mark.parametrize(("mode", "setup", "message"), [
     ("full", "configured", "not a fresh import"),
-    ("linux", "fresh", "lacks `router bgp 65000`"),
-    ("linux", "base", "lacks `neighbor 10.0.0.13 remote-as 65104`"),
+    ("linux", "fresh", "spine1 FRR does not match spine1/frr.conf: in `router bgp` expected ['router bgp 65000'], found none"),
+    ("linux", "base", "in `router bgp 65000` expected ['neighbor 10.0.0.13 remote-as 65104', "),
 ])
 def test_the_mode_must_match_the_running_frr(plan_dir, rendered, capsys, mode, setup, message):
     plan_dir("leaf3")
@@ -459,7 +557,8 @@ def test_an_empty_address_listing_is_not_a_fresh_node(plan_dir, capsys, rows):
 
 @pytest.mark.parametrize(("node", "command", "result", "message"), [
     ("spine2", "tee /tmp/efl-frr.conf", (0, "frr defaults traditional\n", ""), "spine2: /tmp/efl-frr.conf does not hold"),
-    ("leaf1", "vtysh -f /tmp/efl-frr.conf", (0, "", ""), "leaf1 FRR lacks `router bgp 65101` after vtysh -f"),
+    ("leaf1", "vtysh -f /tmp/efl-frr.conf", (0, "", ""),
+     "after vtysh -f, leaf1 FRR does not match leaf1/frr.conf: in `router bgp` expected ['router bgp 65101'], found none"),
     ("leaf2", "bridge -j vni show", (0, "[]", ""), "leaf2 does not match the plan after its Linux part: VNI 10010 missing on vx0"),
 ])
 def test_staging_frr_and_vni_results_are_checked(plan_dir, capsys, node, command, result, message):

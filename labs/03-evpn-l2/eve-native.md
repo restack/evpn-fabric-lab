@@ -4,12 +4,13 @@ How does the Lab 03 fabric behave when every router and host is an EVE-NG Docker
 
 This page builds the Lab 03 fabric inside one EVE-NG VM and repeats the third-VTEP experiment there. Start that VM as in [Start the EVE VM](eve-ng.md#start-the-eve-vm). This lab needs no second adapter on the EVE VM. The normal path imports a packaged topology ZIP and restores each node with the packaged `restore.py`. Read [Lab 03 on EVE-NG](eve-ng.md) first for the hybrid experiment. Section numbers refer to the [EVE-NG Professional Cookbook 7.4](https://www.eve-ng.net/wp-content/uploads/2026/06/EVE-PE-BOOK-7.4-2026.pdf).
 
-Only one combination was tested. That is EVE-NG 7.4.0-2 Freemium with its kernel `7.1.1-eve-ksm+` and Docker 29.5.2, the pinned images `evpn-fabric-lab/frr:10.7.1-1` and `evpn-fabric-lab/host:0.15-1`, and EVE's admin pod 0. Two sets of runs stand behind this page, and the [native EVE record](../../docs/integration-results.md#lab-03-native-eve-runs) keeps them apart.
+The trials used EVE-NG 7.4.0-2 Freemium, kernel `7.1.1-eve-ksm+`, Docker 29.5.2 and admin pod 0. The pinned images were `evpn-fabric-lab/frr:10.7.1-1` and `evpn-fabric-lab/host:0.15-1`, with the host command change below. The [native EVE record](../../docs/integration-results.md#lab-03-native-eve-runs) describes the original runs.
 
 - The manual runs used a scratch helper and EVE's REST API with plans from revision `4cbbec5`. They found the EVE differences below and produced the topology inside the ZIP.
-- The packaged trial used the ZIPs, setup TARs and packaged `restore.py` from revision `1d17ef3`, with its `--check`, `full` and `linux` modes. Its imports, first opens and node starts and stops went through EVE's REST API. Helpers unpacked the TARs and ran the checks after each restore, and the host image was already built. The web interface steps on this page were not part of it.
+- The first packaged trial at `1d17ef3` used the REST API to import and start the labs. Helpers unpacked the TARs and checked each restore. The host image was already built.
+- The [v0.3.1 verification run](../../docs/integration-results.md#eve-verification-for-v031) used the ZIPs and updated setup TARs below. Both profiles passed `full` on fresh imports and `linux` after a stop and start. The restart check caught a wrong import RT on leaf1 before changing Linux state.
 
-Not every block on this page ran verbatim on EVE. The TAR hash gate, the UUID check and the node-name guard were tested offline with the tested TARs and a stand-in for `dc`.
+The trials exercised the packaged helpers. The web import steps were outside the runs. The TAR hash check, UUID check and node-name guard were tested offline with a stand-in for `dc`.
 
 Docker nodes run EVE's kernel, so these results form a separate population from the Containerlab runs. Compare them with pinned runs only after the [FRR upgrade recheck](../../docs/adr/0001-bgp-peering.md#recheck-an-frr-upgrade).
 
@@ -101,14 +102,14 @@ make eve-export LAB=03-evpn-l2 EVE_PROFILE=leaf3
 | `efl-native-<profile>.zip` | One stored file, `efl-native-<profile>.unl`. It is the topology that EVE exported in the manual runs, with no lab UUID, images, node files, FRR config, keys or accounts |
 | `efl-native-<profile>-setup.tar` | One folder, `efl-native-<profile>/`. It holds a fresh plan (`manifest.json`, `wiring.md`, `.eve-plan.json`, each node's `bootstrap.sh` and the routers' `frr.conf`), `restore.py` and `host/Dockerfile` |
 
-The packaged trial used these exact files. A fresh export at `1d17ef3` reproduces the same four hashes.
+Use the following hashes for this checkout. If you have an earlier export, rebuild and transfer the setup TAR for your profile. The topology ZIPs are unchanged.
 
 | File | SHA-256 |
 | --- | --- |
 | `efl-native-base.zip` | `25f42ea533f8a003244563925144dd8a46f41aaf007271976ba8546ff7beb2cd` |
-| `efl-native-base-setup.tar` | `a8e6f58ae2149b9a63f734b1d456d0684d0ae637ebe786ffb42458a545fe1888` |
+| `efl-native-base-setup.tar` | `84d1082e42a09a2c5962ea4bc4493bd23486835900f46609c2032d7e38a1a809` |
 | `efl-native-leaf3.zip` | `6a2a5470854ec5efe74bb192fd19b7a071533b6e1f7163d39c10207540caa4e8` |
-| `efl-native-leaf3-setup.tar` | `0ab0d5fccec752af09a922c116683e6147cf20d24f83f44419a13b6e938c4366` |
+| `efl-native-leaf3-setup.tar` | `6f1c7f1456a3aeb1e4362d313f815e2e8a7d7d3d0c3fd8dce4f34c3ee881e50d` |
 
 If your export prints a different hash, your files differ from the tested ones. Copy the ZIP to the machine that runs your browser and the TAR to the EVE VM.
 
@@ -131,8 +132,8 @@ In a new EVE root shell, define `dc` again with the two lines from [Move the ima
 ```bash
 PROFILE=base
 case "$PROFILE" in
-    base) tar_sha=a8e6f58ae2149b9a63f734b1d456d0684d0ae637ebe786ffb42458a545fe1888 ;;
-    leaf3) tar_sha=0ab0d5fccec752af09a922c116683e6147cf20d24f83f44419a13b6e938c4366 ;;
+    base) tar_sha=84d1082e42a09a2c5962ea4bc4493bd23486835900f46609c2032d7e38a1a809 ;;
+    leaf3) tar_sha=6f1c7f1456a3aeb1e4362d313f815e2e8a7d7d3d0c3fd8dce4f34c3ee881e50d ;;
     *) tar_sha= ; echo "PROFILE must be base or leaf3" >&2 ;;
 esac
 setup=efl-native-$PROFILE-setup.tar
@@ -180,7 +181,9 @@ python3 restore.py --lab-id "${LAB_UUID:?set LAB_UUID}" --mode full --check &&
 | `full` | Right after a fresh import and first start | Checks every router's `frr.conf` with `vtysh -C -f` first. Then it applies each node's Linux part and MTU, loads FRR into the running daemons and saves it with `write memory` |
 | `linux` | After you stop and start every node of a lab that `full` restored | The Linux part and MTU only. It requires the plan's BGP lines in the running FRR and never writes FRR |
 
-`restore.py` refuses `full` on a lab whose FRR already has `router bgp`, and refuses `linux` on one that lacks it. It also refuses a second run on nodes it already changed until they restart. It never starts, stops, wipes or creates a container. It checks node state only, not BGP sessions or packets. Check those yourself from leaf1, as the next section shows.
+Use `full` on a fresh import. It refuses a router with an existing `router bgp` section and checks the configuration after applying it. Use `linux` after a stop and start. Before the first network change it compares each router's running configuration with its plan, including EVPN neighbors, route reflector clients, `advertise-all-vni` and each VNI's RD and import and export RTs. If a check reports a difference, inspect the named node and section before proceeding.
+
+Both modes require freshly started nodes. The helper never starts, stops, wipes or creates containers. Check BGP sessions, routes and packets separately from leaf1 as shown below.
 
 If it exits 1, stop there and keep the lab as it is for inspection. Its message names the nodes it changed and the recovery. A refusal before any change prints `No node's network or FRR state was changed.` and needs only the reported fix and the same command again. If it failed after sending FRR, do not rerun it on that lab. Import a fresh copy of the ZIP into another folder and start again with the new UUID.
 

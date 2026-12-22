@@ -2,21 +2,38 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
 
-from scripts import eve, eve_ce_verify, eve_plan, lab, render, verify
-from scripts.runtime import ARTIFACTS, Interrupted, Run, check_run_id, handle_termination
+import yaml
+
+from scripts import eve, eve_ce_router, eve_ce_verify, eve_plan, eve_restore, lab, render, verify
+from scripts.runtime import ARTIFACTS, Interrupted, Run, check_run_id, docker, handle_termination
 
 LAB = "04-irb-external"
 BORDER, PORT, CE = "border1", "eth3", "ce1"
 STATE = "eve-ce/state.json"
 
 
+def supported_image(tag: str) -> str:
+    image = eve_restore.IMAGES["router"]
+    if tag != image:
+        raise ValueError(f"FRR_IMAGE={tag} is unsupported for the EVE CE. Set "
+                         f"FRR_IMAGE={image} in versions.env and run make build-images first")
+    return tag
+
+
+def border_image(topology: str) -> str:
+    return supported_image(yaml.safe_load(topology)["topology"]["nodes"][BORDER]["image"])
+
+
 def plan() -> Path:
-    _, files = render.build(LAB, "evece")
-    setup = {name: files[name] for name in ("manifest.json", "ce1/bootstrap.sh", "ce1/frr.conf")}
+    manifest, files = render.build(LAB, "evece")
+    manifest["nodes"][CE]["image"] = border_image(files["topology.clab.yml"])
+    setup = {name: files[name] for name in ("ce1/bootstrap.sh", "ce1/frr.conf")}
+    setup["manifest.json"] = json.dumps(manifest, indent=2) + "\n"
     setup["router.py"] = Path(__file__).with_name("eve_ce_router.py").read_text()
     setup["eve_restore.py"] = Path(__file__).with_name("eve_restore.py").read_text()
     out = eve_plan.OUT / LAB / CE
@@ -54,6 +71,17 @@ def require_clear(nic: str, port: str) -> None:
         raise RuntimeError(f"host port {port} already exists")
     if problems := eve.isolation(host, nic, [nic]):
         raise RuntimeError("; ".join(problems))
+
+
+def image_evidence(run: Run, container: dict) -> dict:
+    tag = border_image(run.topology.read_text())
+    proc = docker("image", "inspect", tag, timeout=60)
+    local = eve_ce_router.image_id(proc.stdout if proc.returncode == 0 else "[]", tag)
+    running = ((container.get("Config") or {}).get("Image"), container.get("Image"))
+    if running != (tag, local):
+        raise RuntimeError(f"{BORDER} runs {running[0]} ({running[1]}), expected local {tag} ({local})")
+    version = eve_ce_router.frr_version(run.exec(BORDER, "vtysh", "-c", "show version"))
+    return {"tag": tag, "id": local, "frr": version}
 
 
 def border(run: Run) -> dict:
@@ -96,7 +124,9 @@ def connect(run: Run, nic: str) -> None:
     port = eve.host_port(run.run_id)
     directory = run.path / "eve-ce"
     directory.mkdir()
-    container = lab.owned_by(run)[BORDER]["Id"]
+    owned = lab.owned_by(run)[BORDER]
+    lab.write_json(directory / "image.json", {BORDER: image_evidence(run, owned)})
+    container = owned["Id"]
     links = border(run)["links"]
     if PORT in links or eve.kind(links.get("tenant-a")) != "vrf":
         raise RuntimeError(f"{BORDER} needs VRF tenant-a and a free {PORT}")
@@ -150,6 +180,7 @@ def disconnect(run: Run, owned: dict) -> None:
 
 
 def up(run_id: str, nic: str, artifacts: Path) -> None:
+    supported_image(render.load_images()["router"])
     with eve.bridge_locked():
         require_clear(nic, eve.host_port(run_id))
         run = lab.up(LAB, run_id, artifacts, 120, eve_ce=True)
@@ -215,7 +246,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print(f"eve-ce-{args.command} interrupted", file=sys.stderr)
         return 130
-    except (OSError, RuntimeError, ValueError, LookupError, TypeError) as exc:
+    except (OSError, RuntimeError, ValueError, LookupError, TypeError, eve_restore.Stop) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

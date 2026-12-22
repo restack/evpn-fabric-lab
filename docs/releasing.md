@@ -1,6 +1,6 @@
 # Release procedure
 
-Maintainers follow these steps to prepare a source release on Linux. The examples use [v0.3.0](releases/v0.3.0.md). A release stays unpublished until a maintainer signs off and creates the tag and GitHub release by hand. The build and checks below run locally.
+Maintainers follow these steps to prepare a source release on Linux. The examples use [v0.3.1](releases/v0.3.1.md). A release stays unpublished until a maintainer signs off and creates the tag and GitHub release by hand. The build and checks below run locally.
 
 The commands use Bash, Git, gzip, tar and `sha256sum`. They were tested with Git 2.43 and gzip 1.12.
 
@@ -11,7 +11,7 @@ Start in a checkout of the commit to release, at the repository root. The block 
 ```bash
 (
   set -euo pipefail
-  version=0.3.0
+  version=0.3.1
   name="evpn-fabric-lab-$version"
   out="artifacts/releases/v$version"
   test -z "$(git status --porcelain)"
@@ -38,7 +38,7 @@ This block turns the release notes at `REVISION` into the GitHub release text. I
 ```bash
 (
   set -euo pipefail
-  version=0.3.0
+  version=0.3.1
   out="artifacts/releases/v$version"
   notes="$out/RELEASE_NOTES.md"
   rev=$(cat "$out/REVISION")
@@ -61,7 +61,7 @@ Use an ordinary account on any Linux machine with Python 3.11 or newer. Docker a
 ```bash
 (
   set -euo pipefail
-  name=evpn-fabric-lab-0.3.0
+  name=evpn-fabric-lab-0.3.1
   sha256sum -c SHA256SUMS
   tar -xzf "$name.tar.gz"
   cd "$name"
@@ -103,4 +103,4 @@ Record each batch in [the integration results](integration-results.md#ubuntu-vm-
 
 The maintainer records the signoff before publishing. It names the revision, the archive checksum, the static test results and any live batches with their scope. It also lists the checks that were skipped.
 
-After signoff the maintainer creates the annotated `v0.3.0` tag at `REVISION`. The GitHub release uses the release text and attaches the archive, `REVISION` and `SHA256SUMS`.
+After signoff the maintainer creates the annotated `v0.3.1` tag at `REVISION`. The GitHub release uses the release text and attaches the archive, `REVISION` and `SHA256SUMS`.

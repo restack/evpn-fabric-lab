@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import re
 from collections.abc import Iterator
 from ipaddress import ip_interface, ip_network
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from scripts.eve_restore import STATIC, ipv4_policy, prefix_lists, sections
 from scripts.verify_underlay import PING_COUNT, node_links, nodes, ping
 
 if TYPE_CHECKING:
@@ -12,8 +12,6 @@ if TYPE_CHECKING:
 
 APPROVED, RETURN, EXPORT, SEND = "APPROVED", "RETURN", "APPROVED-ONLY", "SEND"
 LOCAL = "(unspec)"
-STATIC = ("ip route ", "ipv6 route ")
-PREFIX_LIST = re.compile(r"ip prefix-list (\S+) seq \d+ (.+)")
 ROUTE_KEYS = ("type", "table", "dst", "gateway", "dev", "protocol", "scope", "prefsrc")
 
 
@@ -130,7 +128,7 @@ def _border_policy(session: Session, ext: Handoff) -> dict:
 def _ce_policy(session: Session, ext: Handoff) -> dict:
     border = ext.border.ip
     expected = {
-        "prefix_lists": {SEND: sorted(f"permit {prefix}" for prefix in (ext.approved, ext.rejected)),
+        "prefix_lists": {SEND: [f"permit {ext.approved}", f"permit {ext.rejected}"],
                          RETURN: [f"permit {ext.return_prefix}"]},
         "route_maps": {},
         "ipv4": sorted([
@@ -146,20 +144,16 @@ def _ce_policy(session: Session, ext: Handoff) -> dict:
 
 
 def _policy(session: Session, node: str, router: str, peer: str, expected: dict) -> dict:
-    benign = {f"neighbor {peer} activate", f"neighbor {peer} soft-reconfiguration inbound"}
-
     def probe() -> tuple[bool, Any]:
-        tree = _tree(session.exec(node, "vtysh", "-c", "show running-config"))
+        tree = sections(session.exec(node, "vtysh", "-c", "show running-config"))
         top = tree.get((), [])
-        lists = [match.groups() for line in top if (match := PREFIX_LIST.fullmatch(line))]
+        lists = prefix_lists(top)
         observed = {
-            "prefix_lists": {name: sorted(entry for found, entry in lists if found == name)
-                             for name in expected["prefix_lists"]},
+            "prefix_lists": {name: lists.get(name, []) for name in expected["prefix_lists"]},
             "route_maps": {name: [[line.split()[2], tree.get((line,), [])]
                                   for line in top if line.startswith(f"route-map {name} ")]
                            for name in expected["route_maps"]},
-            "ipv4": sorted(line for line in tree.get((router, "address-family ipv4 unicast"), [])
-                           if line not in benign),
+            "ipv4": ipv4_policy(tree.get((router, "address-family ipv4 unicast"), []), peer),
             "evpn": [line for line in tree.get((router, "address-family l2vpn evpn"), [])
                      if line.startswith(("advertise", "default-originate"))],
             "static": [line for body in tree.values() for line in body if line.startswith(STATIC)],
@@ -167,21 +161,6 @@ def _policy(session: Session, node: str, router: str, peer: str, expected: dict)
         return observed == expected, observed
 
     return session.check("ce.policy", node, expected, probe)
-
-
-def _tree(config: str) -> dict[tuple[str, ...], list[str]]:
-    tree: dict[tuple[str, ...], list[str]] = {}
-    stack: list[tuple[int, str]] = []
-    for raw in config.splitlines():
-        line = raw.strip()
-        if line in {"", "!", "end", "exit", "exit-vrf", "exit-address-family"}:
-            continue
-        depth = len(raw) - len(raw.lstrip())
-        while stack and stack[-1][0] >= depth:
-            stack.pop()
-        tree.setdefault(tuple(header for _, header in stack), []).append(line)
-        stack.append((depth, line))
-    return tree
 
 
 def _originate(session: Session, ext: Handoff) -> dict:

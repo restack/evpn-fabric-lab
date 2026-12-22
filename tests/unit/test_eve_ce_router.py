@@ -6,10 +6,11 @@ from pathlib import Path
 
 import pytest
 from test_eve_restore import FRESH_FRR, FRR_PS, link, wrong
-from test_verify_ce import CE_KERNEL, CE_RIB, CE_SUMMARY, CE_TABLE, PILOT_B, REJECTED, RETURN, TO_BORDER
+from test_verify_ce import CE_KERNEL, CE_RIB, CE_SUMMARY, CE_TABLE, PILOT_B, REJECTED, RETURN, TO_BORDER, failed, responses, text
+from test_verify_ce import verify as verify_locally
 
 from scripts import eve_ce_router as router
-from scripts import eve_plan, eve_restore, render
+from scripts import eve_ce, eve_plan, eve_restore, render
 
 LAB = "04-irb-external"
 LAB_ID = "6f1c2b9e-4d3a-4f5e-9b7c-2a1d0e8f3c41"
@@ -40,13 +41,9 @@ def built():
 
 
 @pytest.fixture
-def plan(tmp_path, monkeypatch, built):
+def plan(tmp_path, monkeypatch):
     monkeypatch.setattr(eve_plan, "OUT", tmp_path / "build" / "eve")
-    out = eve_plan.OUT / LAB / "ce1"
-    scripts = Path(router.__file__).parent
-    files = {"router.py": (scripts / "eve_ce_router.py").read_bytes(), "eve_restore.py": (scripts / "eve_restore.py").read_bytes(),
-             **{name: built[name] for name in ("manifest.json", "ce1/frr.conf", "ce1/bootstrap.sh")}}
-    eve_plan.write(files, out)
+    out = eve_ce.plan()
     monkeypatch.chdir(out)
     return out
 
@@ -60,7 +57,8 @@ class FakeCe:
         self.addrs = {"lo": [{"family": "inet", "local": "127.0.0.1", "prefixlen": 8}]}
         self.ps, self.files, self.hostname = list(FRR_PS), {}, "ce1"
         self.config = CONFIGURED if configured else FRESH_FRR
-        self.replies = {**SHOWS, "ip -j neigh show dev eth1": '[{"dst":"10.1.0.0","lladdr":"02:00:00:00:04:04"}]'}
+        self.replies = {**SHOWS, "vtysh -c show version": "FRRouting 10.7.1_git (ce1) on Linux(7.1.1).\n",
+                        "ip -j neigh show dev eth1": '[{"dst":"10.1.0.0","lladdr":"02:00:00:00:04:04"}]'}
         self.images = [{"Id": IMAGE_ID, "RepoTags": [eve_restore.IMAGES["router"]], "Config": {"Cmd": ["/usr/lib/frr/docker-start"]}}]
         self.inspect = {
             "Id": self.id, "Name": f"/{CONTAINER}", "Image": IMAGE_ID, "State": {"Status": "running", "Running": True},
@@ -152,6 +150,14 @@ def test_the_rendered_plan_holds_exactly_the_pinned_ce_lines(plan):
     assert (plan / "ce1" / "bootstrap.sh").read_text().split("\n") == [*PINNED, *eve_restore.FRR_TAIL, ""]
     assert (plan / "ce1" / "frr.conf").read_text().split("\n") == [*PINNED_FRR, ""]
     assert set(json.loads((plan / eve_restore.RECORD).read_text())) == router.FILES
+
+
+def test_the_plan_pins_ce1_to_the_supported_image_and_the_check_shows_its_identity(plan, capsys):
+    assert json.loads((plan / "manifest.json").read_text())["nodes"]["ce1"]["image"] == "evpn-fabric-lab/frr:10.7.1-1"
+    eve = FakeCe()
+    assert run(eve, "full", "--check") == 0
+    assert eve.mutations() == []
+    assert f"image evpn-fabric-lab/frr:10.7.1-1 {IMAGE_ID} FRR 10.7.1_git" in capsys.readouterr().out
 
 
 def test_full_validates_frr_then_applies_only_the_ce_linux_lines_then_saves_frr(plan, capsys):
@@ -255,7 +261,11 @@ PRECHECK_FAULTS = {
     "stopped": (wrong("inspect.State", {"Status": "exited", "Running": False}), "state running"),
     "config hostname": (wrong("inspect.Config.Hostname", "border1"), "hostname ce1"),
     "hostname": (lambda eve: setattr(eve, "hostname", "border1"), "reports another hostname"),
+    "missing version": (lambda eve: eve.replies.update({"vtysh -c show version": ""}), "show version"),
+    "malformed tags": (lambda eve: eve.images[0].update(RepoTags=eve_restore.IMAGES["router"]), "the local image must be"),
     "no image": (lambda eve: eve.images.clear(), "the local image must be"),
+    "tag on another image": (lambda eve: eve.images[0].update(RepoTags=["evpn-fabric-lab/frr:review-candidate"]),
+                             "the local image must be evpn-fabric-lab/frr:10.7.1-1"),
     "second node": (lambda eve: eve.names.append(f"{LAB_ID}-0-2"), "needs exactly"),
     "no node": (lambda eve: eve.names.clear(), "has containers none"),
     "eth0 cabled": (wrong("links.eth0.flags", [*DOWN, "UP", "LOWER_UP"]), "eth0 has a carrier"),
@@ -279,12 +289,114 @@ def test_a_wrong_or_dirty_node_is_refused_before_any_change(plan, capsys, fault,
     assert message in error and NOTHING in error and eve.mutations() == []
 
 
+SEND_10, SEND_20 = "ip prefix-list SEND seq 10 permit 203.0.113.0/24\n", "ip prefix-list SEND seq 20 permit 198.51.100.0/24\n"
+RETURN_10 = "ip prefix-list RETURN seq 10 permit 192.168.10.11/32\n"
+CE_IPV4 = "in `router bgp 65201 > address-family ipv4 unicast` expected "
+DIRECTIONS = "  neighbor 10.1.0.0 prefix-list RETURN in\n  neighbor 10.1.0.0 prefix-list SEND out\n"
+CE_POLICY = {
+    "seq renumbered": (SEND_10 + SEND_20 + RETURN_10, "ip prefix-list SEND seq 5 permit 203.0.113.0/24\n"
+                       "ip prefix-list SEND seq 7 permit 198.51.100.0/24\nip prefix-list RETURN seq 15 permit 192.168.10.11/32\n",
+                       None),
+    "whitespace": (RETURN_10, "ip  prefix-list  RETURN seq  10 permit 192.168.10.11/32  \n", None),
+    "extra unnumbered": (RETURN_10, RETURN_10 + "ip prefix-list RETURN permit 192.168.10.99/32\n",
+                           "in `ip prefix-list RETURN` expected none, found ['permit 192.168.10.99/32']"),
+    "static return": (RETURN_10, RETURN_10 + "ip route 192.168.10.11/32 10.1.0.0\n",
+                      "in `static routes` expected none, found ['ip route 192.168.10.11/32 10.1.0.0']"),
+    "soft reconfiguration": (DIRECTIONS, DIRECTIONS + "  neighbor 10.1.0.0 soft-reconfiguration inbound\n", None),
+    "extra return": (RETURN_10, RETURN_10 + "ip prefix-list RETURN seq 20 permit 192.168.10.99/32\n",
+                     "in `ip prefix-list RETURN` expected none, found ['permit 192.168.10.99/32']"),
+    "send priority": (SEND_10 + SEND_20, SEND_20 + SEND_10.replace("seq 10", "seq 30"),
+                      "in `ip prefix-list SEND` expected ['permit 203.0.113.0/24', 'permit 198.51.100.0/24'], "
+                      "found ['permit 198.51.100.0/24', 'permit 203.0.113.0/24']"),
+    "deny first": (SEND_10, "ip prefix-list SEND seq 5 deny 203.0.113.0/24\n" + SEND_10,
+                   "in `ip prefix-list SEND` expected none, found ['deny 203.0.113.0/24']"),
+    "rejected not sent": (SEND_20, "", "in `ip prefix-list SEND` expected ['permit 198.51.100.0/24'], found none"),
+    "directions swapped": (DIRECTIONS, DIRECTIONS.replace("RETURN", "X").replace("SEND", "RETURN").replace("X", "SEND"),
+                           CE_IPV4 + "['neighbor 10.1.0.0 prefix-list RETURN in', 'neighbor 10.1.0.0 prefix-list SEND out'], "
+                           "found ['neighbor 10.1.0.0 prefix-list RETURN out', 'neighbor 10.1.0.0 prefix-list SEND in']"),
+    "extra network": ("  network 203.0.113.0/24\n", "  network 203.0.113.0/24\n  network 192.0.2.0/24\n",
+                      CE_IPV4 + "none, found ['network 192.0.2.0/24']"),
+    "redistribute": (DIRECTIONS, DIRECTIONS + "  redistribute connected\n", CE_IPV4 + "none, found ['redistribute connected']"),
+    "route-map in": (DIRECTIONS, DIRECTIONS + "  neighbor 10.1.0.0 route-map ANY in\n",
+                     CE_IPV4 + "none, found ['neighbor 10.1.0.0 route-map ANY in']"),
+}
+
+
+@pytest.mark.parametrize("case", CE_POLICY)
+def test_local_and_eve_checks_read_the_same_ce_policy(plan, tmp_path, capsys, case):
+    old, new, message = CE_POLICY[case]
+    eve = restored(capsys)
+    assert eve.config.count(old) == 1
+    eve.config = eve.config.replace(old, new)
+    replies = responses()
+    text("ce1", old, new)(replies)
+    local = failed(verify_locally(tmp_path, replies))
+    assert run(eve, "verify") == int(bool(message))
+    assert local == ([("ce.policy", "ce1")] if message else []) and eve.mutations() == []
+    printed = capsys.readouterr()
+    assert "BGP to border1" in printed.out and "installed on eth1" in printed.out
+    if message:
+        assert f"ce1 FRR does not match ce1/frr.conf: {message}" in printed.err and NOTHING in printed.err
+    else:
+        assert "policy ce1:" in printed.out
+
+
+def test_verify_reports_both_policy_and_routing_drift(plan, capsys):
+    eve = restored(capsys)
+    old, new, message = CE_POLICY["extra return"]
+    eve.config = eve.config.replace(old, new)
+    change, key = VERIFY_FAULTS["kernel default"]
+    change(eve)
+    assert run(eve, "verify") == 1
+    error = capsys.readouterr().err
+    assert message in error and f"{key} expected" in error and eve.mutations() == []
+
+
+def test_verify_check_refuses_drift_without_querying_routes(plan, capsys):
+    eve = restored(capsys)
+    old, new, message = CE_POLICY["extra return"]
+    eve.config = eve.config.replace(old, new)
+    assert run(eve, "verify", "--check") == 1 and message in capsys.readouterr().err
+    assert VTY + CE_SUMMARY not in dict(eve.calls) and eve.mutations() == []
+
+
+@pytest.mark.parametrize("case", ["extra return", "send priority", "directions swapped"])
+def test_linux_refuses_a_drifted_saved_policy_before_any_change(plan, capsys, case):
+    old, new, message = CE_POLICY[case]
+    eve = FakeCe(configured=True)
+    eve.config = eve.config.replace(old, new)
+    assert run(eve, "linux") == 1
+    error = capsys.readouterr().err
+    assert message in error and "--mode linux needs the configuration --mode full saved" in error
+    assert NOTHING in error and eve.mutations() == []
+
+
+def test_full_rereads_the_policy_after_applying_it(plan, capsys):
+    old, new, message = CE_POLICY["extra return"]
+    eve = FakeCe()
+    original = eve.execute
+
+    def execute(command, text, stdin):
+        result = original(command, text, stdin)
+        if text == f"vtysh -f {STAGED}":
+            eve.config = eve.config.replace(old, new)
+        return result
+    eve.execute = execute
+    assert run(eve) == 1
+    error = capsys.readouterr().err
+    assert f"after vtysh -f, ce1 FRR does not match ce1/frr.conf: {message}" in error
+    assert "FRR configuration was sent to ce1. Do not rerun on this lab" in error
+
+
 @pytest.mark.parametrize(("mode", "config", "message"), [
     ("full", CONFIGURED, "not a fresh lab"),
-    ("linux", FRESH_FRR, "lacks `hostname ce1`"),
-    ("verify", FRESH_FRR, "lacks `hostname ce1`"),
-    ("linux", CONFIGURED.replace("  network 198.51.100.0/24\n", ""), "lacks `network 198.51.100.0/24`"),
-    ("linux", CONFIGURED.replace("exit\n!\nend", "exit\n!\nrouter bgp 65201 vrf x\nexit\n!\nend"), "has ['router bgp 65201'"),
+    ("linux", CONFIGURED.replace("hostname ce1", "hostname ce2"), "hostname ce1"),
+    ("linux", CONFIGURED.replace("log file /tmp/frr.log informational", ""), "log file /tmp/frr.log informational"),
+    ("linux", FRESH_FRR, "in `router bgp` expected ['router bgp 65201'], found none"),
+    ("verify", FRESH_FRR, "in `router bgp` expected ['router bgp 65201'], found none"),
+    ("linux", CONFIGURED.replace("  network 198.51.100.0/24\n", ""), CE_IPV4 + "['network 198.51.100.0/24'], found none"),
+    ("linux", CONFIGURED.replace("exit\n!\nend", "exit\n!\nrouter bgp 65201 vrf x\nexit\n!\nend"),
+     "in `router bgp` expected none, found ['router bgp 65201 vrf x']"),
 ])
 def test_the_mode_must_match_the_running_frr(plan, capsys, mode, config, message):
     eve = FakeCe()
@@ -401,6 +513,11 @@ NOT_PLAN = "manifest.json is not the 04-irb-external plan"
     (manifest(lambda m: m["nodes"]["ce1"].update(asn="65201")), NOT_PLAN),
     (manifest(lambda m: m.update(lab="03-evpn-l2")), NOT_PLAN),
     (manifest(lambda m: m["links"].append({**ce_link(m), "a": "spine1", "a_if": "eth9"})), NOT_PLAN),
+    (manifest(lambda m: m["nodes"]["ce1"].update(image="evpn-fabric-lab/frr:review-candidate")),
+     "image 'evpn-fabric-lab/frr:review-candidate', but this tool supports only evpn-fabric-lab/frr:10.7.1-1"),
+    (manifest(lambda m: m["nodes"]["ce1"].update(image="evpn-fabric-lab/frr:10.7.1-1 ")), "make eve-ce-plan"),
+    (manifest(lambda m: m["nodes"]["ce1"].update(image=["evpn-fabric-lab/frr:10.7.1-1"])), "make eve-ce-plan"),
+    (manifest(lambda m: m["nodes"]["ce1"].pop("image")), "make eve-ce-plan"),
 ])
 def test_an_edited_or_drifted_plan_is_refused_before_any_docker_call(plan, capsys, edit, message):
     edit(plan)

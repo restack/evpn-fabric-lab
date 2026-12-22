@@ -79,7 +79,7 @@ class World(FakeHost):
         self.vlans = {"eth3": VLAN10, "vx0": [{"vlan": 10}]}
         self.leaf_addrs, self.sysctl = {}, {}
         self.mode, self.fail, self.during_create, self.bound_without_ipv6, self.next = "ok", None, None, None, 40
-        self.verifier, self.verify_passes = Verifier(), True
+        self.verifier, self.verify_passes, self.after_destroy = Verifier(), True, None
 
     def knob(self, dev, value=None):
         path = self.procsys / dev / "disable_ipv6"
@@ -141,6 +141,8 @@ class World(FakeHost):
             result = super().containerlab(argv, verb, rest)
             if not any(name.endswith("-leaf2") for name in self.containers):
                 self.drop_pair()
+            if verb == "destroy" and self.after_destroy:
+                self.after_destroy()
             return result
         port = argv[7].split(":")[2]
         if self.during_create:
@@ -176,7 +178,8 @@ class World(FakeHost):
         container, *command = rest
         if container.endswith("-leaf1") and command == ["ip", "-j", "link", "show"]:
             return self.done(argv, out=json.dumps([link(i, f"eth{i}", address=f"02:00:00:00:01:{i:02x}") for i in (1, 2, 3)]))
-        if not container.endswith("-leaf2") or not self.containers.get(container, {}).get("State", {}).get("Running"):
+        running = any(c["Name"] == f"/{container}" and c["State"]["Running"] for c in self.containers.values())
+        if not container.endswith("-leaf2") or not running:
             return super().docker_exec(argv, rest)
         if self.fail and command[:len(self.fail)] == self.fail:
             return self.done(argv, 2, err="RTNETLINK answers: Operation not permitted")
@@ -250,8 +253,16 @@ def verify():
     return lab.main(["verify", "--lab", LAB, "--run-id", "r1"])
 
 
+def down():
+    return lab.main(["down", "--lab", LAB, "--run-id", "r1"])
+
+
 def state():
     return json.loads((lab.ARTIFACTS / LAB / "r1" / "eve" / "state.json").read_text())
+
+
+def lifecycle():
+    return json.loads((lab.ARTIFACTS / LAB / "r1" / "run.json").read_text())["state"]
 
 
 def test_attach_check_detach_round_trip(world, monkeypatch, capsys):
@@ -406,22 +417,24 @@ def test_attach_needs_a_verified_running_unchanged_run(world, capsys, spoil, mes
 
 
 @pytest.mark.parametrize("mode", ["wrong-peer", "host-only", "exit", "elsewhere"])
-def test_an_unproven_pair_is_never_deleted_and_points_to_make_down(world, capsys, mode):
+def test_an_unproven_pair_is_never_deleted_by_detach_or_down(world, capsys, mode):
     deploy(world)
     world.mode = mode
     assert run("attach", "--nic", NIC) == 1
     err = capsys.readouterr().err
-    assert "could not prove" in err and "make eve-detach LAB=03-evpn-l2 RUN_ID=r1 deletes neither" in err
+    assert "could not prove" in err and "make eve-detach and make down delete neither" in err
     assert state()["state"] == "ambiguous" and world.sysctl == {} and world.sudo_calls() == []
-    assert run("detach") == 1 and verify() == 1
+    assert run("detach") == 1 and verify() == 1 and down() == 1
     err = capsys.readouterr().err
-    assert "deletes neither; leave any unproven link alone and inspect it, recover with make collect and make down LAB=03-evpn-l2 RUN_ID=r1" in err
-    assert "only if both" in err and "are absent run make eve-detach LAB=03-evpn-l2 RUN_ID=r1 to record the cleanup" in err
-    assert "remove" not in err and "left on the host" not in err
-    assert world.deletions() == [] and "vr1" in world.host_links
-    assert lab.main(["collect", "--lab", LAB, "--run-id", "r1"]) == 0 and lab.main(["down", "--lab", LAB, "--run-id", "r1"]) == 0
+    assert err.count("leave any unproven link alone and inspect it") == 2
+    assert "absent rerun make eve-detach LAB=03-evpn-l2 RUN_ID=r1 or make down LAB=03-evpn-l2 RUN_ID=r1 to record the cleanup" in err
+    assert "removed" not in err and "left on the host" not in err
+    assert world.deletions() == [] and world.clab_calls("destroy") == [] and "vr1" in world.host_links and lifecycle() == "up"
+    assert lab.main(["collect", "--lab", LAB, "--run-id", "r1"]) == 0
+    world.drop_pair()
     world.host_links.pop("vr1", None)
     assert run("detach") == 0 and state()["state"] == "aborted"
+    assert down() == 0 and lifecycle() == "down"
 
 
 def test_creation_that_made_nothing_is_aborted_and_can_be_retried(world, capsys):
@@ -434,19 +447,45 @@ def test_creation_that_made_nothing_is_aborted_and_can_be_retried(world, capsys)
     assert run("attach", "--nic", NIC) == 0
 
 
-@pytest.mark.parametrize("move", [
-    lambda world: world.host_links["vr1"].update(master="br-other"),
-    lambda world: world.leaf["eth4"].update(ifindex=77) or world.host_links["vr1"].update(link_index=77),
-    lambda world: lab.write_json(lab.ARTIFACTS / LAB / "r1" / "eve" / "state.json", {**state(), "state": "attaching", "pair": None}),
-    lambda world: world.containers.update(recreated={**world.containers.pop("clab-efl-e3-r1-leaf2"), "Id": "recreated"}),
-], ids=["moved host master", "replaced pair", "unrecorded same-name pair", "replaced leaf2 container"])
+MOVES = {
+    "moved host master": (lambda world: world.host_links["vr1"].update(master="br-other"),
+                          lambda world: world.host_links["vr1"].update(master=eve.BRIDGE)),
+    "replaced pair": (lambda world: world.leaf["eth4"].update(ifindex=77) or world.host_links["vr1"].update(link_index=77),
+                      World.drop_pair),
+    "unrecorded same-name pair": (
+        lambda world: lab.write_json(lab.ARTIFACTS / LAB / "r1" / "eve" / "state.json", {**state(), "state": "attaching", "pair": None}),
+        World.drop_pair,
+    ),
+    "replaced leaf2 container": (
+        lambda world: world.containers.update(recreated={**world.containers.pop("clab-efl-e3-r1-leaf2"), "Id": "recreated"}),
+        World.drop_pair,
+    ),
+}
+
+
+@pytest.mark.parametrize("move", [move for move, _ in MOVES.values()], ids=MOVES.keys())
 def test_detach_deletes_only_the_recorded_pair_on_the_bridge(world, capsys, move):
     deploy(world)
     assert run("attach", "--nic", NIC) == 0
     move(world)
     assert run("detach") == 1
-    assert "nothing was deleted" in (err := capsys.readouterr().err) and "deletes neither" in err
+    assert "nothing was deleted" in (err := capsys.readouterr().err) and "make eve-detach and make down delete neither" in err
     assert world.deletions() == [] and "eth4" in world.leaf and state()["state"] == "ambiguous"
+
+
+@pytest.mark.parametrize(("move", "settle"), MOVES.values(), ids=MOVES.keys())
+def test_make_down_keeps_an_unproven_pair_and_the_lab_until_it_is_settled(world, capsys, move, settle):
+    deploy(world)
+    assert run("attach", "--nic", NIC) == 0
+    move(world)
+    assert down() == 1
+    assert "nothing was deleted" in (err := capsys.readouterr().err) and "make eve-detach and make down delete neither" in err
+    assert world.deletions() == [] and world.clab_calls("destroy") == [] and "vr1" in world.host_links and "eth4" in world.leaf
+    assert (lifecycle(), state()["state"]) == ("up", "ambiguous")
+    assert down() == 1 and world.clab_calls("destroy") == []
+    settle(world)
+    assert down() == 0
+    assert (lifecycle(), state()["state"]) == ("down", "detached") and "vr1" not in world.host_links and not world.containers
 
 
 @pytest.mark.parametrize("move", [
@@ -458,7 +497,7 @@ def test_check_refuses_a_pair_that_is_not_the_recorded_one(world, capsys, move):
     assert run("attach", "--nic", NIC) == 0
     move(world)
     assert run("check", "--mac", VPCS) == 1
-    assert "not the recorded pair" in (err := capsys.readouterr().err) and "deletes neither" in err
+    assert "not the recorded pair" in (err := capsys.readouterr().err) and "make eve-detach and make down delete neither" in err
     assert [call[0] for call in world.verifier.calls] == ["baseline"] and "mac" not in state()
 
 
@@ -507,15 +546,152 @@ def test_check_never_records_a_lab_or_baseline_mac(world, capsys, mac):
     assert world.verifier.calls[-1][::3] == ("detached", None)
 
 
-def test_make_down_while_attached_leaves_a_record_detach_can_close(world, capsys):
+@pytest.mark.parametrize("fault", ["missing manifest", "missing cycle", "moved directory", "null state", "invalid NIC"])
+def test_a_damaged_open_attachment_cannot_authorize_destruction(world, capsys, fault):
+    path = deploy(world)
+    assert run("attach", "--nic", NIC) == 0
+    if fault == "missing manifest":
+        (path / "manifest.json").unlink()
+    else:
+        record = state()
+        if fault == "missing cycle":
+            del record["cycle"]
+        elif fault == "moved directory":
+            (path / "eve" / record["cycle"]).rename(path / "archived")
+        elif fault == "invalid NIC":
+            record["nic"] = None
+        else:
+            record = None
+        lab.write_json(path / "eve" / "state.json", record)
+    assert down() == 1 and lifecycle() != "down"
+    if fault == "missing manifest":
+        assert "restore the manifest" in capsys.readouterr().err
+    assert not world.deletions() and not world.clab_calls("destroy") and "vr1" in world.host_links
+
+
+def test_down_refuses_a_replaced_leaf_with_an_unrecorded_eth4_even_if_the_host_port_is_absent(world):
     deploy(world)
     assert run("attach", "--nic", NIC) == 0
-    assert lab.main(["down", "--lab", LAB, "--run-id", "r1"]) == 0
-    assert "vr1" not in world.host_links
-    assert run("detach") == 0
-    assert "no longer has its EVE link" in capsys.readouterr().out
-    assert state()["state"] == "detached" and world.deletions() == []
-    assert [call[0] for call in world.verifier.calls] == ["baseline"]
+    replace, _ = MOVES["replaced leaf2 container"]
+    replace(world)
+    world.host_links.pop("vr1")
+    assert down() == 1 and state()["state"] == "ambiguous"
+    assert not world.deletions() and not world.clab_calls("destroy")
+    assert "eth4" in world.leaf
+
+
+def test_make_down_removes_the_proven_pair_while_leaf2_is_alive(world, capsys):
+    deploy(world)
+    assert run("attach", "--nic", NIC) == 0
+    assert run("check", "--mac", VPCS) == 0
+    assert down() == 0
+    delete = ["docker", "exec", "clab-efl-e3-r1-leaf2", "ip", "link", "del", "dev", "eth4"]
+    assert world.deletions() == [delete] and world.calls.index(delete) < world.calls.index(world.clab_calls("destroy")[0])
+    assert (lifecycle(), state()["state"]) == ("down", "detached") and "vr1" not in world.host_links and not world.containers
+    assert [call[0] for call in world.verifier.calls] == ["baseline", "attached"]
+    capsys.readouterr()
+    assert down() == 0 and "already down" in capsys.readouterr().out
+    assert run("detach") == 0 and "nothing to remove" in capsys.readouterr().out
+    assert len(world.clab_calls("destroy")) == 1 and len(world.deletions()) == 1
+
+
+AFTER_DESTROY = {
+    "host port left": (lambda world, port: world.host_links.update(vr1=port), lambda world: world.host_links.pop("vr1")),
+    "host unreadable": (lambda world, port: world.blank.add(HOST_LINKS), lambda world: world.blank.clear()),
+}
+
+
+@pytest.mark.parametrize("rows", [[{}], [{"ifname": "lo"}, {"ifname": "lo"}]])
+def test_down_requires_unambiguous_host_link_names_after_destroy(world, rows):
+    deploy(world)
+    assert run("attach", "--nic", NIC) == 0
+    world.blank_text = json.dumps(rows)
+    world.after_destroy = lambda: world.blank.add(HOST_LINKS)
+    assert down() == 1 and lifecycle() == "failed" and state()["state"] == "ambiguous"
+    assert down() == 1 and len(world.deletions()) == 1
+    world.blank.clear()
+    assert down() == 0 and lifecycle() == "down"
+
+
+@pytest.mark.parametrize(("leave", "clear"), AFTER_DESTROY.values(), ids=AFTER_DESTROY.keys())
+def test_make_down_is_not_recorded_while_the_host_port_may_remain_after_destroy(world, capsys, leave, clear):
+    deploy(world)
+    assert run("attach", "--nic", NIC) == 0
+    port = dict(world.host_links["vr1"])
+    world.after_destroy = lambda: leave(world, port)
+    assert down() == 1
+    assert "make down LAB=03-evpn-l2 RUN_ID=r1" in capsys.readouterr().err
+    assert len(world.clab_calls("destroy")) == 1 and not world.containers and len(world.deletions()) == 1
+    assert lifecycle() == "failed" and state()["state"] not in lab.EVE_CLEAN
+    world.after_destroy = None
+    assert down() == 1 and lifecycle() == "failed" and len(world.deletions()) == 1
+    clear(world)
+    assert down() == 0
+    assert (lifecycle(), state()["state"]) == ("down", "detached") and len(world.clab_calls("destroy")) == 1
+
+
+@pytest.mark.parametrize("kept", [False, True], ids=["pair gone with leaf2", "host port left"])
+def test_make_down_closes_the_record_of_a_vanished_leaf2_only_once_its_port_is_gone(world, capsys, kept):
+    deploy(world)
+    assert run("attach", "--nic", NIC) == 0
+    port = world.host_links["vr1"]
+    world.containers.pop("clab-efl-e3-r1-leaf2")
+    world.drop_pair()
+    if kept:
+        world.host_links["vr1"] = port
+        assert down() == 1
+        assert "nothing was deleted" in capsys.readouterr().err
+        assert world.clab_calls("destroy") == [] and (lifecycle(), state()["state"]) == ("up", "ambiguous")
+        world.host_links.pop("vr1")
+    assert down() == 0
+    assert world.deletions() == [] and len(world.clab_calls("destroy")) == 1 and not world.containers
+    assert (lifecycle(), state()["state"]) == ("down", "detached")
+
+
+@pytest.mark.parametrize("kept", [False, True], ids=["port gone", "port left"])
+def test_make_down_rechecks_an_earlier_down_record_with_an_open_attachment(world, capsys, kept):
+    path = deploy(world)
+    assert run("attach", "--nic", NIC) == 0
+    port = world.host_links["vr1"]
+    world.containers.clear()
+    world.drop_pair()
+    lab.record(path, "down", detail="removed 7 containers")
+    if kept:
+        world.host_links["vr1"] = port
+        assert down() == 1
+        assert "nothing was deleted" in capsys.readouterr().err
+        assert "vr1" in world.host_links and state()["state"] == "ambiguous"
+        world.host_links.pop("vr1")
+    assert down() == 0
+    assert world.clab_calls("destroy") == [] and (lifecycle(), state()["state"]) == ("down", "detached")
+    capsys.readouterr()
+    assert down() == 0 and "already down" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("attached", [False, True], ids=["never attached", "detached"])
+def test_make_down_leaves_a_same_name_host_link_alone_without_an_open_attachment(world, attached):
+    deploy(world)
+    if attached:
+        assert run("attach", "--nic", NIC) == 0 and run("detach") == 0
+        assert verify() == 0 and lab.main(["collect", "--lab", LAB, "--run-id", "r1"]) == 0
+    world.calls.clear()
+    world.host_links["vr1"] = link(30, "vr1", "veth", eve.BRIDGE, link_index=9, link_netnsid=1)
+    assert down() == 0
+    assert lifecycle() == "down" and "vr1" in world.host_links and world.deletions() == []
+
+
+def test_make_down_needs_the_bridge_lock_to_touch_an_open_attachment(world, capsys):
+    deploy(world)
+    assert run("attach", "--nic", NIC) == 0
+    fd = os.open(eve.SYSFS / eve.BRIDGE, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert down() == 1
+        assert "another EVE command is using br-efl" in capsys.readouterr().err
+    finally:
+        os.close(fd)
+    assert world.deletions() == [] and world.clab_calls("destroy") == [] and lifecycle() == "up"
+    assert down() == 0 and lifecycle() == "down"
 
 
 def test_detach_leaves_an_unrecorded_host_port_alone(world, capsys):
@@ -532,6 +708,7 @@ def test_other_labs_never_read_eve_state(world):
     (path / "eve").mkdir()
     (path / "eve" / "state.json").write_text("not json")
     assert lab.main(["verify", "--lab", "01-l3-clos", "--run-id", "r1"]) == 0
+    assert lab.main(["down", "--lab", "01-l3-clos", "--run-id", "r1"]) == 0
 
 
 def test_eve_nic_may_keep_link_local_ipv6(world):
@@ -640,15 +817,16 @@ def test_a_passed_check_keeps_its_mac(world, capsys):
     assert state()["mac"] == VPCS and [call[0] for call in world.verifier.calls] == ["baseline", "attached"]
 
 
-def test_a_pair_that_survives_deletion_can_be_detached_again(world, capsys):
+@pytest.mark.parametrize("remove", [lambda: run("detach"), down], ids=["detach", "down"])
+def test_a_pair_that_survives_deletion_can_be_removed_again(world, capsys, remove):
     deploy(world)
     assert run("attach", "--nic", NIC) == 0
     world.sticky = True
-    assert run("detach") == 1
+    assert remove() == 1
     assert "still present after deletion" in (err := capsys.readouterr().err) and "then run make eve-detach" in err
-    assert state()["state"] == "ambiguous" and verify() == 1
+    assert state()["state"] == "ambiguous" and verify() == 1 and world.clab_calls("destroy") == []
     world.sticky = False
-    assert run("detach") == 0 and state()["state"] == "detached" and len(world.deletions()) == 2
+    assert remove() == 0 and state()["state"] == "detached" and len(world.deletions()) == 2
 
 
 MALFORMED = {

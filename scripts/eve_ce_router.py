@@ -39,6 +39,7 @@ class Ce:
     ip: str
     prefixes: tuple[str, str]
     returned: str
+    image: str
 
 
 class Eve(base.Eve):
@@ -67,6 +68,10 @@ def planned(manifest: dict) -> tuple[Ce, list[str], list[str]]:
     spec, border = nodes[NAME], external["border"]
     if manifest["lab"] != LAB or external["ce"] != NAME or spec["role"] != "ce" or nodes[border]["role"] != "leaf":
         raise ValueError(NAME)
+    image, supported = spec.get("image"), base.IMAGES["router"]
+    if image != supported:
+        raise Stop(f"manifest.json pins {NAME} to image {image!r}, but this tool supports only {supported}; set "
+                   f"FRR_IMAGE={supported} in versions.env, run make eve-ce-plan and unpack the new plan")
     [link] = [row for row in manifest["links"] if NAME in (row["a"], row["b"])]
     side, other = ("a", "b") if link["a"] == NAME else ("b", "a")
     port, mtu = link[f"{side}_if"], link["mtu"]
@@ -91,7 +96,8 @@ def planned(manifest: dict) -> tuple[Ce, list[str], list[str]]:
     returned = canonical(external["return_prefix"], IPv4Network)
     addresses = {f"lo {router_id}/32", *(f"lo {target}" for target in targets), f"{port} {ip}/31"}
     node = base.Node(NAME, EVE_ID, "ce", {port: mtu}, addresses, [], None, mac)
-    ce = Ce(node, asn(spec["asn"]), border, peer, asn(nodes[border]["asn"]), external["border_mac"], port, ip, prefixes, returned)
+    ce = Ce(node, asn(spec["asn"]), border, peer, asn(nodes[border]["asn"]), external["border_mac"], port, ip, prefixes, returned,
+            image)
     linux = ["ip link set lo up", f"ip addr add {router_id}/32 dev lo", *(f"ip addr add {target} dev lo" for target in targets),
              f"ip link set {port} address {mac}", f"ip addr add {ip}/31 dev {port}", f"ip link set {port} up"]
     frr = ["frr defaults traditional", f"hostname {NAME}", "log file /tmp/frr.log informational",
@@ -139,31 +145,44 @@ def load(directory: Path) -> Ce:
     ce.node.frr = sealed(f"{NAME}/frr.conf")
     same(f"{NAME}/frr.conf", ce.node.frr, [*frr, ""])
     ce.node.script = "\n".join([*base.HEAD, *linux, ""]).encode()
-    ce.node.keys = list(dict.fromkeys(frr))
+    ce.node.view = base.effective(ce.node.frr.decode(), ce.peer)
     return ce
 
 
-def container(eve: Eve, node: base.Node, lab_id: str) -> None:
+def image_id(output: str, tag: str) -> str:
+    rows = base.json_list(output, "docker image inspect")
+    if len(rows) == 1:
+        tags, image = rows[0].get("RepoTags"), rows[0].get("Id")
+        if isinstance(tags, list) and tag in tags and isinstance(image, str) and base.IMAGE_ID.fullmatch(image):
+            return image
+    raise Stop(f"the local image must be {tag} with a sha256 ID")
+
+
+def frr_version(output: str) -> str:
+    match = re.match(r"FRRouting (\S+)", output.strip())
+    if not match:
+        raise Stop("could not read the FRR version from `show version`")
+    return match[1]
+
+
+def container(eve: Eve, node: base.Node, lab_id: str, tag: str) -> str:
     name = f"{lab_id}-0-{EVE_ID}"
     listed = eve.docker("ps", "-a", "--no-trunc", "--filter", f"name={lab_id}", "--format", "{{.Names}}", what="listing the lab")
     found = sorted(item for item in listed.split() if item.startswith(f"{lab_id}-0-"))
     if found != [name]:
         raise Stop(f"lab {lab_id} pod 0 has containers {found or 'none'}, but this plan needs exactly {name} ({NAME}); check "
                    f"the lab ID and that {NAME} is the lab's only node")
-    tag = base.IMAGES["router"]
-    images = [row for row in base.json_list(eve.docker("image", "inspect", tag, what="inspecting the image"), "docker image inspect")
-              if tag in (row.get("RepoTags") or [])]
-    if len(images) != 1 or not base.IMAGE_ID.fullmatch(str(images[0].get("Id"))):
-        raise Stop(f"the local image must be {tag} with a sha256 ID")
+    local = image_id(eve.docker("image", "inspect", tag, what="inspecting the image"), tag)
     rows = base.json_list(eve.docker("inspect", "--type", "container", name, what="inspecting the container"), "docker inspect")
     if len(rows) != 1 or rows[0].get("Name") != f"/{name}":
         raise Stop(f"docker inspect did not return exactly the container {name}")
-    node.container = base.identity(rows[0], node, tag, images[0]["Id"])
+    node.container = base.identity(rows[0], node, tag, local)
+    return local
 
 
-def precheck(eve: Eve, ce: Ce, lab_id: str, mode: str) -> None:
+def precheck(eve: Eve, ce: Ce, lab_id: str, mode: str) -> str:
     node = ce.node
-    container(eve, node, lab_id)
+    image = container(eve, node, lab_id, ce.image)
     if eve.exec(node, "hostname").strip() != NAME:
         raise Stop(f"{NAME}: the container reports another hostname")
     links, addresses = base.observe(eve, node)
@@ -180,15 +199,13 @@ def precheck(eve: Eve, ce: Ce, lab_id: str, mode: str) -> None:
             raise Stop(f"{NAME} is not freshly started ({'; '.join(dirty)}). In EVE stop and start {NAME} only, which keeps its "
                        "container and saved FRR configuration, then rerun")
     base.daemons(eve, node)
-    config = base.running(eve, node)
-    bgp = sorted(line for line in config if line.startswith("router bgp"))
-    missing = [key for key in node.keys if key not in config]
-    if mode == "full" and bgp:
-        raise Stop(f"{NAME} FRR already has `{bgp[0]}`, so this is not a fresh lab; after a stop/start use --mode linux")
-    if mode != "full" and (missing or bgp != [f"router bgp {ce.asn}"]):
-        found = f"lacks `{missing[0].strip()}`" if missing else f"has {bgp}"
-        raise Stop(f"{NAME} FRR {found} from the plan; --mode {mode} needs the configuration --mode full saved, and a fresh "
-                   "lab needs --mode full")
+    config = base.running(eve, node, ce.peer)
+    if mode == "full" and config["router bgp"]:
+        raise Stop(f"{NAME} FRR already has `{config['router bgp'][0]}`, so this is not a fresh lab; after a stop/start use "
+                   "--mode linux")
+    version = frr_version(eve.exec(node, "vtysh", "-c", "show version"))
+    print(f"checked lab {lab_id} pod 0: {EVE_ID} {NAME} {node.container[:12]} image {ce.image} {image} FRR {version}")
+    return base.drift(node, config) if mode != "full" else ""
 
 
 def linux_state(eve: Eve, ce: Ce) -> None:
@@ -286,15 +303,22 @@ def restore(directory: Path, lab_id: str, mode: str, check_only: bool, eve: Eve)
     ce = load(directory)
     node = ce.node
     print(f"plan {LAB} {NAME}: files match {base.RECORD}")
-    precheck(eve, ce, lab_id, mode)
-    print(f"checked lab {lab_id} pod 0: {EVE_ID} {NAME} {node.container[:12]}")
+    problem = precheck(eve, ce, lab_id, mode)
+    if problem and (mode != "verify" or check_only):
+        raise Stop(f"{problem}. --mode {mode} needs the configuration --mode full saved, and a fresh lab needs --mode full")
     if check_only:
         print(f"check only: ready for --mode {mode}; nothing was changed")
         return
     if mode == "verify":
+        if problem:
+            print(f"policy {NAME}: {problem}", file=sys.stderr)
+        else:
+            print(f"policy {NAME}: SEND, RETURN and BGP configuration match the plan")
         verify(eve, ce)
-        print(f"verify {NAME}: BGP to {ce.border} {ce.peer} AS {ce.peer_asn} Established, advertises exactly "
+        print(f"routing {NAME}: BGP to {ce.border} {ce.peer} AS {ce.peer_asn} Established, advertises exactly "
               f"{' and '.join(sorted(ce.prefixes))}, best {ce.returned} via {ce.peer} installed on {ce.port}; nothing was changed")
+        if problem:
+            raise Stop("Routing matches the plan but the CE configuration does not")
         return
     if mode == "full":
         if eve.exec(node, "tee", base.STAGED, data=node.frr) != node.frr.decode(errors="replace"):
@@ -311,10 +335,9 @@ def restore(directory: Path, lab_id: str, mode: str, check_only: bool, eve: Eve)
         if "saved to /etc/frr/" not in base.vtysh(eve, node, "-c", "write memory"):
             raise Stop(f"{NAME}: `write memory` did not report a saved configuration")
         base.daemons(eve, node)
-        config = base.running(eve, node)
-        missing = [key for key in node.keys if key not in config]
-        if missing:
-            raise Stop(f"{NAME} FRR lacks `{missing[0].strip()}` after vtysh -f")
+        problem = base.drift(node, base.running(eve, node, ce.peer))
+        if problem:
+            raise Stop(f"after vtysh -f, {problem}")
         print(f"frr {NAME}: applied, saved, one daemon each")
     print(f"restore --mode {mode} of lab {lab_id} ({NAME}) done; this checked node state only, not the BGP session; once "
           f"{ce.border} is up and hosta primed, run --mode verify")
@@ -325,7 +348,7 @@ def main(argv: list[str] | None = None, run=base.call) -> int:
                                      f"EVE node {EVE_ID} of one EVE lab in pod 0.")
     parser.add_argument("--lab-id", required=True, help="the EVE lab UUID, lowercase, exactly as EVE shows it")
     parser.add_argument("--mode", required=True, choices=("full", "linux", "verify"),
-                        help="full on a fresh lab, linux after a stop/start of a lab restored with full, verify to read BGP only")
+                        help="full on a fresh lab, linux after a stop/start of a lab restored with full, verify to read the CE policy and routing state")
     parser.add_argument("--check", action="store_true", help="run only the read-only checks")
     args = parser.parse_args(argv)
     try:
