@@ -1,0 +1,6 @@
+ARPING 192.168.10.12 from 192.168.10.11 eth1
+Unicast reply from 192.168.10.12 [02:00:00:00:10:12]  0.629ms
+Unicast reply from 192.168.10.12 [02:00:00:00:10:12]  0.665ms
+Unicast reply from 192.168.10.12 [02:00:00:00:10:12]  0.613ms
+Sent 3 probes (3 broadcast(s))
+Received 3 response(s)
