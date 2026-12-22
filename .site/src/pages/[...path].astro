@@ -49,7 +49,7 @@ if (lab) {
     next = n && { href: m.href(n.route), label: labLabel(n), title: withoutLabPrefix(n.doc.title) };
   } else {
     crumbs.push({ href: m.href(lab.route), label: `${labLabel(lab)} · ${lab.short}` });
-    eyebrow = `${labLabel(lab)} · Evidence`;
+    eyebrow = `${labLabel(lab)} · Companion page`;
     prev = { href: m.href(lab.route), label: labLabel(lab), title: withoutLabPrefix(lab.doc.title) };
   }
   rail = {
@@ -125,7 +125,7 @@ const description = isLabGuide ? `${lab!.question} ${lab!.summary}` : doc.intro 
 
   {isLabGuide && lab!.supporting.length > 0 && (
     <section class="related" aria-labelledby="related-title">
-      <h2 id="related-title">Measurements and results</h2>
+      <h2 id="related-title">More from this lab</h2>
       <ul>
         {lab!.supporting.map((s) => (
           <li><a href={m.href(s.route)}>{s.title}</a><span>{m.docs.get(s.file)!.intro}</span></li>
