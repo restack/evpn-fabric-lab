@@ -103,7 +103,7 @@ class FakeEve:
                 configs[name] = path.read_text() if path.exists() else ""
         self.nodes = {name: Node(name, eve_id, ports[name], configs.get(name)) for name, eve_id in eve_restore.EVE_IDS[profile].items()}
         self.extra = list(extra)
-        self.calls, self.fail, self.ignore_mtu = [], {}, False
+        self.calls, self.fail, self.ignore_mtu, self.interrupt = [], {}, False, None
         self.images = [{"Id": IMAGE_IDS["router"], "RepoTags": [eve_restore.IMAGES["router"]], "Config": {"Cmd": ["/usr/lib/frr/docker-start"]}},
                        {"Id": IMAGE_IDS["host"], "RepoTags": [eve_restore.IMAGES["host"]], "Config": {"Cmd": ["/bin/sleep", "infinity"]}}]
 
@@ -119,6 +119,8 @@ class FakeEve:
             node = next(node for node in self.nodes.values() if node.id == target)
             assert interactive == bool(data)
             self.calls.append((node.name, " ".join(command), data.decode()))
+            if (node.name, " ".join(command)) == self.interrupt:
+                raise KeyboardInterrupt
             failure = self.fail.get((node.name, " ".join(command)))
             return failure if failure else self.execute(node, command, data.decode())
         self.calls.append((None, " ".join([verb, *rest]), ""))
@@ -466,6 +468,34 @@ def test_staging_frr_and_vni_results_are_checked(plan_dir, capsys, node, command
     eve.fail[(node, command)] = result
     assert run(eve) == 1
     assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("profile", "mode", "where", "recovery"), [
+    ("leaf3", "full", ("hostb", "ip -j addr show"), "No node's network or FRR state was changed."),
+    ("leaf3", "full", ("leaf3", "vtysh -C -f /tmp/efl-frr.conf"), "No node's network or FRR state was changed."),
+    ("base", "linux", ("leaf1", "sh -s"), "Network state was changed on spine1, spine2, leaf1 only."),
+    ("base", "full", ("spine2", "vtysh -f /tmp/efl-frr.conf"), "FRR configuration was sent to spine1, spine2. Do not rerun on this lab"),
+])
+def test_an_interrupt_stops_at_once_with_the_recovery_for_what_may_have_changed(plan_dir, capsys, profile, mode, where, recovery):
+    plan_dir(profile)
+    eve = FakeEve(profile, mode=mode)
+    eve.interrupt = where
+    assert run(eve, mode=mode) == 130
+    assert eve.calls[-1][:2] == where
+    error = capsys.readouterr().err
+    assert "interrupted" in error and "may still finish inside" in error and recovery in error
+    assert "wipe" not in error and "Traceback" not in error
+
+
+def test_a_dirty_node_asks_for_a_stop_and_start_of_this_lab_only(plan_dir, capsys):
+    plan_dir("base")
+    eve = FakeEve("base", mode="linux")
+    eve.nodes["leaf2"].addrs.setdefault("eth1", []).append({"family": "inet", "local": "10.0.0.5", "prefixlen": 31})
+    assert run(eve, mode="linux") == 1
+    error = capsys.readouterr().err
+    assert "leaf2 is not freshly started (eth1 10.0.0.5/31)" in error
+    assert "other nodes may be too" in error and "stop and start every node of this lab, and only this lab" in error
+    assert "wipe" not in error and eve.mutations() == []
 
 
 def test_check_only_runs_the_read_only_checks(plan_dir, capsys):

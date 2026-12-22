@@ -296,7 +296,9 @@ def precheck(eve: Eve, plan: Plan, lab_id: str, mode: str) -> None:
         dirty = sorted(addresses) + [f"{name} exists" for name in sorted(added)]
         dirty += [f"{port} MTU {links[port].get('mtu')}" for port in node.ports if links[port].get("mtu") != FRESH_MTU]
         if dirty:
-            raise Stop(f"{node.name} is not freshly started ({'; '.join(dirty)}); stop and start it in EVE, then rerun")
+            raise Stop(f"{node.name} is not freshly started ({'; '.join(dirty)}); other nodes may be too, as this check stops "
+                       "at the first. Restart each node restored since its last start, or in EVE stop and start every node of "
+                       "this lab, and only this lab, which keeps its containers and saved FRR configuration; then rerun")
         path, value = node.readback
         if eve.exec(node, "cat", path).strip() != value:
             raise Stop(f"{node.name}: {path} must already read {value}, because this tool leaves out the plan's sysctl line")
@@ -402,6 +404,10 @@ def main(argv: list[str] | None = None, run=call) -> int:
         print(f"restore.py: {error}", file=sys.stderr)
         print(f"restore.py: {eve.recovery()}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("restore.py: interrupted; a command already sent to a node may still finish inside it.", file=sys.stderr)
+        print(f"restore.py: {eve.recovery()}", file=sys.stderr)
+        return 130
     return 0
 
 
