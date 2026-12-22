@@ -72,7 +72,7 @@ test('adding the host attaches the VPCS and adds one MAC route without touching 
   const before = at('host-before');
   const added = at('host-active');
   const left = at('host-removed');
-  assert.deepEqual(before.scene.focus, { node: 'vpcs', look: 'ghost', tag: 'not attached' });
+  assert.deepEqual(before.scene.focus, { node: 'vpcs', look: 'ghost', tag: 'detached' });
   assert.equal(added.scene.focus.look, 'new');
   assert.equal(added.scene.flow?.route, 'leaf2');
   assert.equal(before.scene.flow, undefined);
@@ -108,6 +108,7 @@ test('leaf3 joins and leaves with flood destinations 1, 2, 1 and no new host', (
   assert.deepEqual([row(up, 'Flood list').was, row(up, 'Flood list').value], ['10.254.0.12', '10.254.0.12, 10.254.0.14']);
   assert.deepEqual([row(down, 'Flood list').was, row(down, 'Flood list').value], ['10.254.0.12, 10.254.0.14', '10.254.0.12']);
   assert.equal(row(down, 'Type 3').mark, 'removed');
+  assert.match(down.status, /Leaf3 left VNI 10010 and withdrew its Type 3 route/);
   assert.equal(row(up, 'Type 2').mark, 'kept');
   assert.equal(row(up, 'ARP from hosta').value, '3 broadcasts, 3 replies');
   assert.match(row(up, 'ARP from hosta').detail!, /^leaf3 eth2 got 3 copies from 10\.254\.0\.11/);

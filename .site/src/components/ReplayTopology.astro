@@ -189,7 +189,7 @@ const sub = (n: NodeName, r: Replay) => (r.edge?.node === n ? r.edge.sub : SUB[n
           </g>
           <text
             class:list={['tag', focus.look]}
-            x={tagRight ? x(n) + ROWS.leaf.w / 2 + 12 : x(n)}
+            x={tagRight ? x(n) + ROWS.leaf.w / 2 : x(n)}
             y={tagRight ? top(n) - 10 : bottom(n) + 22}
             text-anchor={tagRight ? 'end' : 'middle'}
           >{focus.tag}</text>
@@ -200,7 +200,7 @@ const sub = (n: NodeName, r: Replay) => (r.edge?.node === n ? r.edge.sub : SUB[n
 
   <figcaption>
     <span class="key route">Route through both reflectors</span>
-    <span class="key packet">Recorded packets between VTEPs</span>
+    <span class="key packet">Packet path (schematic)</span>
     <span class="key eve">EVE-NG</span>
     <span class:list={['key', 'clab', off(clabKeys)]} data-in={clabKeys.join(' ')}>Containerlab</span>
     {replays.map((r) => (
@@ -310,6 +310,7 @@ const sub = (n: NodeName, r: Replay) => (r.edge?.node === n ? r.edge.sub : SUB[n
 
   .tag {
     font-size: 11px;
+    letter-spacing: normal;
     fill: var(--restack-color-text-muted);
   }
 

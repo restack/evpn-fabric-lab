@@ -187,7 +187,7 @@ function hostReplay(): Replay {
           { layer: 'FRR', mark: 'before', what: 'Remote Type 3', value: `leaf2, ${v.leaf2}`, detail: 'one path from each spine' },
           { layer: 'Linux', mark: 'before', what: 'Flood list', value: v.leaf2 },
         ],
-        scene: { focus: { node: 'vpcs', look: 'ghost', tag: 'not attached' } },
+        scene: { focus: { node: 'vpcs', look: 'ghost', tag: 'detached' } },
         guide: { label: 'Walkthrough', file: guide, anchor: 'attach-and-check' },
         files: [],
       },
@@ -303,7 +303,7 @@ function vtepReplay(): Replay {
       },
       removed: {
         title: 'vx0 down again',
-        status: `Leaf3 left VNI ${vni}. Leaf1 withdrew its Type 3 route and floods to one remote VTEP again. The Type 2 routes stayed the same.`,
+        status: `Leaf3 left VNI ${vni} and withdrew its Type 3 route. Leaf1 floods to one remote VTEP again. The Type 2 routes stayed the same.`,
         check,
         rows: [
           { layer: 'FRR', mark: 'removed', what: 'Type 3', value: leaf3.prefix },
