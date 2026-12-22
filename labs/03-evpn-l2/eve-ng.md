@@ -2,18 +2,18 @@
 
 What changes in VNI 10010 when a new MAC appears behind leaf2, and what changes when a new VTEP joins?
 
-This guide repeats two Lab 03 experiments with [EVE-NG](https://www.eve-ng.net/index.php/features-compare/) 7.4.0-2, the Freemium edition on the [official download page](https://www.eve-ng.net/index.php/download/). Section numbers refer to the [EVE-NG Professional Cookbook 7.4](https://www.eve-ng.net/wp-content/uploads/2026/06/EVE-PE-BOOK-7.4-2026.pdf). The features comparison limits Freemium to 7 running nodes per EVE instance, and VPCS nodes are unlimited. Finish the [Lab 03 walkthrough](README.md) first. This guide records no EVE run yet.
+This guide repeats two Lab 03 experiments with [EVE-NG](https://www.eve-ng.net/index.php/features-compare/) 7.4.0-2, the Freemium edition on the [official download page](https://www.eve-ng.net/index.php/download/). Section numbers refer to the [EVE-NG Professional Cookbook 7.4](https://www.eve-ng.net/wp-content/uploads/2026/06/EVE-PE-BOOK-7.4-2026.pdf). The features comparison limits Freemium to 7 running nodes per EVE instance, and VPCS nodes are unlimited. Finish the [Lab 03 walkthrough](README.md) first. One run of the first experiment passed with a real EVE-NG 7.4.0-2 Freemium VM. Its [record](../../docs/integration-results.md#lab-03-eve-ng-hybrid-run) lists what that run showed and what it did not. The second experiment has not run on EVE.
 
 | Experiment | Where the fabric runs | What joins VNI 10010 | What must change | What must stay the same |
 | --- | --- | --- | --- | --- |
 | Add a MAC | Containerlab, outside EVE | One VPCS on EVE Cloud1, through a temporary leaf2 `eth4` | One MAC-only Type 2 route from leaf2, and one VXLAN destination for that MAC on leaf1 | Every Type 3 route and every flood list |
-| Add a VTEP | Seven EVE Docker nodes from the `leaf3` plan | `vx0` on leaf3, which has no host | One Type 3 route from `10.254.0.14`, and one more flood destination on leaf1 and leaf2 | Every Type 2 route and MAC table |
+| Add a VTEP | Seven EVE Docker nodes from the `leaf3` plan | `vx0` on leaf3, which has no host | One Type 3 route from `10.254.0.14`, and one more flood destination on leaf1 and leaf2 | On leaf1, the Type 2 routes and FDB rows for hosta's and hostb's MACs. The all-zero flood rows do change. |
 
 Only the first experiment has repository checks. `make eve-check` verifies it. The second experiment has no verifier, and `make verify` and `make fault` never run against EVE nodes. You read its state by hand.
 
 ## Connect EVE to the Containerlab machine
 
-The first experiment needs one isolated layer 2 segment between the machine that runs Lab 03 and the EVE-NG VM. The segment carries only lab frames. This guide shows one layout, the one the repository's guest trials use: two VMs on one hypervisor. A Containerlab host with a prepared isolated Linux bridge works the same way, when the bridge's only port is the EVE VM's dedicated tap. None of these assumptions has been checked against a real EVE VM yet.
+The first experiment needs one isolated layer 2 segment between the machine that runs Lab 03 and the EVE-NG VM. The segment carries only lab frames. This guide shows one layout, the one the repository's guest trials use: two VMs on one hypervisor. A Containerlab host with a prepared isolated Linux bridge should work the same way, when the bridge's only port is the EVE VM's dedicated tap. The recorded EVE run used the two-VM layout, with a QEMU socket pair as the segment. The host-bridge layout has not been tried with EVE.
 
 ```mermaid
 flowchart LR
@@ -81,33 +81,43 @@ The next block runs in a subshell and stops at the first failed test or command.
 )
 ```
 
-`make eve-attach` checks this layout again. `br-efl` must be an up Linux bridge with no master, with STP and the multicast querier off and with IPv6 disabled. `EVE_NIC` must be its only port. Neither may hold an address other than an IPv6 link-local one, and no IPv4 or IPv6 route may use them. Keep one experiment per bridge. Only one run can attach to `br-efl` at a time, because the attach requires `EVE_NIC` to be the only port.
+`make eve-attach` checks this layout again. `br-efl` must be an up Linux bridge with no master, with STP and the multicast querier off and with IPv6 disabled. `EVE_NIC` must be its only port. `br-efl` and the new host port hold no address at all. `EVE_NIC` may keep an IPv6 link-local address and its link-local and multicast routes, but never a global address, an IPv4 address or any other route. The block above turns IPv6 off on `EVE_NIC` as well, which the check also accepts. Keep one experiment per bridge. Only one run can attach to `br-efl` at a time, because the attach requires `EVE_NIC` to be the only port.
 
-In EVE, create a lab and add one VPCS node. Add a network of type Cloud1 and connect the VPCS `e0` to it. Do not use a Bridge network, a smart bridge VLAN, NAT or Cloud0 for this link. Leaf2 expects untagged frames.
+In EVE, create a lab and add one VPCS node. Add a network of type Cloud1 and connect the node's single Ethernet port to it. The saved lab file names that port `eth0`, on network type `pnet1`. Do not use a Bridge network, a smart bridge VLAN, NAT or Cloud0 for this link, and do not tag the port. EVE records native VLAN 1 for the link internally, and the frames leave EVE untagged. VLAN 10 and VNI 10010 exist only on the lab side, where leaf2 puts `eth4` in VLAN 10 of `br0`. In the recorded run, EVE's second NIC `eth1` was the only port of `pnet1`.
 
 ## Add a MAC behind leaf2
 
-Run every block in the same shell on the Containerlab machine, starting from the repository root. Start with the complete Lab 03 baseline. `make verify` must be the last lifecycle command, and it must pass. It also deletes the temporary SVIs, so no leaf holds an IP binding for VLAN 10.
+Run every block in the same shell on the Containerlab machine, starting from the repository root. Start with the complete Lab 03 baseline. `make verify` must be the last lifecycle command, and it must pass. It also deletes the temporary SVIs, so no leaf holds an IP binding for VLAN 10. Take each later step only after the previous one passed. If `make up` or `make verify` fails here, do not attach. Run `make collect` and `make down` as in the [Lab 03 cleanup](README.md#read-the-evidence-and-clean-up).
 
 ```bash
 export LAB=03-evpn-l2 RUN_ID=e3$(date +%s)
-make preflight
-make render
-make up
-make verify
+make preflight && make render && make up && make verify
 leaf1=clab-efl-e3-$RUN_ID-leaf1
 leaf2=clab-efl-e3-$RUN_ID-leaf2
 run=artifacts/$LAB/$RUN_ID
 ```
 
-Attach leaf2 to `br-efl`. If IPv6 is enabled on the new host port, the attach turns it off with exactly `sudo -n sysctl -qw net.ipv6.conf.v$RUN_ID.disable_ipv6=1`. It never prompts for a password. Refresh your sudo credentials in this terminal first, or allow exactly that command. Do not run `make` itself with sudo.
+### Capture on Cloud1 by hand
+
+The repository checks do not see the EVE side. Start this capture in an EVE root shell before you attach, so it also records the attach itself. List the ports of `pnet1` first and capture on EVE's own NIC there. That is `eth1` in the default layout.
+
+```bash
+bridge link show master pnet1
+tcpdump -nn -e -i eth1 -w "/root/efl-cloud1-$(date +%s).pcap" 'arp or icmp or ip6'
+```
+
+Stop it with Ctrl-C after `make eve-check` passes, read it with `tcpdump -nn -e -r` and keep the file with your notes. It is separate evidence: nothing under `$run` contains it, and `make eve-check` does not read it. The VPCS node's own tap, named `vun...` in the recorded run, is a different observation point. It exists only while the node runs, so a capture there starts later and misses earlier frames.
+
+### Attach and check
+
+Attach leaf2 to `br-efl`. If IPv6 is enabled on the new host port, the attach turns it off with exactly `sudo -n sysctl -qw net.ipv6.conf.v$RUN_ID.disable_ipv6=1`. It never prompts for a password. Refresh your sudo credentials in this terminal first. Do not run `make` itself with sudo. Do not add a sudoers rule with a wildcard such as `ALL` or `sysctl *`, because it would allow any sysctl. In the recorded run, the system journal showed exactly one sudo command during the attach, this sysctl for that run's port.
 
 ```bash
 sudo -v
 make eve-attach
 ```
 
-The command checks `br-efl` and leaf2, then saves the EVE baseline to `$run/eve/baseline.json`. That record holds each leaf's Type 3 paths, its flood list and every MAC in both leaves' FDBs. Next it creates the veth pair with `containerlab tools veth create`. Leaf2 gets `eth4` and the machine gets host port `v$RUN_ID` on `br-efl`. Both ends have MTU 1500. Containerlab brings the pair up before the command can turn IPv6 off, so a few early IPv6 control frames, such as a router solicitation, can still reach the segment. The command then makes sure IPv6 is off on the host port and disables it on `eth4`. If the host port's sysctl fails, the attach stops before `eth4` joins `br0`. Run `make eve-detach`, fix sudo and run `make eve-attach` again. The command puts `eth4` in `br0` as VLAN 10 PVID untagged. It records both ends' interface indexes in `$run/eve/state.json`. When `br-efl` or leaf2 fails a check, the refusal lists the reasons and saves `before.json` or `create.json` in a new directory under `$run/eve/`.
+The command checks `br-efl` and leaf2, then saves the EVE baseline to `$run/eve/baseline.json`. That record holds each leaf's Type 3 paths, its flood list and every MAC in both leaves' FDBs. Next it creates the veth pair with `containerlab tools veth create`. Leaf2 gets `eth4` and the machine gets host port `v$RUN_ID` on `br-efl`. Both ends have MTU 1500. Containerlab brings the pair up before the command can turn IPv6 off, so a few early IPv6 control frames can still reach the segment. In the recorded run, leaf2 `eth4` sent two multicast listener reports and one neighbor solicitation. The command then makes sure IPv6 is off on the host port and disables it on `eth4`. If the host port's sysctl fails, the attach stops before `eth4` joins `br0`. Run `make eve-detach`, fix sudo and run `make eve-attach` again. The command puts `eth4` in `br0` as VLAN 10 PVID untagged. It records both ends' interface indexes, peer indexes and MACs in `$run/eve/state.json`. When `br-efl` or leaf2 fails a check, the refusal lists the reasons and saves `before.json` or `create.json` in a new directory under `$run/eve/`.
 
 Start the VPCS node and open its console.
 
@@ -117,10 +127,10 @@ show ip
 ping 192.168.10.11
 ```
 
-The address has no gateway. `ping` should print five replies from hosta. Copy the MAC that `show ip` prints, and run the check within a few minutes. Leaf2 learns the VPCS MAC from the ping, and the bridge ages a silent MAC out after 300 seconds by default. If the check reports `eve.local-mac`, ping again from VPCS and rerun the check.
+The address has no gateway. `ping` should print five replies from hosta. Copy the MAC that `show ip` prints, and run the check within a few minutes. Leaf2 learns the VPCS MAC from the ping, and the bridge ages a silent MAC out after 300 seconds by default. If the check reports `eve.local-mac`, ping again from VPCS and rerun the check. EVE's VPCS printed `00:50:79:66:68:01` in the recorded run. The packaged VPCS used in earlier stand-in trials prints `00:50:79:66:68:00`. Always use the MAC your own `show ip` prints.
 
 ```bash
-export EVE_MAC=00:50:79:66:68:00   # replace with the MAC from show ip
+export EVE_MAC=00:50:79:66:68:01   # replace with the MAC from show ip
 make eve-check
 ```
 
@@ -140,7 +150,7 @@ The route is MAC-only because leaf2 has no SVI and no neighbor entry for `192.16
 
 Leaf1 receives two copies of the route, one per reflector, and uses one VXLAN destination. The reflectors only carry routes. VXLAN packets go from VTEP to VTEP, and the underlay chooses one spine for each flow. The capture listens on both of leaf2's uplinks for that reason.
 
-`attached.json` lists what the command proved under `claims.verified`. Its `claims.not_verified` names the EVE-side ARP capture and the VPCS-initiated ping. Those two remain your manual evidence: the VPCS console output and anything you capture in EVE. The repository records neither.
+`attached.json` lists what the command proved under `claims.verified`. Its `claims.not_verified` names the EVE-side ARP capture and the VPCS-initiated ping. Those two remain your manual evidence: the VPCS console output and the Cloud1 capture. The repository records neither.
 
 Compare the baseline with the attached state, then read the captured frames.
 
@@ -167,10 +177,18 @@ done
 
 Both phases should list the same flood destination for each leaf and the same two reflected paths. On `eth4` the echoes are plain Ethernet between `02:00:00:00:10:11` and the VPCS MAC. On the uplinks the same echoes are inside UDP port 4789. An ARP exchange appears only if hosta's neighbor entry for the VPCS had expired. An uplink with no packets is the path the underlay did not choose.
 
+The Cloud1 capture should show both sides of what the check did not see. The recorded run captured at two points. The capture on the VPCS tap started after the node was running and held 27 frames: 7 ARP frames, 10 echo requests and 10 replies. The VPCS sent three duplicate-address probes for its own address and resolved hosta, and hosta resolved the VPCS. Five echoes came from the VPCS ping and five from `make eve-check`. The capture on EVE's `eth1` started before the attach. It held the same 27 frames plus 5 IPv6 frames. Three came from leaf2 `eth4` while Containerlab created the pair, before binding. Two were router solicitations that the VPCS sent when the node started, before the tap capture began. The segment is therefore not IPv6-free, even though the host port sent no IPv6 frame.
+
+Without EVE, you can still read the recorded run. `tcpdump -nn -e -r tests/fixtures/eve/vpcs-tap.pcap` prints its 27 tap frames. The optional [replay test](../../tests/unit/test_eve_recordings.py) checks that the same ten echo frames crossed the VPCS tap, leaf2 `eth4` and leaf2's uplink. It also checks that the verifier's capture judge passes on them. It proves what those files hold, not that your own segment works.
+
+```bash
+.venv/bin/python -m pytest -q tests/unit/test_eve_recordings.py
+```
+
 Declare success only when all of these hold.
 
 - `make eve-check` printed `PASS eve-check`, and `attached.json` has `"passed": true`.
-- The VPCS console showed five replies from hosta. Keep that output with your notes.
+- The VPCS console showed five replies from hosta, and the Cloud1 capture shows the ARP exchanges and both echo streams. Keep both with your notes.
 - After detaching, `make eve-detach` reports no verification failure and `make verify` passes again.
 
 ## Remove the MAC and clean up
@@ -196,7 +214,7 @@ make down
 - **`eve-attach` stopped at the host port's IPv6.** The pair exists but `eth4` is not in `br0`. Run `make eve-detach`, then `sudo -v` and `make eve-attach`.
 - **`eve-check` failed.** The run stays attached. `$run/eve/attached.json` lists each failed check by ID and node. Fix the cause, such as a silent VPCS or a mistyped MAC, and run the check again. After a pass, a different MAC needs a detach first.
 - **`another EVE command is using br-efl`.** Another EVE command holds the bridge lock. Wait for it to finish.
-- **`ambiguous`, or `not the recorded pair`.** `$run/eve/state.json` records the last state and its history. `make eve-detach` deletes nothing unless both ends still match the recorded interface indexes. Inspect both ends.
+- **`ambiguous`, or `not the recorded pair`.** `$run/eve/state.json` records the last state and its history. `make eve-detach` deletes a link only when it can prove the pair. The running leaf2 must be the container `eve-attach` recorded. Both ends must still have the recorded interface indexes, peer indexes and MACs, and the host port must still be on `br-efl`. Inspect both ends.
 
 ```bash
 ip -d link show dev "v$RUN_ID"
@@ -204,11 +222,11 @@ docker exec "$leaf2" ip -d link show dev eth4
 python3 -m json.tool "$run/eve/state.json"
 ```
 
-If you cannot prove which run owns an interface, leave it in place. Run `make collect`, then `make down`. Removing leaf2's container also deletes its end of the veth pair, which takes the host port with it. Never delete `br-efl`, `EVE_NIC` or a port that a different `RUN_ID` recorded.
+If you cannot prove which run owns an interface, leave it in place. Run `make collect`, then `make down`. Only when both `v$RUN_ID` and leaf2 `eth4` are absent, run `make eve-detach` to record the cleanup. Removing leaf2's container also deletes its end of the veth pair, which takes the host port with it. Never delete `br-efl`, `EVE_NIC` or a port that a different `RUN_ID` recorded.
 
 ## Add a VTEP inside EVE
 
-The second experiment runs the fabric itself on EVE Docker nodes. Build it in three steps, and stop at the first one that fails.
+The second experiment runs the fabric itself on EVE Docker nodes. Nothing in this section has run on EVE yet, so treat every expected value as a prediction. The repository's leaf3 evidence so far comes from Containerlab alone, in the [third-VTEP record](../../docs/integration-results.md#lab-03-third-vtep-on-containerlab). Build it in three steps, and stop at the first one that fails.
 
 ### Smoke test two FRR nodes
 
@@ -289,7 +307,7 @@ bridge fdb show dev vx0 | grep 00:00:00:00:00:00
 ping -c 5 -M do -s 1472 192.168.10.12
 ```
 
-If the 1472-byte ping fails and a smaller one works, an EVE link carries less than 1600 bytes. Fix the link, not the lab's numbers.
+If the 1472-byte ping fails and a smaller one works, check the MTU of every link and interface on the path first. A link that carries less than 1600 bytes is a likely cause, but the failure alone does not prove it. Do not lower the lab's numbers to make the ping pass.
 
 ### Add leaf3 and move vx0
 
@@ -324,4 +342,4 @@ arping -b -s 192.168.10.11 -c 3 -I eth1 192.168.10.12
 
 The capture should show three ARP requests for `192.168.10.12` from `02:00:00:00:10:11` inside VNI 10010, each on `eth1` or `eth2`. Leaf1 sends a copy to each flood destination. Hostb should still answer through leaf2.
 
-Compare the experiments. The VPCS adds a MAC behind an existing VTEP. Leaf1 should gain a Type 2 route and a VXLAN destination for that MAC, while the flood list stays the same. Leaf3 adds a VTEP with no MAC behind it. The flood list should grow and shrink, while no Type 2 route appears for leaf3. The Containerlab control for the second experiment is [the third-VTEP test](../../tests/integration/test_imet_join.py), which `make test-integration` runs.
+Compare the experiments. The VPCS adds a MAC behind an existing VTEP. Leaf1 should gain a Type 2 route and a VXLAN destination for that MAC, while the flood list stays the same. Leaf3 adds a VTEP with no MAC behind it. The flood list should grow and shrink. On leaf1, the Type 2 routes and FDB rows for hosta's and hostb's MACs should stay the same, and no Type 2 route should appear for leaf3. The Containerlab control for the second experiment is [the third-VTEP test](../../tests/integration/test_imet_join.py), which `make test-integration` runs.

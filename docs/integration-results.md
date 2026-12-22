@@ -210,3 +210,51 @@ All deployments reached the `down` state. The teardown checks found no added hos
 The first batch at `a700868` passed 11 of 17 items. Four Lab 02 requests received replies only after repair began. Lab 08 saw one second of rounding in the reported FRR session start. Two [incomplete captures](compatibility.md#why-are-there-two-sets-of-packet-counters) in Labs 06 and 07 still fail replay.
 
 In two more Lab 07 attempts a reply went to the wrong VTEP during VNI repair. The [negative fixture](../tests/fixtures/README.md#lab-07-reply-on-the-wrong-path) preserves one such reply. After the runner began [waiting for both MAC entries](concepts/convergence.md#why-wait-for-both-mac-entries-on-vni-repair), none of the 267 probe sequences in three new attempts crossed the border.
+
+## Lab 03 EVE-NG hybrid run
+
+This run tests the first experiment in [Lab 03 on EVE-NG](../labs/03-evpn-l2/eve-ng.md): one VPCS on EVE Cloud1 joins VNI 10010 behind leaf2. It is one run, so treat it as a demonstration, not a measurement.
+
+| Side | What ran |
+| --- | --- |
+| Containerlab | Ubuntu 24.04 VM, Linux 7.0.0-44-generic, Containerlab 0.78.0, revision `4cbbec5`, the pinned images |
+| EVE-NG | A second VM installed from the official 7.4.0-2 ISO with a matching checksum and no licence, so Freemium. Linux 7.1.1-eve-ksm+, VPCS 1.3 (0.8.1) from `eve-ng-vpcs` |
+| Segment | A QEMU UDP socket pair between `EVE_NIC` on the Containerlab VM and EVE's second NIC `eth1`, the only port of `pnet1`. No IP on `br-efl`, `pnet1` or either NIC |
+| EVE lab | One VPCS node with its single port `eth0` on Cloud1 (`pnet1`). Native VLAN 1 inside EVE, untagged on the wire, no smart bridge |
+
+Earlier trials connected a packaged VPCS on a separate Linux VM in place of EVE. Those were stand-ins. Run `e71797915111` was the first with EVE's own VPCS on a real Cloud1 tap.
+
+| Step | Result |
+| --- | --- |
+| `make preflight`, `render`, `up`, `verify` | Exit 0. 86/86 checks |
+| `make eve-attach` | Exit 0. The journal shows one sudo command, the sysctl that turned off IPv6 on the new host port |
+| VPCS `ip 192.168.10.31/24`, `show ip`, `ping 192.168.10.11` | MAC `00:50:79:66:68:01`, 5/5 replies |
+| `make eve-check EVE_MAC=00:50:79:66:68:01` | PASS, 14/14 checks |
+| VPCS stopped, then `make eve-detach` | Exit 0. Post-detach checks 11/11. Leaf1 had no `vx0` entry and no Type 2 route for the VPCS MAC |
+| `make verify`, `collect`, `down` | 86/86, exit 0, exit 0. Topology, manifest and input hash unchanged. No containers, veths or namespaces left |
+
+While attached, leaf1's EVPN table grew from 4 to 5 prefixes and from 6 to 8 paths. The new route was `[2]:[0]:[48]:[00:50:79:66:68:01]` under RD `10.255.0.12:10010`, one path through each spine, next hop `10.254.0.12`. Leaf1 gained two FDB rows for that MAC, one on `br0` in VLAN 10 and one on `vx0` with `dst 10.254.0.12`. Leaf2 learned the MAC on `eth4`. Neither leaf changed its Type 3 routes or its flood list, which kept one remote VTEP each. The check's capture saw 10 frames on `eth4`, 10 on leaf2's `eth1` and none on `eth2`. Echoes 1 to 5 were paired in VNI 10010, with no fragments.
+
+`make eve-check` verified the leaves and the hosta-to-VPCS echoes. It did not verify the VPCS-initiated ping or anything on the EVE side. Those came from the VPCS console and from two manual captures in EVE. The capture on the VPCS tap began after the node started: 27 frames, 7 ARP, 10 echo requests, 10 replies and no IPv6. The capture on EVE's `eth1` began before the attach: the same 27 frames plus 5 IPv6 frames. Three of those came from leaf2 `eth4` during pair creation, before binding. Two were router solicitations from the VPCS at node start. The host port sent none.
+
+Limits of this run:
+
+- The Containerlab VM had passwordless sudo, so the run did not test a missing sudo credential.
+- EVE's management interface was reachable only through local port forwards, and IPv6 was off on every EVE interface.
+- The host-bridge layout and the native EVE Docker experiment were not run.
+
+To repeat it, follow the [guide](../labs/03-evpn-l2/eve-ng.md#add-a-mac-behind-leaf2) and compare your `$run/eve/*.json` summaries and both captures with the figures above. The guide's Python block prints the flood destinations and Type 3 paths for each phase.
+
+To read the recorded frames offline, open `tests/fixtures/eve/vpcs-tap.pcap` with `tcpdump -nn -e -r`. The [replay test](../tests/unit/test_eve_recordings.py) runs the verifier's capture judge on the recorded VPCS tap, leaf2 `eth4` and uplink captures. Run it with `.venv/bin/python -m pytest -q tests/unit/test_eve_recordings.py`.
+
+## Lab 03 third VTEP on Containerlab
+
+This is not an EVE run. At revision `8d46904`, run `j335e79adf1d` used the same Ubuntu VM to deploy the 7-node `leaf3` inventory with Containerlab and ran [the third-VTEP test](../tests/integration/test_imet_join.py).
+
+| Phase on leaf3 | Checks | Flood destinations on leaf1 | Broadcasts seen on leaf3 |
+| --- | ---: | --- | ---: |
+| `vx0` down | 8/8 | `10.254.0.12` | Not tested |
+| `vx0` up | 12/12 | `10.254.0.12`, `10.254.0.14` | 3 of 3 |
+| `vx0` down | 9/9 | `10.254.0.12` | Not tested |
+
+Repeat it with `EFL_INTEGRATION=1 .venv/bin/python -m pytest -q -s tests/integration/test_imet_join.py`. The test saves `join.json` in its run directory.
