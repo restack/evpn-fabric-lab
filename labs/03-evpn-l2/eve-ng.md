@@ -13,7 +13,7 @@ Only the first experiment has repository checks. `make eve-check` verifies it. T
 
 ## Connect EVE to the Containerlab machine
 
-The first experiment needs one isolated layer 2 segment between the machine that runs Lab 03 and the EVE-NG VM. The segment carries only lab frames. This guide shows one layout, the one the repository's guest trials use: two VMs on one hypervisor. A Containerlab host with a prepared isolated Linux bridge should work the same way, when the bridge's only port is the EVE VM's dedicated tap. The recorded EVE run used the two-VM layout, with a QEMU socket pair as the segment. The host-bridge layout has not been tried with EVE.
+The first experiment needs one isolated layer 2 segment between the machine that runs Lab 03 and the EVE-NG VM. The segment carries only lab frames. This guide shows the layout that the repository's guest trials use, with two VMs on one hypervisor. A Containerlab host with a prepared isolated Linux bridge should work the same way, when the bridge's only port is the EVE VM's dedicated tap. The recorded EVE run used the two-VM layout, with a QEMU socket pair as the segment. The host-bridge layout has not been tried with EVE.
 
 ```mermaid
 flowchart LR
@@ -83,7 +83,7 @@ The next block runs in a subshell and stops at the first failed test or command.
 
 `make eve-attach` checks this layout again. `br-efl` must be an up Linux bridge with no master, with STP and the multicast querier off and with IPv6 disabled. `EVE_NIC` must be its only port. `br-efl` and the new host port hold no address at all. `EVE_NIC` may keep an IPv6 link-local address and its link-local and multicast routes, but never a global address, an IPv4 address or any other route. The block above turns IPv6 off on `EVE_NIC` as well, which the check also accepts. Keep one experiment per bridge. Only one run can attach to `br-efl` at a time, because the attach requires `EVE_NIC` to be the only port.
 
-In EVE, create a lab and add one VPCS node. Add a network of type Cloud1 and connect the node's single Ethernet port to it. The saved lab file names that port `eth0`, on network type `pnet1`. Do not use a Bridge network, a smart bridge VLAN, NAT or Cloud0 for this link, and do not tag the port. EVE records native VLAN 1 for the link internally, and the frames leave EVE untagged. VLAN 10 and VNI 10010 exist only on the lab side, where leaf2 puts `eth4` in VLAN 10 of `br0`. In the recorded run, EVE's second NIC `eth1` was the only port of `pnet1`.
+In EVE, create a lab and add one VPCS node. Add a network of type Cloud1 and connect the node's single Ethernet port to it. The saved lab file names that port `eth0`, on network type `pnet1`. Do not use a Bridge network, a smart bridge VLAN, NAT or Cloud0 for this link, and do not tag the port. EVE records native VLAN 1 for the link internally, and the frames leave EVE untagged. VLAN 10 and VNI 10010 exist only on the lab side, where leaf2 puts `eth4` in VLAN 10 of `br0`. In the recorded run, EVE's second NIC `eth1` was the only port of `pnet1` before the node started and after it stopped. While the node ran, `pnet1` also held the VPCS-facing lab port.
 
 ## Add a MAC behind leaf2
 
@@ -99,14 +99,14 @@ run=artifacts/$LAB/$RUN_ID
 
 ### Capture on Cloud1 by hand
 
-The repository checks do not see the EVE side. Start this capture in an EVE root shell before you attach, so it also records the attach itself. List the ports of `pnet1` first and capture on EVE's own NIC there. That is `eth1` in the default layout.
+The repository checks read only the Containerlab side. Start this capture in an EVE root shell before you attach, so it also records the attach itself. List the ports of `pnet1` first and capture on EVE's own NIC there. That is `eth1` in the default layout.
 
 ```bash
 bridge link show master pnet1
 tcpdump -nn -e -i eth1 -w "/root/efl-cloud1-$(date +%s).pcap" 'arp or icmp or ip6'
 ```
 
-Stop it with Ctrl-C after `make eve-check` passes, read it with `tcpdump -nn -e -r` and keep the file with your notes. It is separate evidence: nothing under `$run` contains it, and `make eve-check` does not read it. The VPCS node's own tap, named `vun...` in the recorded run, is a different observation point. It exists only while the node runs, so a capture there starts later and misses earlier frames.
+Stop it with Ctrl-C after `make eve-check` passes, read it with `tcpdump -nn -e -r` and keep the file with your notes. It is separate evidence. Nothing under `$run` holds it, and `make eve-check` never reads it. The VPCS node's own tap, named `vun...` in the recorded run, is a different observation point. It exists only while the node runs, so a capture there starts later and misses earlier frames.
 
 ### Attach and check
 
@@ -150,7 +150,7 @@ The route is MAC-only because leaf2 has no SVI and no neighbor entry for `192.16
 
 Leaf1 receives two copies of the route, one per reflector, and uses one VXLAN destination. The reflectors only carry routes. VXLAN packets go from VTEP to VTEP, and the underlay chooses one spine for each flow. The capture listens on both of leaf2's uplinks for that reason.
 
-`attached.json` lists what the command proved under `claims.verified`. Its `claims.not_verified` names the EVE-side ARP capture and the VPCS-initiated ping. Those two remain your manual evidence: the VPCS console output and the Cloud1 capture. The repository records neither.
+`attached.json` lists what the command proved under `claims.verified`. Its `claims.not_verified` names the EVE-side ARP capture and the VPCS-initiated ping. The VPCS console output and the Cloud1 capture are your manual evidence for those two. The repository records neither.
 
 Compare the baseline with the attached state, then read the captured frames.
 
@@ -177,9 +177,9 @@ done
 
 Both phases should list the same flood destination for each leaf and the same two reflected paths. On `eth4` the echoes are plain Ethernet between `02:00:00:00:10:11` and the VPCS MAC. On the uplinks the same echoes are inside UDP port 4789. An ARP exchange appears only if hosta's neighbor entry for the VPCS had expired. An uplink with no packets is the path the underlay did not choose.
 
-The Cloud1 capture should show both sides of what the check did not see. The recorded run captured at two points. The capture on the VPCS tap started after the node was running and held 27 frames: 7 ARP frames, 10 echo requests and 10 replies. The VPCS sent three duplicate-address probes for its own address and resolved hosta, and hosta resolved the VPCS. Five echoes came from the VPCS ping and five from `make eve-check`. The capture on EVE's `eth1` started before the attach. It held the same 27 frames plus 5 IPv6 frames. Three came from leaf2 `eth4` while Containerlab created the pair, before binding. Two were router solicitations that the VPCS sent when the node started, before the tap capture began. The segment is therefore not IPv6-free, even though the host port sent no IPv6 frame.
+The Cloud1 capture should show the EVE side of the exchange. The recorded run captured at two points. The capture on the VPCS tap started after the node was running and held 27 frames, with 7 ARP frames, 10 echo requests and 10 replies. The VPCS sent three duplicate-address probes for its own address and resolved hosta, and hosta resolved the VPCS. Five echoes came from the VPCS ping and five from `make eve-check`. The capture on EVE's `eth1` started before the attach. It held the same 27 frames plus 5 IPv6 frames. Three came from leaf2 `eth4` while Containerlab created the pair, before binding. Two were router solicitations that the VPCS sent when the node started, before the tap capture began. IPv6 frames therefore reach the segment. None of the five IPv6 frames on EVE's `eth1` used the host port's MAC.
 
-Without EVE, you can still read the recorded run. `tcpdump -nn -e -r tests/fixtures/eve/vpcs-tap.pcap` prints its 27 tap frames. The optional [replay test](../../tests/unit/test_eve_recordings.py) checks that the same ten echo frames crossed the VPCS tap, leaf2 `eth4` and leaf2's uplink. It also checks that the verifier's capture judge passes on them. It proves what those files hold, not that your own segment works.
+Without EVE, you can still read the recorded run. `tcpdump -nn -e -r tests/fixtures/eve/vpcs-tap.pcap` prints its 27 tap frames. The optional [replay test](../../tests/unit/test_eve_recordings.py) runs the verifier's capture judge on the three recorded leaf2 captures, `eth4`, `eth1` and `eth2`. A separate test in the same file checks that the same ten echo frames appear on the VPCS tap, leaf2 `eth4` and leaf2's uplink. It covers only those recorded files. Your own segment needs its own run.
 
 ```bash
 .venv/bin/python -m pytest -q tests/unit/test_eve_recordings.py
@@ -307,7 +307,7 @@ bridge fdb show dev vx0 | grep 00:00:00:00:00:00
 ping -c 5 -M do -s 1472 192.168.10.12
 ```
 
-If the 1472-byte ping fails and a smaller one works, check the MTU of every link and interface on the path first. A link that carries less than 1600 bytes is a likely cause, but the failure alone does not prove it. Do not lower the lab's numbers to make the ping pass.
+If the 1472-byte ping fails and a smaller one works, check the MTU of every link and interface on the path first. A link that carries less than 1600 bytes is a likely cause. Confirm it before you change anything. Do not lower the lab's numbers to make the ping pass.
 
 ### Add leaf3 and move vx0
 
