@@ -258,3 +258,41 @@ The separate seven-node control ran on Containerlab in the same Ubuntu VM. At re
 | `vx0` down | 9/9 | `10.254.0.12` | Not tested |
 
 Repeat it with `EFL_INTEGRATION=1 .venv/bin/python -m pytest -q -s tests/integration/test_imet_join.py`. The test saves `join.json` in its run directory.
+
+## Lab 03 native EVE runs
+
+These manual runs built the Lab 03 fabric from EVE-NG Docker nodes, as described in [Run the fabric on EVE Docker nodes](../labs/03-evpn-l2/eve-native.md). They apply only to the versions below.
+
+| Item | Value |
+| --- | --- |
+| EVE | 7.4.0-2 Freemium, the same VM as the [hybrid run](#lab-03-eve-ng-hybrid-run), kernel `7.1.1-eve-ksm+`, Docker 29.5.2 with `overlay2` |
+| Plans | `make eve-plan` at revision `4cbbec5`, profiles `base` and `leaf3` |
+| Router image | `evpn-fabric-lab/frr:10.7.1-1`, image ID `sha256:1152027d87c3…`, FRRouting 10.7.1, iproute2 6.15.0 |
+| Host image | `evpn-fabric-lab/host:0.15-1-eve-abscmd`, image ID `sha256:ff198bb31d17…`, built on EVE from `evpn-fabric-lab/host:0.15-1` (`sha256:6a796919981e…`) with the same 15 layers |
+| Nodes | EVE's unchanged `docker` template, not privileged, `NetworkMode none`, 512 MB, port 0 unconnected, no Cloud or pnet network |
+
+The objects were created one at a time through EVE's documented REST API. A scratch helper applied the plan with the gates and steps that the walkthrough lists.
+
+The first attempt showed four differences from Containerlab. EVE refused to start the pinned host image with `docker effective argv0 not absolute: sleep`. `sysctl -w` failed with `Read-only file system`. FRR was already running. Every port started at MTU 1500. The corrected flow uses the derived host image, reads the sysctls back, loads `frr.conf` into the running FRR and sets MTU 1600 on the fabric ports.
+
+| Lab | Phase | Result |
+| --- | --- | --- |
+| Two-node smoke | Fresh | FRR running, VNI 10010 listed on a `vnifilter` VXLAN device, DF 1600-byte ping 3/3 after MTU 1600 |
+| Two-node smoke | Stop and start | Container files and FRR's saved config kept, MTU back at 1500 |
+| Two-node smoke | Export and import | ZIP with only the `.unl` file. New containers with no FRR config and MTU 1500 |
+| `base` | Fresh, full apply | All sessions established. leaf2's Type 3 on leaf1 through both spines, flood list `10.254.0.12`. 8 fabric directions DF 1600-byte 2/2, hosta to hostb DF 1472 5/5 |
+| `base` | Stop and start, Linux part only | Same state, DF 1472 5/5. Repeated once with captures: DF 1472 5/5, 8 of 8 fabric directions |
+| `base` | Export, import, full apply | New lab UUID, same state, DF 1472 5/5 |
+| `leaf3` | Fresh, stop and start, export and import | The same three phases each time, listed below |
+
+During the DF 1472 pings in `base`, leaf1 captured 5 requests and 5 replies on `eth3` as 1514-byte frames. One uplink carried the same 10 in VNI 10010 between `10.254.0.11` and `10.254.0.12` as 1564-byte frames, and the other carried none. Nothing was fragmented. After the import and in the repeated restart, the access capture and the busy uplink each held 14 frames, the 10 echoes and 4 ARP frames. After the pings, leaf1 had hostb's MAC-only Type 2 route through both spines, two MACs in Zebra and no ARP or ND entries.
+
+| leaf3 `vx0` | All-zero `vx0` rows on leaf1 | On leaf2 | leaf3's Type 3 on leaf1 and leaf2 | Type 2 routes on leaf1 |
+| --- | --- | --- | --- | --- |
+| down | `10.254.0.12` | `10.254.0.11` | absent | hosta's and hostb's only |
+| up | `10.254.0.12`, `10.254.0.14` | `10.254.0.11`, `10.254.0.14` | two paths, next hop `10.254.0.14`, local preference 175 | hosta's and hostb's only |
+| down | `10.254.0.12` | `10.254.0.11` | absent | hosta's and hostb's only |
+
+While `vx0` was up, `arping` from hosta sent 3 broadcasts and received 3 replies, and leaf3 captured 3 ARP requests in VNI 10010 from `10.254.0.11`. After the last phase, hosta reached hostb 3/3. After restart and after import, 12 of 12 fabric directions passed DF 1600-byte pings and hosta to hostb passed DF 1472 5/5.
+
+These runs have four limits. A person ran each step with a scratch helper, so they are not a repository test. Each lab ran on one EVE VM. Leaf1 and leaf2 converged within the first one-second poll, which bounds the convergence time only loosely. Results from the pinned FRR stay separate from any FRR upgrade.

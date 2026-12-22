@@ -2,14 +2,14 @@
 
 What changes in VNI 10010 when a new MAC appears behind leaf2, and what changes when a new VTEP joins?
 
-This guide repeats two Lab 03 experiments with [EVE-NG](https://www.eve-ng.net/index.php/features-compare/) 7.4.0-2, the Freemium edition on the [official download page](https://www.eve-ng.net/index.php/download/). Section numbers refer to the [EVE-NG Professional Cookbook 7.4](https://www.eve-ng.net/wp-content/uploads/2026/06/EVE-PE-BOOK-7.4-2026.pdf). The features comparison limits Freemium to 7 running nodes per EVE instance, and VPCS nodes are unlimited. Finish the [Lab 03 walkthrough](README.md) first. One run of the first experiment passed with a real EVE-NG 7.4.0-2 Freemium VM. Its [record](../../docs/integration-results.md#lab-03-eve-ng-hybrid-run) lists what that run showed and what it did not. The second experiment has not run on EVE.
+This guide repeats two Lab 03 experiments with [EVE-NG](https://www.eve-ng.net/index.php/features-compare/) 7.4.0-2, the Freemium edition on the [official download page](https://www.eve-ng.net/index.php/download/). Section numbers refer to the [EVE-NG Professional Cookbook 7.4](https://www.eve-ng.net/wp-content/uploads/2026/06/EVE-PE-BOOK-7.4-2026.pdf). The features comparison limits Freemium to 7 running nodes per EVE instance, and VPCS nodes are unlimited. Finish the [Lab 03 walkthrough](README.md) first. One run of the first experiment passed with a real EVE-NG 7.4.0-2 Freemium VM. Its [record](../../docs/integration-results.md#lab-03-eve-ng-hybrid-run) lists what that run showed and what it did not. The second experiment ran as seven Docker nodes inside EVE, as described in [the native walkthrough](eve-native.md) and its [record](../../docs/integration-results.md#lab-03-native-eve-runs).
 
 | Experiment | Where the fabric runs | What joins VNI 10010 | What must change | What must stay the same |
 | --- | --- | --- | --- | --- |
 | Add a MAC | Containerlab, outside EVE | One VPCS on EVE Cloud1, through a temporary leaf2 `eth4` | One MAC-only Type 2 route from leaf2, and one VXLAN destination for that MAC on leaf1 | Every Type 3 route and every flood list |
 | Add a VTEP | Seven EVE Docker nodes from the `leaf3` plan | `vx0` on leaf3, which has no host | One Type 3 route from `10.254.0.14`, and one more flood destination on leaf1 and leaf2 | On leaf1, the Type 2 routes and FDB rows for hosta's and hostb's MACs. The all-zero flood rows do change. |
 
-Only the first experiment has repository checks. `make eve-check` verifies it. The second experiment has no verifier, and `make verify` and `make fault` never run against EVE nodes. You read its state by hand.
+Only the first experiment has repository checks. `make eve-check` verifies it. The second experiment has no verifier, and `make verify` and `make fault` never run against EVE nodes. You read its state by hand from leaf1.
 
 ## Connect EVE to the Containerlab machine
 
@@ -226,120 +226,27 @@ If you cannot prove which run owns an interface, leave it in place. Run `make co
 
 ## Add a VTEP inside EVE
 
-The second experiment runs the fabric itself on EVE Docker nodes. Nothing in this section has run on EVE yet, so treat every expected value as a prediction. The repository's leaf3 evidence so far comes from Containerlab alone, in the [third-VTEP record](../../docs/integration-results.md#lab-03-third-vtep-on-containerlab). Build it in three steps, and stop at the first one that fails.
+The second experiment runs the whole fabric as EVE Docker nodes. [Run the fabric on EVE Docker nodes](eve-native.md) has the tested procedure. The [native EVE record](../../docs/integration-results.md#lab-03-native-eve-runs) holds its results. The repository's Containerlab control for the same experiment is the [third-VTEP record](../../docs/integration-results.md#lab-03-third-vtep-on-containerlab).
+
+| Question | Hybrid run: add a MAC | Native run: add a VTEP |
+| --- | --- | --- |
+| Where the routers run | Containerlab, outside EVE | EVE Docker nodes, kernel `7.1.1-eve-ksm+` |
+| What joined VNI 10010 | VPCS MAC `00:50:79:66:68:01` behind leaf2 | leaf3's `vx0`, with no host behind it |
+| Type 2 routes on leaf1 | One new MAC-only route under RD `10.255.0.12:10010`, through both spines | Exactly hosta's and hostb's MAC-only routes in every phase. Leaf3 originated none |
+| Type 3 routes on leaf1 | Unchanged | leaf3's `[3]:[0]:[32]:[10.254.0.14]` appeared with two paths and left again |
+| All-zero `vx0` rows on leaf1 | `10.254.0.12` only | `10.254.0.12`, then `10.254.0.12` and `10.254.0.14`, then `10.254.0.12` |
+| Who checked it | `make eve-check`, plus manual EVE captures | Manual commands from leaf1 and leaf3 |
 
 ### Smoke test two FRR nodes
 
-On the Containerlab machine, save the pinned images named in [versions.env](../../versions.env) and record their IDs. Copy the archive to the EVE VM. The new temporary directory keeps it from overwriting an existing file.
-
-```bash
-. ./versions.env
-docker image inspect --format '{{.Id}}' "$FRR_IMAGE" "$HOST_IMAGE"
-images=$(mktemp -d)
-docker save -o "$images/efl-images.tar" "$FRR_IMAGE" "$HOST_IMAGE"
-echo "$images/efl-images.tar"
-```
-
-On the EVE shell, `dc` is EVE's alias for its Docker client (section 14.6.1). Load the archive and compare the IDs. Keep the images' standard tags. This guide does not cover privileged or Docker-in-Docker nodes, because they change the conditions the experiment tests.
-
-```bash
-dc image load -i efl-images.tar
-dc image inspect --format '{{.Id}}' evpn-fabric-lab/frr:10.7.1-1 evpn-fabric-lab/host:0.15-1
-```
-
-Create a lab with two FRR nodes and one link. On each node, record the versions and the kernel. Docker nodes share the EVE VM's kernel, so `uname -r` reports EVE's kernel, not the Containerlab machine's.
-
-```bash
-vtysh -c 'show version'
-ip -V
-bridge -V
-uname -r
-ip -br link
-ps -e
-```
-
-On one node, test the VXLAN device that every leaf uses, then remove it. The cleanup is armed only after `ip link add` succeeds, so an existing `vxt` is never deleted.
-
-```bash
-(
-    ip link add vxt type vxlan local 10.254.0.99 dstport 4789 nolearning external vnifilter || exit 1
-    trap 'ip link del vxt' EXIT
-    bridge vni add dev vxt vni 10010 && bridge -j vni show dev vxt
-)
-```
-
-The test passes when `bridge -j vni show` lists VNI 10010 on `vxt`. `Operation not permitted` means the node may not change its own network devices, and the EVE experiment stops there. An error about `vnifilter` or the device type means EVE's kernel or `iproute2` cannot run Lab 03. [ADR 0002](../../docs/adr/0002-vxlan-device.md) explains why the leaves need this device.
-
-Answer three more questions before you go on.
-
-- Which interface names does EVE give the node's ports? The plan names Linux interfaces, so pick EVE ports whose Linux names match. Lab 03 never uses `eth0`.
-- Does FRR already run when the node starts? `ps -e` shows `watchfrr` if it does.
-- What survives a node stop and start, and a lab export and import? Sections 7.2.2.5 and 7.2.2.6 move a lab as a `.zip` file that you import without unzipping. Section 14.8 moves images separately with `dc image save` and `dc image load`.
-
-Docker nodes run EVE's kernel, so they are a different test population from the Containerlab runs. Record the FRR version, image IDs and kernel with every EVE result. Compare them with pinned runs only after the [FRR upgrade recheck](../../docs/adr/0001-bgp-peering.md#recheck-an-frr-upgrade). If the smoke test fails, Linux QEMU nodes in EVE bring their own kernel, but they also need their own FRR build. Treat that as yet another population, and expect each node to count toward the 7-node limit.
+The two-node smoke test now has recorded results. FRR 10.7.1 was already running in each node, `uname -r` printed EVE's kernel `7.1.1-eve-ksm+`, and the `vnifilter` VXLAN device test listed VNI 10010. A DF ping of 1600 bytes crossed the link once both ends had MTU 1600. Follow [the smoke test](eve-native.md#smoke-test-two-frr-nodes) on the native page.
 
 ### Wire the base fabric from the plan
 
-```bash
-make eve-plan LAB=03-evpn-l2 EVE_PROFILE=base
-copy=~/efl-eve-base.md
-if [ -e "$copy" ]; then echo "$copy exists; keep it or choose another name" >&2; else cp build/eve/03-evpn-l2/base/wiring.md "$copy"; fi
-```
-
-The plan prints the path of `wiring.md`, with 6 nodes and 6 links. Beside it, each node has its `bootstrap.sh` and, except the hosts, its `frr.conf`. Fill the EVE ID and EVE port columns in your copy. `make eve-plan` refuses to overwrite a generated file that you edited, and it writes no Containerlab topology.
-
-| Plan column | What to check in EVE |
-| --- | --- |
-| Cabling | Each EVE link joins the two Linux interfaces in its row. |
-| MTU | Fabric links use 1600 and access links use 1500. Bootstrap scripts set no MTU on `eth1` to `eth3`, so set the fabric MTU before you run them, for example `ip link set dev eth1 mtu 1600`. |
-| MAC | Each host bootstrap sets the fixed MAC, `02:00:00:00:10:11` on hosta and `02:00:00:00:10:12` on hostb. |
-
-Do not start the bootstrap scripts blindly. Containerlab mounts each node directory at `/efl` and runs `sh /efl/bootstrap.sh` once in a container that only sleeps. In EVE, copy the node's files to `/efl` in that node and read the script first. It assumes the plan's interface names and runs with `set -e`, so a second run stops at the first address that already exists. Its last line starts FRR. Skip that line if the smoke test showed FRR already running, and load the configuration another way.
-
-Check the fabric before you add anything. On leaf1, leaf2's Type 3 route should have two paths, one per spine, and the flood list should name leaf2 only. A full-size frame should cross the tunnel without fragmentation, because 1500 bytes plus 50 bytes of VXLAN fit in the 1600-byte fabric MTU.
-
-```bash
-# leaf1
-vtysh -c 'show bgp l2vpn evpn route type 3'
-vtysh -c 'show evpn vni 10010'
-bridge fdb show dev vx0 | grep 00:00:00:00:00:00
-# hosta
-ping -c 5 -M do -s 1472 192.168.10.12
-```
-
-If the 1472-byte ping fails and a smaller one works, check the MTU of every link and interface on the path first. A link that carries less than 1600 bytes is a likely cause. Confirm it before you change anything. Do not lower the lab's numbers to make the ping pass.
+The plan's Linux interface names hold in EVE, because EVE port N appears as `ethN` in the node. The bootstrap scripts cannot run as written. The host image needs a derived image with an absolute command, `/proc/sys` is read-only, FRR already runs, and every port starts at MTU 1500. [Apply the plan to each node](eve-native.md#apply-the-plan-to-each-node) shows the tested sequence. In the base lab, leaf2's Type 3 route on leaf1 had two paths, the flood list named only `10.254.0.12`, and a DF ping of 1472 bytes from hosta got 5 of 5 replies.
 
 ### Add leaf3 and move vx0
 
-```bash
-make eve-plan LAB=03-evpn-l2 EVE_PROFILE=leaf3
-copy=~/efl-eve-leaf3.md
-if [ -e "$copy" ]; then echo "$copy exists; keep it or choose another name" >&2; else cp build/eve/03-evpn-l2/leaf3/wiring.md "$copy"; fi
-```
+The leaf3 lab ran fresh, after a stop and start of every node, and after export and import. Each time the flood list on leaf1 went from `10.254.0.12` to `10.254.0.12` and `10.254.0.14` and back. Leaf3 captured 3 of 3 broadcast ARP requests from hosta in VNI 10010 while `vx0` was up. The EVE IDs in that lab are 1 spine1, 2 spine2, 3 leaf1, 4 leaf2, 5 leaf3, 6 hosta and 7 hostb. [Add leaf3 and move vx0](eve-native.md#add-leaf3-and-move-vx0) has the commands.
 
-The leaf3 plan has 7 nodes and 8 links, which uses the whole Freemium node limit. Build it as a separate EVE lab from its own files. Its `Changes from base` section shows every file that differs.
-
-- Both spines add `eth3` toward leaf3, an IPv4 session with AS 65104, and leaf3 as an EVPN route reflector client.
-- All four existing routers add leaf3's loopbacks `10.255.0.14/32` and `10.254.0.14/32` to `FABRIC-LOOPBACKS`. Without them, leaf1 and leaf2 cannot resolve the next hop `10.254.0.14`.
-- Leaf3 has no host and no access port. Its only port in `br0` is `vx0`.
-
-Start with `vx0` down on leaf3, bring it up, then take it down again. Read leaf1 and leaf2 after each step. Neither configuration should change.
-
-| Step on leaf3 | Flood destinations on leaf1 | Flood destinations on leaf2 | leaf3's Type 3 route on leaf1 and leaf2 |
-| --- | --- | --- | --- |
-| `ip link set dev vx0 down` | `10.254.0.12` | `10.254.0.11` | Absent |
-| `ip link set dev vx0 up` | `10.254.0.12`, `10.254.0.14` | `10.254.0.11`, `10.254.0.14` | Two paths, one per spine |
-| `ip link set dev vx0 down` | `10.254.0.12` | `10.254.0.11` | Absent |
-
-While `vx0` is up, prove that leaf3 is on the flood list. Capture on leaf3, then send three broadcast ARP requests from hosta.
-
-```bash
-# leaf3
-tcpdump -nn -e -i any -c 3 'udp port 4789 and src host 10.254.0.11 and dst host 10.254.0.14'
-# hosta, while the capture runs
-arping -b -s 192.168.10.11 -c 3 -I eth1 192.168.10.12
-```
-
-The capture should show three ARP requests for `192.168.10.12` from `02:00:00:00:10:11` inside VNI 10010, each on `eth1` or `eth2`. Leaf1 sends a copy to each flood destination. Hostb should still answer through leaf2.
-
-Compare the experiments. The VPCS adds a MAC behind an existing VTEP. Leaf1 should gain a Type 2 route and a VXLAN destination for that MAC, while the flood list stays the same. Leaf3 adds a VTEP with no MAC behind it. The flood list should grow and shrink. On leaf1, the Type 2 routes and FDB rows for hosta's and hostb's MACs should stay the same, and no Type 2 route should appear for leaf3. The Containerlab control for the second experiment is [the third-VTEP test](../../tests/integration/test_imet_join.py), which `make test-integration` runs.
+Compare the experiments. The VPCS added a MAC behind an existing VTEP. Leaf1 gained a Type 2 route and a VXLAN destination for that MAC, while the flood list stayed the same. Leaf3 added a VTEP with no MAC behind it. The flood list grew and shrank, while leaf1's Type 2 routes and FDB rows for hosta's and hostb's MACs stayed the same.
