@@ -38,6 +38,17 @@ flowchart LR
 
 Add the segment adapters while each VM is powered off, and write down the MAC that the hypervisor assigns to each. Do not add or reassign adapters by guesswork. On a plain Linux KVM host, a QEMU `-netdev socket` pair on `127.0.0.1` between two VMs gives the same isolation without any host bridge.
 
+### Start the EVE VM
+
+Start the installed EVE VM with your hypervisor's own controls, after its adapters are in place. If you keep the VM in a directory with a trusted, executable `boot.sh` that you wrote for it, you can start it from a Bash terminal on the host. This launcher is yours. It is not part of this repository or of any lab ZIP. Set `EVE_VM_DIR` if your VM lives somewhere other than the default.
+
+```bash
+EVE_VM_DIR=${EVE_VM_DIR:-"$HOME/vms/eve-ng"}
+(cd -- "$EVE_VM_DIR" && ./boot.sh)
+```
+
+The subshell leaves your terminal in the directory where you started. If `EVE_VM_DIR` does not exist, `cd` fails and no `boot.sh` runs. When EVE has booted, open the management URL you configured for its first adapter. This guide does not assume any address or port for it.
+
 On the Containerlab machine, find the interface with the MAC you wrote down.
 
 ```bash

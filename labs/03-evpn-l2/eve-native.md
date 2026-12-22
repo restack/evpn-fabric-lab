@@ -2,7 +2,7 @@
 
 How does the Lab 03 fabric behave when every router and host is an EVE-NG Docker node?
 
-This page builds the Lab 03 fabric inside one EVE-NG VM and repeats the third-VTEP experiment there. The normal path imports a packaged topology ZIP and restores each node with the packaged `restore.py`. Read [Lab 03 on EVE-NG](eve-ng.md) first for the hybrid experiment. Section numbers refer to the [EVE-NG Professional Cookbook 7.4](https://www.eve-ng.net/wp-content/uploads/2026/06/EVE-PE-BOOK-7.4-2026.pdf).
+This page builds the Lab 03 fabric inside one EVE-NG VM and repeats the third-VTEP experiment there. Start that VM as in [Start the EVE VM](eve-ng.md#start-the-eve-vm). This lab needs no second adapter on the EVE VM. The normal path imports a packaged topology ZIP and restores each node with the packaged `restore.py`. Read [Lab 03 on EVE-NG](eve-ng.md) first for the hybrid experiment. Section numbers refer to the [EVE-NG Professional Cookbook 7.4](https://www.eve-ng.net/wp-content/uploads/2026/06/EVE-PE-BOOK-7.4-2026.pdf).
 
 Only one combination was tested. That is EVE-NG 7.4.0-2 Freemium with its kernel `7.1.1-eve-ksm+` and Docker 29.5.2, the pinned images `evpn-fabric-lab/frr:10.7.1-1` and `evpn-fabric-lab/host:0.15-1`, and EVE's admin pod 0. Two sets of runs stand behind this page, and the [native EVE record](../../docs/integration-results.md#lab-03-native-eve-runs) keeps them apart.
 
