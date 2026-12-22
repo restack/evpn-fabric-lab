@@ -250,3 +250,5 @@ After a failed repair, run `make collect`, then `make down`, and start a fresh r
 The duplicate MAC comparison is optional. It gives both hosts one MAC, so this walkthrough does not run it. [One disposable run](../../docs/compatibility.md#duplicate-mac-observation) recorded FRR's detection on the pinned build.
 
 `make test-integration` records `cold-imet.json` for both leaves before the first host frame. It also runs a [third-VTEP test](../../tests/integration/test_imet_join.py). Leaf3 brings `vx0` up and then down. Leaf1 and leaf2 add and remove its Type 3 route and flood row without a configuration change. The test saves `join.json` in its run directory.
+
+To repeat the attached-MAC and third-VTEP experiments with EVE-NG Freemium, see [Lab 03 on EVE-NG](eve-ng.md).
