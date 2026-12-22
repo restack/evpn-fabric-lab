@@ -1,12 +1,14 @@
 ---
+import FabricFigure from '../components/FabricFigure.astro';
 import LabBrief from '../components/LabBrief.astro';
 import PrevNext from '../components/PrevNext.astro';
 import type { RailItem } from '../components/Rail.astro';
 import DocLayout from '../layouts/DocLayout.astro';
 import { STAGES } from '../lib/catalog.ts';
 import { model } from '../lib/content.ts';
+import { lab01Run } from '../lib/fabric.ts';
 import { sourceUrl } from '../lib/repo.ts';
-import { docRoute } from '../lib/routes.ts';
+import { README, docRoute } from '../lib/routes.ts';
 import { EVE_DOWNLOADS, EVE_DOWNLOAD_DOC, downloadPath } from '../lib/downloads.ts';
 import { labLabel, withoutLabPrefix } from '../lib/search.ts';
 
@@ -95,6 +97,9 @@ if (lab) {
 }
 
 const description = isLabGuide ? `${lab!.question} ${lab!.summary}` : doc.intro || doc.title;
+
+const lab01 = isLabGuide && lab!.id === '01-l3-clos' ? lab01Run() : null;
+const cut = lab01 && { run: lab01.run, down: lab01.windows[1], repair: lab01.windows[2] };
 ---
 <DocLayout title={title} description={description.slice(0, 300)} section={section} headings={doc.headings} rail={rail}>
   <header class="page-head" slot="head">
@@ -116,6 +121,17 @@ const description = isLabGuide ? `${lab!.question} ${lab!.summary}` : doc.intro 
   </header>
 
   {isLabGuide && <LabBrief lab={lab!} />}
+
+  {cut && (
+    <section class="recorded-cut" aria-label="One recorded uplink cut">
+      <p>
+        In run <code>{cut.run}</code>, leaf1 lost its link to {cut.down.cut!.spine}. All {cut.down.replies} probes during the outage got replies through {cut.down.nextHops[0].spine}.{' '}
+        <a href={m.link('docs/clean-host.md', 'one-uplink-cut')}>{cut.repair.lost} of {cut.repair.sent} probes went unanswered during repair</a>.{' '}
+        <a href={m.link(README, 'follow-one-path')}>Follow one path</a> to repeat it.
+      </p>
+      <FabricFigure />
+    </section>
+  )}
 
   <div class="source-line" id="walkthrough">
     <span>{isLabGuide ? 'Walkthrough' : 'Document'} from</span>
@@ -225,6 +241,21 @@ const description = isLabGuide ? `${lab!.question} ${lab!.summary}` : doc.intro 
 
   .used-in a:hover {
     text-decoration: underline;
+  }
+
+  .recorded-cut {
+    margin-top: 2rem;
+  }
+
+  .recorded-cut p {
+    margin: 0 0 1rem;
+    font-size: var(--restack-font-size-small);
+    line-height: 1.6;
+    color: var(--restack-color-text-secondary);
+  }
+
+  .recorded-cut code {
+    color: var(--restack-color-text);
   }
 
   .source-line {
