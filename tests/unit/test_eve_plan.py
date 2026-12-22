@@ -1,5 +1,6 @@
 import copy
 import difflib
+import hashlib
 import json
 import re
 
@@ -161,19 +162,134 @@ def test_leaf3_peers_both_spines_with_its_reserved_identity_and_no_hosts(plans):
     assert not [name for name in plans["leaf3"] if name.startswith("host") and name not in plans["base"]]
 
 
-def test_plans_are_deterministic_and_replace_only_their_profile_directory(tmp_path):
-    out = tmp_path / "eve" / LAB
-    (out / "leaf3").mkdir(parents=True)
-    (out / "leaf3" / "keep").write_text("other profile")
-    (out / "base" / "stale").mkdir(parents=True)
+@pytest.fixture
+def out(tmp_path, monkeypatch):
+    monkeypatch.setattr(eve_plan, "OUT", tmp_path / "eve")
+    return tmp_path / "eve" / LAB / "base"
 
-    assert eve_plan.main(["--lab", LAB, "--profile", "base", "--out", str(out / "base")]) == 0
-    first = written(out / "base")
-    assert eve_plan.main(["--lab", LAB, "--profile", "base", "--out", str(out / "base")]) == 0
 
-    assert written(out / "base") == first == {name: text.encode() for name, text in eve_plan.plan(LAB, "base").items()}
-    assert written(out / "leaf3") == {"keep": b"other profile"}
-    assert sorted(path.name for path in out.iterdir()) == ["base", "leaf3"]
+def record(files):
+    return {name: hashlib.sha256(data).hexdigest() for name, data in sorted(files.items())}
+
+
+def test_reruns_rewrite_only_the_generated_files_and_keep_everything_else(out):
+    (out / "leaf1").mkdir(parents=True)
+    (out / "sentinel").write_text("operator file")
+    (out / "eve-mapping.md").write_text("| 1 | spine1 | eth1 | e0 |\n")
+    (out / "leaf1" / "notes").write_text("keep")
+    sibling = out.parent / "leaf3" / "keep"
+    sibling.parent.mkdir()
+    sibling.write_text("other profile")
+    expected = {name: text.encode() for name, text in eve_plan.plan(LAB, "base").items()}
+    mine = {"sentinel": b"operator file", "eve-mapping.md": b"| 1 | spine1 | eth1 | e0 |\n", "leaf1/notes": b"keep"}
+
+    assert eve_plan.main(["--lab", LAB]) == 0
+    first = written(out)
+    assert eve_plan.main(["--lab", LAB]) == 0
+
+    assert written(out) == first == {**expected, **mine, eve_plan.RECORD: first[eve_plan.RECORD]}
+    assert json.loads(first[eve_plan.RECORD]) == record(expected)
+    assert sibling.read_text() == "other profile"
+    assert sorted(path.name for path in out.parent.iterdir()) == ["base", "leaf3"]
+
+
+def test_an_edited_wiring_table_blocks_every_write_until_it_is_moved_away(out, capsys):
+    assert eve_plan.main(["--lab", LAB]) == 0
+    wiring = out / eve_plan.WIRING
+    filled = wiring.read_text().replace("| 1 | spine1 | eth1 |  |", "| 1 | spine1 | eth1 | e0 |")
+    assert filled != wiring.read_text()
+    wiring.write_text(filled)
+    (out / "sentinel").write_text("operator file")
+    (out / "spine1" / "frr.conf").write_text("operator edit\n")
+    before = written(out)
+
+    assert eve_plan.main(["--lab", LAB]) == 1
+
+    err = capsys.readouterr().err
+    assert "wiring.md (differs from this plan" in err and "spine1/frr.conf (differs" in err
+    assert written(out) == before
+    wiring.unlink()
+    (out / "spine1" / "frr.conf").unlink()
+    assert eve_plan.main(["--lab", LAB]) == 0
+    assert wiring.read_text() == eve_plan.plan(LAB, "base")[eve_plan.WIRING]
+    assert (out / "sentinel").read_text() == "operator file"
+
+
+def test_a_recorded_older_generation_is_replaced_but_unrecorded_content_is_kept(out, capsys):
+    old = b"ip prefix-list OLD seq 10 permit 10.255.0.1/32\n"
+    (out / "spine1").mkdir(parents=True)
+    (out / "spine1" / "frr.conf").write_bytes(old)
+    (out / eve_plan.RECORD).write_text(json.dumps(record({"spine1/frr.conf": old})))
+    (out / "hosta").mkdir()
+    (out / "hosta" / "bootstrap.sh").write_text("operator script\n")
+
+    assert eve_plan.main(["--lab", LAB]) == 1
+    assert "hosta/bootstrap.sh (differs" in capsys.readouterr().err
+    assert (out / "spine1" / "frr.conf").read_bytes() == old
+
+    (out / "hosta" / "bootstrap.sh").unlink()
+    assert eve_plan.main(["--lab", LAB]) == 0
+    assert (out / "spine1" / "frr.conf").read_text() == eve_plan.plan(LAB, "base")["spine1/frr.conf"]
+
+
+def test_symlinked_destinations_are_refused_and_their_targets_untouched(out, tmp_path, capsys):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "frr.conf").write_text("outside")
+    out.mkdir(parents=True)
+    (out / "leaf1").symlink_to(elsewhere, target_is_directory=True)
+    (out / eve_plan.WIRING).symlink_to(tmp_path / "outside.md")
+
+    assert eve_plan.main(["--lab", LAB]) == 1
+
+    err = capsys.readouterr().err
+    assert "leaf1/frr.conf (not a regular file" in err and "wiring.md (not a regular file" in err
+    assert sorted(path.name for path in elsewhere.iterdir()) == ["frr.conf"]
+    assert (elsewhere / "frr.conf").read_text() == "outside" and not (tmp_path / "outside.md").exists()
+    assert sorted(path.name for path in out.iterdir()) == ["leaf1", "wiring.md"]
+
+
+def test_the_tables_come_from_the_rendered_manifest(plans):
+    manifest = json.loads(plans["base"]["manifest.json"])
+    files = {name: text for name, text in plans["base"].items() if name != eve_plan.WIRING}
+    assert eve_plan.wiring("base", manifest, files, None) == plans["base"][eve_plan.WIRING]
+
+    changed = copy.deepcopy(manifest)
+    changed["nodes"]["hosta"]["mac"] = "02:00:00:00:99:99"
+    changed["links"][0]["mtu"] = 9000
+    rows = section(eve_plan.wiring("base", changed, files, None), "Interfaces")
+    assert ["hosta", "eth1", "1500", "192.168.10.11/24", "10010", "02:00:00:00:99:99", "leaf1 eth3"] in rows
+    assert ["spine1", "eth1", "9000", "10.0.0.0/31", "-", "-", "leaf1 eth1"] in rows
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        (lambda links: links[5].update(a="leaf1", a_if="eth3"), "link 6: leaf1 eth3 is already cabled by link 5"),
+        (lambda links: links[1].update(b="leaf1", b_if="eth1"), "link 2: leaf1 eth1 is already cabled by link 1"),
+        (lambda links: links[0].update(b="leaf9"), "link 1: unknown node 'leaf9'"),
+        (lambda links: links[0].update(b_ip="10.0.0.3"), "not the two ends of a /31"),
+    ],
+    ids=["access-port", "fabric-port", "unknown-node", "split-subnet"],
+)
+def test_the_manifest_cabling_is_checked_before_any_table(plans, change, error):
+    manifest = json.loads(plans["base"]["manifest.json"])
+    change(manifest["links"])
+    with pytest.raises(ValueError, match=re.escape(error)):
+        eve_plan.wiring("base", manifest, plans["base"], None)
+
+
+def test_each_profile_reads_the_inventory_once_and_parses_each_render_once(monkeypatch):
+    calls = []
+    load, parse = render.load_inventory, render.parse_inventory
+    monkeypatch.setattr(render, "load_inventory", lambda: calls.append("load") or load())
+    monkeypatch.setattr(render, "parse_inventory", lambda data, shape: calls.append(len(shape)) or parse(data, shape))
+
+    eve_plan.plan(LAB, "base")
+    assert calls == ["load", 6]
+    calls.clear()
+    eve_plan.plan(LAB, "leaf3")
+    assert calls == ["load", 7, 6]
 
 
 def test_environment_selects_the_lab_and_profile_and_defaults_to_base(tmp_path, monkeypatch):
