@@ -8,8 +8,7 @@ override export EVE_PROFILE := $(value EVE_PROFILE)
 PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 
 .DEFAULT_GOAL := help
-.PHONY: help test-static test-integration build-images preflight render up verify fault collect down site eve-plan eve-export eve-attach eve-check eve-detach
-.PHONY: eve-ce-plan eve-ce-up eve-ce-check
+.PHONY: help test-static test-integration build-images preflight render up verify fault collect down site eve-plan eve-export eve-attach eve-check eve-detach eve-ce-plan eve-ce-up eve-ce-check
 
 help:
 	@echo "targets: test-static test-integration build-images preflight render up verify fault collect down site"
