@@ -1,6 +1,6 @@
 ---
-import FabricFigure from '../components/FabricFigure.astro';
 import LabPath from '../components/LabPath.astro';
+import RouteReplay from '../components/RouteReplay.astro';
 import Base from '../layouts/Base.astro';
 import { model, pinnedStack } from '../lib/content.ts';
 import { README } from '../lib/routes.ts';
@@ -10,23 +10,21 @@ const stack = pinnedStack();
 ---
 <Base
   title="EVPN Fabric Lab"
-  description="Build a spine–leaf EVPN-VXLAN fabric on one Linux machine. Compare the routes FRR learns, the next hops Linux installs and the packets on each link."
+  description="Trace an EVPN route from FRRouting to the Linux forwarding table and the wire. Replay a recorded host, VTEP and external prefix, then build the fabric on one Linux machine."
 >
   <section class="hero" aria-labelledby="hero-title">
     <div class="container hero-grid">
-      <div class="hero-text">
-        <p class="eyebrow"><span class="dot" aria-hidden="true"></span>EVPN-VXLAN on one Linux host</p>
-        <h1 id="hero-title">Which path carries a packet{' '}<span class="soft">when an uplink fails?</span></h1>
-        <p class="lead">
-          Build a spine–leaf fabric with Linux, FRRouting and Containerlab. Compare the routes FRR learns, the next hops Linux installs and the packets you capture on each link.
-        </p>
-        <div class="actions">
-          <a class="button primary lg" href={m.href('/start/')}>Start here</a>
-          <a class="button lg" href={m.href('/labs/')}>Browse the labs</a>
-        </div>
-      </div>
-      <div class="hero-figure">
-        <FabricFigure />
+      <h1 id="hero-title">How does an EVPN route become a forwarded packet?</h1>
+      <p class="lead">
+        Trace a route from FRRouting to the Linux forwarding table and the wire. Add a host, a VTEP or an external prefix, then compare the evidence.
+      </p>
+      <nav class="learn" aria-label="Ways to learn">
+        <a class="button" href={m.href('/start/')}>Start Learning</a>
+        <a class="button" href={m.link('docs/eve-ng.md')}>Explore EVE-NG</a>
+        <a class="button" href={m.link(README, 'read-a-packet')}>Replay a Packet</a>
+      </nav>
+      <div class="stage">
+        <RouteReplay />
       </div>
       <dl class="stack" aria-label="Pinned versions">
         {stack.map((s) => (
@@ -102,62 +100,56 @@ const stack = pinnedStack();
 
   .hero-grid {
     display: grid;
-    grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+    grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas:
-      'text figure'
-      'stack figure';
-    grid-template-rows: auto 1fr;
-    column-gap: clamp(1.75rem, 4vw, 3.5rem);
-    padding-block: clamp(2rem, 4vw, 3.5rem);
-  }
-
-  .hero-text {
-    grid-area: text;
-    padding-top: clamp(0.5rem, 3.5vw, 3.5rem);
-  }
-
-  .hero-figure {
-    grid-area: figure;
-    align-self: start;
+      'title title'
+      'lead learn'
+      'stage stage'
+      'stack stack';
+    column-gap: 2rem;
+    padding-block: clamp(1.25rem, 2.5vw, 2rem) clamp(2rem, 4vw, 3rem);
   }
 
   h1 {
-    margin: 1rem 0 0;
-    font-size: clamp(2.5rem, 5vw, 4rem);
-    line-height: 1.04;
-    letter-spacing: -0.035em;
+    grid-area: title;
+    margin: 0;
+    font-size: clamp(1.75rem, 1rem + 2.4vw, 2.625rem);
+    line-height: 1.1;
+    letter-spacing: -0.03em;
     text-wrap: balance;
   }
 
-  .soft {
-    color: var(--restack-color-text-muted);
-  }
-
   .lead {
-    margin: 1.25rem 0 0;
-    max-width: 34rem;
-    font-size: clamp(1rem, 0.7rem + 0.6vw, 1.125rem);
-    line-height: 1.6;
+    grid-area: lead;
+    margin: 0.75rem 0 0;
+    max-width: 44rem;
+    font-size: clamp(1rem, 0.85rem + 0.3vw, 1.0625rem);
+    line-height: 1.55;
     color: var(--restack-color-text-secondary);
   }
 
-  .actions {
+  .learn {
+    grid-area: learn;
+    align-self: end;
     display: flex;
     flex-wrap: wrap;
-    gap: 0.75rem;
+    gap: 0.5rem;
+  }
+
+  .stage {
+    grid-area: stage;
+    min-width: 0;
     margin-top: 1.5rem;
   }
 
   .stack {
     grid-area: stack;
-    align-self: start;
     display: grid;
     grid-template-columns: repeat(4, max-content);
     gap: 0.75rem clamp(0.75rem, 2vw, 1.75rem);
     margin: 2rem 0 0;
     padding-top: 1.25rem;
     border-top: 1px solid var(--restack-color-border-subtle);
-    max-width: 34rem;
   }
 
   .stack dt {
@@ -279,41 +271,23 @@ const stack = pinnedStack();
     color: var(--restack-color-text-subtle);
   }
 
-  @media (max-width: 919px) {
+  @media (max-width: 959px) {
     .hero-grid {
       grid-template-columns: minmax(0, 1fr);
-      grid-template-areas: 'text' 'figure' 'stack';
-      grid-template-rows: auto;
+      grid-template-areas: 'title' 'lead' 'stage' 'learn' 'stack';
       max-width: calc(43rem + 2 * var(--gutter));
-      padding-block: 1.75rem 2.5rem;
     }
 
-    .hero-text {
-      padding-top: 0;
-    }
-
-    h1 {
-      margin-top: 0.75rem;
-      font-size: clamp(2.25rem, 1rem + 5vw, 3.25rem);
-      line-height: 1.06;
-    }
-
-    .lead {
-      margin-top: 1rem;
-      line-height: 1.5;
-    }
-
-    .actions {
+    .stage {
       margin-top: 1.25rem;
     }
 
-    .hero-figure {
+    .learn {
       margin-top: 1.75rem;
     }
 
     .stack {
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      max-width: none;
       margin-top: 1.75rem;
     }
   }

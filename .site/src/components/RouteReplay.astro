@@ -1,0 +1,501 @@
+---
+import ReplayTopology from './ReplayTopology.astro';
+import { model } from '../lib/content.ts';
+import { sourceUrl } from '../lib/repo.ts';
+import { moments, replays, type Layer, type Mark, type Source } from '../lib/replay.ts';
+import { INITIAL, stateKey } from '../lib/replay-state.ts';
+
+const m = model(import.meta.env.BASE_URL);
+const all = replays();
+const states = moments();
+const initial = stateKey(INITIAL);
+const href = (s: Source) => (s.file.endsWith('.md') ? m.link(s.file, s.anchor) : sourceUrl(s.file));
+const off = (keys: string[]) => (keys.includes(initial) ? undefined : 'off');
+const keysOf = (id: string) => states.filter((s) => s.replay.id === id).map((s) => s.key);
+
+const MARK: Record<Mark, string> = {
+  before: 'Before',
+  added: 'Added',
+  removed: 'Removed',
+  changed: 'Changed',
+  kept: 'Same',
+  accepted: 'Accepted',
+  blocked: 'Blocked',
+  seen: 'Seen',
+};
+const LAYERS: [Layer, string][] = [
+  ['FRR', 'FRRouting'],
+  ['Linux', 'Linux'],
+  ['Wire', 'Wire'],
+];
+---
+<div class="replay" data-replay data-state={initial}>
+  <div class="controls">
+    <p class="label" id="replay-label">Replay a recorded change</p>
+    <div class="group" role="group" aria-labelledby="replay-label">
+      {all.map((r) => (
+        <button type="button" class="act" data-add={r.id} data-default={r.id === INITIAL.replay ? '' : undefined} aria-pressed="false">
+          {r.add}
+        </button>
+      ))}
+    </div>
+    <div class="group undo" role="group" aria-label="Undo the change">
+      {all.map((r) => (
+        <button type="button" class:list={['act', 'quiet', off(keysOf(r.id))]} data-leave data-in={keysOf(r.id).join(' ')} aria-pressed="false" disabled>
+          {r.leave}
+        </button>
+      ))}
+      <button type="button" class="act quiet" data-reset disabled>Reset</button>
+    </div>
+  </div>
+
+  <div class="topo-area">
+    <ReplayTopology replays={all} initial={initial} />
+  </div>
+
+  {states.map(({ key, replay, moment }) => (
+    <div class:list={['panel', off([key])]} data-in={key} data-announce={`${moment.title}. ${moment.status}`}>
+      <div class="result">
+        <h2>{moment.title}</h2>
+        <p class="status">{moment.status}</p>
+        <p class="meta">
+          Recorded {replay.date} in {replay.lab},{' '}
+          {replay.run ? <>run <code>{replay.run}</code></> : replay.trial} at <code>{replay.revision}</code>
+        </p>
+      </div>
+      <div class="evidence">
+        {LAYERS.map(([layer, name]) => {
+          const rows = moment.rows.filter((row) => row.layer === layer);
+          return (
+            rows.length > 0 && (
+              <div class="layer">
+                <h3>{name}</h3>
+                <ul>
+                  {rows.map((row) => (
+                    <li data-mark={row.mark}>
+                      <span class="mark">{MARK[row.mark]}</span>
+                      <span class="line">
+                        <span class="what">{row.what}</span>
+                        <span class="value">
+                          {row.was && (
+                            <>
+                              <s>{row.was}</s>
+                              <span class="sr-only"> became </span>
+                              <span class="arrow" aria-hidden="true">→</span>{' '}
+                            </>
+                          )}
+                          <code>{row.value}</code>
+                        </span>
+                      </span>
+                      {row.detail && <span class="detail">{row.detail}</span>}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )
+          );
+        })}
+        <p class="check">{moment.check}</p>
+        <p class="sources">
+          <a href={href(moment.guide)}>{moment.guide.label}</a>
+          <a href={href(replay.record)}>{replay.record.label}</a>
+          {moment.files.map((f) => <a class="file" href={href(f)}>{f.label}</a>)}
+        </p>
+      </div>
+    </div>
+  ))}
+
+  <p class="sr-only" role="status" data-live></p>
+
+  <noscript>
+    <style is:inline>
+      [data-replay] { display: block !important; }
+      [data-replay] .controls { display: none !important; }
+      [data-replay] .panel { display: block !important; margin-top: 2rem; }
+    </style>
+  </noscript>
+</div>
+
+<script>
+  import { INITIAL, isPressed, next, stateKey, type ReplayAction, type ReplayId, type ReplayState } from '../lib/replay-state.ts';
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-replay]')) {
+    let state: ReplayState = INITIAL;
+    const adds = [...root.querySelectorAll<HTMLButtonElement>('[data-add]')];
+    const leaves = [...root.querySelectorAll<HTMLButtonElement>('[data-leave]')];
+    const reset = root.querySelector<HTMLButtonElement>('[data-reset]')!;
+    const live = root.querySelector<HTMLElement>('[data-live]')!;
+
+    const show = () => {
+      const key = stateKey(state);
+      root.dataset.state = key;
+      for (const el of root.querySelectorAll<HTMLElement | SVGElement>('[data-in]')) {
+        el.classList.toggle('off', !el.dataset.in!.split(' ').includes(key));
+      }
+      for (const b of adds) b.setAttribute('aria-pressed', String(isPressed(state, b.dataset.add as ReplayId)));
+      for (const b of leaves) {
+        b.disabled = state.phase !== 'active';
+        b.setAttribute('aria-pressed', String(state.phase === 'removed'));
+      }
+      reset.disabled = key === stateKey(INITIAL);
+      live.textContent = root.querySelector<HTMLElement>(`.panel[data-in="${key}"]`)?.dataset.announce ?? '';
+    };
+
+    const act = (action: ReplayAction) => {
+      state = next(state, action);
+      show();
+    };
+
+    root.addEventListener('click', (event) => {
+      const button = (event.target as Element).closest<HTMLButtonElement>('button');
+      if (!button || button.disabled) return;
+      if (button.dataset.add) act({ type: 'add', replay: button.dataset.add as ReplayId });
+      else if (button.hasAttribute('data-leave')) {
+        act({ type: 'leave' });
+        adds.find((b) => b.dataset.add === state.replay)?.focus({ preventScroll: true });
+      } else if (button.hasAttribute('data-reset')) {
+        act({ type: 'reset' });
+        adds[0].focus();
+      }
+    });
+  }
+</script>
+
+<style>
+  .replay {
+    display: grid;
+    grid-template-columns: minmax(0, 1.06fr) minmax(0, 1fr);
+    grid-template-areas:
+      'controls controls'
+      'topo result'
+      'topo evidence';
+    grid-template-rows: auto auto 1fr;
+    column-gap: clamp(1.5rem, 3vw, 2.75rem);
+  }
+
+  .off {
+    display: none !important;
+  }
+
+  .controls {
+    grid-area: controls;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.625rem 0.75rem;
+    margin-bottom: 1.25rem;
+  }
+
+  .label {
+    margin: 0 0.25rem 0 0;
+    font-size: var(--restack-font-size-small);
+    color: var(--restack-color-text-secondary);
+  }
+
+  .group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .undo {
+    margin-left: auto;
+  }
+
+  .act {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 2.5rem;
+    padding: 0.5rem 0.875rem;
+    border: 1px solid var(--restack-color-border-strong);
+    border-radius: var(--restack-radius-md);
+    background: var(--restack-color-surface-raised);
+    color: var(--restack-color-text);
+    font: 600 var(--restack-font-size-small) / 1.2 var(--restack-font-family-sans);
+    cursor: pointer;
+    transition:
+      background var(--restack-duration-fast) var(--restack-easing-standard),
+      border-color var(--restack-duration-fast) var(--restack-easing-standard);
+  }
+
+  .act[aria-pressed]::before {
+    content: '';
+    flex: none;
+    width: 0.5rem;
+    height: 0.5rem;
+    border: 1.5px solid currentColor;
+    border-radius: 2px;
+  }
+
+  .act[aria-pressed='true']::before {
+    background: currentColor;
+  }
+
+  .act:hover:not(:disabled) {
+    background: var(--restack-color-surface-hover);
+    border-color: var(--restack-color-text-subtle);
+  }
+
+  .act:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  .act[aria-pressed='true'],
+  .act[aria-pressed='true']:hover {
+    background: var(--restack-color-primary-surface);
+    border-color: var(--restack-color-primary);
+    color: var(--restack-color-primary-strong);
+  }
+
+  .replay[data-state='host-before'] .act[data-default] {
+    background: var(--restack-color-primary);
+    border-color: var(--restack-color-primary);
+    color: var(--restack-color-on-primary);
+  }
+
+  .replay[data-state='host-before'] .act[data-default]:hover {
+    background: var(--restack-color-primary-hover);
+  }
+
+  .act.quiet {
+    background: transparent;
+  }
+
+  .act:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .topo-area {
+    grid-area: topo;
+    min-width: 0;
+  }
+
+  .panel {
+    display: contents;
+  }
+
+  .result {
+    grid-area: result;
+  }
+
+  h2 {
+    margin: 0;
+    font-size: var(--restack-font-size-heading);
+    letter-spacing: var(--restack-letter-spacing-snug);
+  }
+
+  .status {
+    margin: 0.375rem 0 0;
+    line-height: 1.5;
+    color: var(--restack-color-text);
+  }
+
+  .meta {
+    margin: 0.5rem 0 0;
+    font-size: var(--restack-font-size-caption);
+    color: var(--restack-color-text-muted);
+  }
+
+  .meta code {
+    color: var(--restack-color-text-secondary);
+  }
+
+  .evidence {
+    grid-area: evidence;
+    min-width: 0;
+    margin-top: 1rem;
+  }
+
+  .layer + .layer {
+    margin-top: 0.625rem;
+  }
+
+  h3 {
+    margin: 0 0 0.25rem;
+    font-family: var(--restack-font-family-mono);
+    font-size: var(--restack-font-size-micro);
+    font-weight: 500;
+    letter-spacing: var(--restack-letter-spacing-caps);
+    text-transform: uppercase;
+    color: var(--restack-color-text-muted);
+  }
+
+  ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  li {
+    display: grid;
+    grid-template-columns: 4.75rem minmax(0, 1fr);
+    column-gap: 0.75rem;
+    align-items: baseline;
+    padding: 0.375rem 0;
+    border-top: 1px solid var(--restack-color-border-subtle);
+  }
+
+  .mark {
+    grid-row: span 2;
+    justify-self: start;
+    padding: 0 0.3125rem;
+    border: 1px solid currentColor;
+    border-radius: var(--restack-radius-sm);
+    font-family: var(--restack-font-family-mono);
+    font-size: var(--restack-font-size-micro);
+    font-weight: 500;
+    line-height: 1.6;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--restack-color-text-muted);
+  }
+
+  [data-mark='added'] .mark,
+  [data-mark='accepted'] .mark {
+    color: var(--restack-color-primary-strong);
+  }
+
+  [data-mark='removed'] .mark,
+  [data-mark='blocked'] .mark {
+    color: var(--restack-color-danger);
+  }
+
+  [data-mark='changed'] .mark {
+    color: var(--restack-color-warning);
+  }
+
+  [data-mark='seen'] .mark {
+    color: var(--restack-color-info);
+  }
+
+  .line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 0.5rem;
+    min-width: 0;
+  }
+
+  .what {
+    font-size: var(--restack-font-size-small);
+    color: var(--restack-color-text-secondary);
+  }
+
+  .value {
+    min-width: 0;
+    font-size: var(--restack-font-size-small);
+    overflow-wrap: anywhere;
+  }
+
+  .value code {
+    color: var(--restack-color-text-strong);
+  }
+
+  s {
+    color: var(--restack-color-text-subtle);
+    text-decoration-color: color-mix(in srgb, var(--restack-color-text-subtle) 70%, transparent);
+  }
+
+  .arrow {
+    color: var(--restack-color-text-muted);
+  }
+
+  [data-mark='removed'] .value code {
+    color: var(--restack-color-text-secondary);
+    text-decoration: line-through;
+    text-decoration-color: color-mix(in srgb, var(--restack-color-danger) 70%, transparent);
+  }
+
+  .detail {
+    grid-column: 2;
+    font-family: var(--restack-font-family-mono);
+    font-size: var(--restack-font-size-caption);
+    color: var(--restack-color-text-muted);
+    overflow-wrap: anywhere;
+  }
+
+  .check {
+    margin: 0.625rem 0 0;
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--restack-color-border-subtle);
+    font-size: var(--restack-font-size-caption);
+    color: var(--restack-color-text-secondary);
+  }
+
+  .sources {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1rem;
+    margin: 0.375rem 0 0;
+    font-size: var(--restack-font-size-caption);
+  }
+
+  .sources .file {
+    font-family: var(--restack-font-family-mono);
+  }
+
+  @media (max-width: 959px) {
+    .replay {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas: 'controls' 'result' 'topo' 'evidence';
+      grid-template-rows: auto;
+    }
+
+    .result {
+      margin-bottom: 1rem;
+    }
+
+    .undo {
+      margin-left: 0;
+    }
+  }
+
+  @media (max-width: 480px) {
+    .controls {
+      gap: 0.5rem;
+      margin-bottom: 1rem;
+    }
+
+    .label {
+      flex-basis: 100%;
+    }
+
+    .group .act {
+      flex: 1 1 auto;
+      justify-content: center;
+      min-height: 2.75rem;
+    }
+
+    li {
+      grid-template-columns: auto minmax(0, 1fr);
+      column-gap: 0.5rem;
+    }
+
+    .mark {
+      grid-row: auto;
+    }
+
+    h3,
+    .mark {
+      font-size: var(--restack-font-size-caption);
+    }
+
+    .meta,
+    .detail,
+    .check,
+    .sources {
+      font-size: 0.8125rem;
+    }
+
+    .line {
+      display: contents;
+    }
+
+    .value,
+    .detail {
+      grid-column: 1 / -1;
+    }
+  }
+</style>
