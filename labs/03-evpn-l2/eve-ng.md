@@ -233,7 +233,9 @@ make down
 
 `make eve-detach` deletes only the recorded pair. It then saves `$run/eve/detached.json`. On both leaves, the Type 3 routes and flood lists must match the baseline, and the VPCS MAC must be gone from the FDB, from Zebra and from every EVPN route. Leaf1's Type 2 table can still list hosta and hostb, but only while leaf2 and leaf1 still have their MACs learned. A host MAC that ages out withdraws its route, and that is not a failure. Detaching does not need the VPCS, so it also works after a failed or skipped check.
 
-`make verify` and `make fault` refuse a run while its EVE link is attached. After a detach, `make eve-attach` also requires a new passing `make verify`. `make collect` and `make down` work as in the [Lab 03 cleanup](README.md#read-the-evidence-and-clean-up).
+`make verify` and `make fault` refuse a run while its EVE link is attached. After a detach, `make eve-attach` also requires a new passing `make verify`. Keep the order above to prove the MAC withdrawal before [cleaning up](README.md#read-the-evidence-and-clean-up).
+
+If you need to end the run with the link still attached, stop the VPCS and run `make collect`, then `make down`. When the recorded pair is present, `make down` checks ownership and removes the pair before destroying the lab. It checks the host port again after destroy. This shortcut skips the withdrawal and baseline checks.
 
 ## Recover from a failed step
 
@@ -241,7 +243,7 @@ make down
 - **`eve-attach` stopped at the host port's IPv6.** The pair exists but `eth4` is not in `br0`. Run `make eve-detach`, then `sudo -v` and `make eve-attach`.
 - **`eve-check` failed.** The run stays attached. `$run/eve/attached.json` lists each failed check by ID and node. Fix the cause, such as a silent VPCS or a mistyped MAC, and run the check again. After a pass, a different MAC needs a detach first.
 - **`another EVE command is using br-efl`.** Another EVE command holds the bridge lock. Wait for it to finish.
-- **`ambiguous`, or `not the recorded pair`.** `$run/eve/state.json` records the last state and its history. `make eve-detach` deletes a link only when it can prove the pair. The running leaf2 must be the container `eve-attach` recorded. Both ends must still have the recorded interface indexes, peer indexes and MACs, and the host port must still be on `br-efl`. Inspect both ends.
+- **`ambiguous`, or `not the recorded pair`.** `$run/eve/state.json` records the last state and its history. Both `make eve-detach` and `make down` require the recorded leaf2 container ID, both interface indexes, reciprocal peer indexes, both MACs and the original `br-efl` membership before deleting a pair. If the proof fails, `make down` stops before destroying the lab. Inspect both ends while leaf2 is running.
 
 ```bash
 ip -d link show dev "v$RUN_ID"
@@ -249,7 +251,9 @@ docker exec "$leaf2" ip -d link show dev eth4
 python3 -m json.tool "$run/eve/state.json"
 ```
 
-If you cannot prove which run owns an interface, leave it in place. Run `make collect`, then `make down`. Only when both `v$RUN_ID` and leaf2 `eth4` are absent, run `make eve-detach` to record the cleanup. Removing leaf2's container also deletes its end of the veth pair, which takes the host port with it. Never delete `br-efl`, `EVE_NIC` or a port that a different `RUN_ID` recorded.
+If ownership is unclear, leave both ends alone. Collect evidence and check who owns the port. If you can restore the original pair, retry `make eve-detach`. If both ends are already gone, retry `make down LAB=03-evpn-l2 RUN_ID="$RUN_ID"` to finish cleanup.
+
+If `v$RUN_ID` is still present after destroy or the host check fails, the run records `failed` and the attachment records `ambiguous`. Inspect `$run/eve/` and the host before retrying the same `RUN_ID`. A matching name alone never authorizes deletion. Leave `br-efl`, `EVE_NIC` and other runs' ports in place.
 
 ## Add a VTEP inside EVE
 
