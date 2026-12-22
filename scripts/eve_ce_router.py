@@ -145,7 +145,7 @@ def load(directory: Path) -> Ce:
     ce.node.frr = sealed(f"{NAME}/frr.conf")
     same(f"{NAME}/frr.conf", ce.node.frr, [*frr, ""])
     ce.node.script = "\n".join([*base.HEAD, *linux, ""]).encode()
-    ce.node.keys = list(dict.fromkeys(frr))
+    ce.node.view = base.effective(ce.node.frr.decode(), ce.peer)
     return ce
 
 
@@ -199,17 +199,13 @@ def precheck(eve: Eve, ce: Ce, lab_id: str, mode: str) -> str:
             raise Stop(f"{NAME} is not freshly started ({'; '.join(dirty)}). In EVE stop and start {NAME} only, which keeps its "
                        "container and saved FRR configuration, then rerun")
     base.daemons(eve, node)
-    config = base.running(eve, node)
-    bgp = sorted(line for line in config if line.startswith("router bgp"))
-    missing = [key for key in node.keys if key not in config]
-    if mode == "full" and bgp:
-        raise Stop(f"{NAME} FRR already has `{bgp[0]}`, so this is not a fresh lab; after a stop/start use --mode linux")
-    if mode != "full" and (missing or bgp != [f"router bgp {ce.asn}"]):
-        found = f"lacks `{missing[0].strip()}`" if missing else f"has {bgp}"
-        raise Stop(f"{NAME} FRR {found} from the plan; --mode {mode} needs the configuration --mode full saved, and a fresh "
-                   "lab needs --mode full")
+    config = base.running(eve, node, ce.peer)
+    if mode == "full" and config["router bgp"]:
+        raise Stop(f"{NAME} FRR already has `{config['router bgp'][0]}`, so this is not a fresh lab; after a stop/start use "
+                   "--mode linux")
     version = frr_version(eve.exec(node, "vtysh", "-c", "show version"))
-    return f"image {ce.image} {image} FRR {version}"
+    print(f"checked lab {lab_id} pod 0: {EVE_ID} {NAME} {node.container[:12]} image {ce.image} {image} FRR {version}")
+    return base.drift(node, config) if mode != "full" else ""
 
 
 def linux_state(eve: Eve, ce: Ce) -> None:
@@ -307,15 +303,22 @@ def restore(directory: Path, lab_id: str, mode: str, check_only: bool, eve: Eve)
     ce = load(directory)
     node = ce.node
     print(f"plan {LAB} {NAME}: files match {base.RECORD}")
-    evidence = precheck(eve, ce, lab_id, mode)
-    print(f"checked lab {lab_id} pod 0: {EVE_ID} {NAME} {node.container[:12]} {evidence}")
+    problem = precheck(eve, ce, lab_id, mode)
+    if problem and (mode != "verify" or check_only):
+        raise Stop(f"{problem}. --mode {mode} needs the configuration --mode full saved, and a fresh lab needs --mode full")
     if check_only:
         print(f"check only: ready for --mode {mode}; nothing was changed")
         return
     if mode == "verify":
+        if problem:
+            print(f"policy {NAME}: {problem}", file=sys.stderr)
+        else:
+            print(f"policy {NAME}: SEND, RETURN and BGP configuration match the plan")
         verify(eve, ce)
-        print(f"verify {NAME}: BGP to {ce.border} {ce.peer} AS {ce.peer_asn} Established, advertises exactly "
+        print(f"routing {NAME}: BGP to {ce.border} {ce.peer} AS {ce.peer_asn} Established, advertises exactly "
               f"{' and '.join(sorted(ce.prefixes))}, best {ce.returned} via {ce.peer} installed on {ce.port}; nothing was changed")
+        if problem:
+            raise Stop("Routing matches the plan but the CE configuration does not")
         return
     if mode == "full":
         if eve.exec(node, "tee", base.STAGED, data=node.frr) != node.frr.decode(errors="replace"):
@@ -332,10 +335,9 @@ def restore(directory: Path, lab_id: str, mode: str, check_only: bool, eve: Eve)
         if "saved to /etc/frr/" not in base.vtysh(eve, node, "-c", "write memory"):
             raise Stop(f"{NAME}: `write memory` did not report a saved configuration")
         base.daemons(eve, node)
-        config = base.running(eve, node)
-        missing = [key for key in node.keys if key not in config]
-        if missing:
-            raise Stop(f"{NAME} FRR lacks `{missing[0].strip()}` after vtysh -f")
+        problem = base.drift(node, base.running(eve, node, ce.peer))
+        if problem:
+            raise Stop(f"after vtysh -f, {problem}")
         print(f"frr {NAME}: applied, saved, one daemon each")
     print(f"restore --mode {mode} of lab {lab_id} ({NAME}) done; this checked node state only, not the BGP session; once "
           f"{ce.border} is up and hosta primed, run --mode verify")
@@ -346,7 +348,7 @@ def main(argv: list[str] | None = None, run=base.call) -> int:
                                      f"EVE node {EVE_ID} of one EVE lab in pod 0.")
     parser.add_argument("--lab-id", required=True, help="the EVE lab UUID, lowercase, exactly as EVE shows it")
     parser.add_argument("--mode", required=True, choices=("full", "linux", "verify"),
-                        help="full on a fresh lab, linux after a stop/start of a lab restored with full, verify to read BGP only")
+                        help="full on a fresh lab, linux after a stop/start of a lab restored with full, verify to read the CE policy and routing state")
     parser.add_argument("--check", action="store_true", help="run only the read-only checks")
     args = parser.parse_args(argv)
     try:

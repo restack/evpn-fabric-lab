@@ -4,9 +4,10 @@ from ipaddress import ip_network
 from pathlib import Path
 from typing import NamedTuple
 
+from scripts.eve_restore import sections
 from scripts.lab import now, write_json
 from scripts.runtime import LABS, handle_termination
-from scripts.verify_ce import APPROVED, EXPORT, Handoff, _handoff, _tree
+from scripts.verify_ce import APPROVED, EXPORT, Handoff, _handoff
 
 DIRECTORY = "export-filter"
 WIDENED = "WIDENED-IN"
@@ -78,7 +79,7 @@ def observe(p: Plan, outputs: dict[str, str]) -> dict:
 
 
 def check_policy(p: Plan, config: str) -> None:
-    tree, border = _tree(config), p.ext.border.node
+    tree, border = sections(config), p.ext.border.node
     if any(line.startswith(f"ip prefix-list {WIDENED} ") for line in tree.get((), [])):
         raise RuntimeError(f"{border} already has prefix-list {WIDENED}; refusing to change it")
     restored = {UNICAST: p.edits["restore-ingress"][2], EVPN: p.edits["restore-export"][3]}

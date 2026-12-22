@@ -32,7 +32,9 @@ The drawing follows hosta's traffic. Both spines and the second access leaf are 
 
 ## Build the CE files and start the fabric
 
-On the Containerlab machine, from the repository root, create a portable copy of the CE plan. The generated directory includes the case B manifest, ce1's files, two Python files and a checksum record. Use only files you built or trust.
+From the repository root on the Containerlab machine, build the CE plan. Regenerate and transfer all six files together when upgrading. The new `router.py` needs the image tag in `manifest.json`. Use only files you built or trust.
+
+`make eve-ce-plan` records the image selected for border1 from `FRR_IMAGE` in `versions.env` as `nodes.ce1.image`. Both `make eve-ce-plan` and `make eve-ce-up` require the tested tag `evpn-fabric-lab/frr:10.7.1-1`. If you changed it, restore the pin and run `make build-images` before continuing.
 
 ```bash
 export LAB=04-irb-external RUN_ID="ce$(date +%s)"
@@ -60,7 +62,7 @@ If your sudo policy needs a password, run `sudo -v` in the same interactive term
 make eve-ce-up EVE_NIC="${EVE_NIC:?set the dedicated data adapter first}"
 ```
 
-This command omits the local ce1 and its cable before deployment. Once the seven containers are ready, it connects `border1 eth3` to `br-efl` through `v$RUN_ID`, sets MTU 1500 and puts the port in `tenant-a`. The regular `make up` still creates a local ce1. Do not run both for this experiment.
+This command deploys seven containers and checks border1's running image before creating the cable. It connects `border1 eth3` to `br-efl` through `v$RUN_ID`, sets MTU 1500 and puts the port in `tenant-a`. The regular `make up` still creates a local ce1. Run only one version at a time.
 
 ## Start ce1 and apply its configuration
 
@@ -86,7 +88,9 @@ python3 router.py --lab-id "${lab_id:?}" --mode full --check &&
   python3 router.py --lab-id "$lab_id" --mode full
 ```
 
-The first command only reads state. The second sets the Linux addresses and MAC, loads the CE policy into the already running FRR daemons and saves it. The helper checks the image, node, ports, daemon counts and files. A successful restore tells you the node has its configuration. Traffic and BGP still need checking.
+The first command checks the plan, container, ports and daemons without changing them. The second sets the Linux addresses and MAC, loads the CE policy into the running FRR daemons and saves it.
+
+Compare `artifacts/$LAB/$RUN_ID/eve-ce/image.json` on the Containerlab host with the `checked lab` line on EVE. Keep both records with your results. Each shows the tag, local image ID and FRR version. Each Docker engine must resolve the planned tag to the image ID its own container runs. IDs may differ between engines even after an image transfer.
 
 ## Check both sides of the handoff
 
@@ -129,7 +133,9 @@ On the **EVE VM**, return to the setup directory and run the read-only CE check.
 python3 router.py --lab-id "${lab_id:?}" --mode verify
 ```
 
-This checks the neighbor MAC, IPv4 session, both local prefixes and advertisements, and the learned, selected and installed route to hosta. A pass means the CE has `192.168.10.11/32` via `10.1.0.0` on `eth1`. If the peer is still converging, wait and repeat the read-only check.
+Read the `policy ce1` and `routing ce1` results separately. Policy checks cover the ordered `SEND` and `RETURN` rules, their directions, the IPv4 networks and the BGP neighbor. Renumbering rules without changing their order is harmless. An extra permit fails the check even when no additional route has arrived.
+
+Routing checks cover the neighbor MAC, IPv4 session, both advertisements and the return route. Look for `192.168.10.11/32` via `10.1.0.0` on `eth1` in the BGP, Zebra and Linux tables. If the peer is still converging, wait and repeat `--mode verify`. Adding `--check` runs only the preflight checks.
 
 To see the other end of the link, start a capture on ce1's `eth1` in the EVE shell. Then repeat `make eve-ce-check` on the Containerlab machine. The capture stops after 60 seconds.
 
@@ -138,7 +144,9 @@ efl_docker exec "${lab_id:?}-0-1" timeout -s INT 60 tcpdump -nnei eth1 -s 0 \
   'icmp and (host 203.0.113.1 or host 198.51.100.1)'
 ```
 
-Look for three requests from `192.168.10.11` to `203.0.113.1` and three replies. The EVE capture is separate from the automated fabric check. On the Containerlab machine, see `artifacts/$LAB/$RUN_ID/results.json` for the event and `eve-ce/` under that run for command output, checks and captures.
+Look for three requests from `192.168.10.11` to `203.0.113.1` and three replies. The EVE capture is separate from the fabric check. On the Containerlab machine, see `artifacts/$LAB/$RUN_ID/results.json` for the event and `eve-ce/` under that run for command output, checks and captures.
+
+The automatic border1 capture keeps the first 256 bytes of each frame. For a byte comparison, record both ends during the same check with `tcpdump -s 0 -w` on ce1 `eth1` and border1 `eth3`. Compare the Ethernet frames without the capture timestamps. See the [verification results](../../docs/integration-results.md#eve-verification-for-v031).
 
 To compare the two full-length recordings from the [first run](../../docs/integration-results.md#lab-04-external-ce-in-eve-ng) without either VM, run this from the repository root with the project Python environment active.
 
@@ -157,7 +165,7 @@ python3 router.py --lab-id "${lab_id:?}" --mode linux --check &&
   python3 router.py --lab-id "$lab_id" --mode linux
 ```
 
-Repeat `make eve-ce-check` on the Containerlab machine and `--mode verify` on EVE. Use `full` only on a new, unconfigured node. If the helper reports a partial FRR apply, stop that lab, keep it for inspection and start a fresh one with its own UUID.
+The restart check compares the saved policy with the plan before applying addresses. On a mismatch, inspect the reported section and restore the intended policy first. Once `linux` succeeds, repeat `make eve-ce-check` on the Containerlab machine and `--mode verify` on EVE. Use `full` only on a new, unconfigured node. If the helper reports a partial FRR apply, stop that lab, keep it for inspection and start a fresh one with its own UUID.
 
 ## Collect and clean up
 

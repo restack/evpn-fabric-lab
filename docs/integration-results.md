@@ -302,14 +302,7 @@ These runs have four limits. A scratch helper and EVE's REST API ran each step, 
 
 ### Packaged trial at 1d17ef3
 
-On 2026-12-22, the packaged trial imported the exported ZIPs, unpacked the setup TARs and ran the packaged `restore.py` on EVE. A fresh `make eve-export` at `1d17ef3` reproduces these hashes, and the guide gates the TAR unpack on them.
-
-| File | SHA-256 |
-| --- | --- |
-| `efl-native-base.zip` | `25f42ea533f8a003244563925144dd8a46f41aaf007271976ba8546ff7beb2cd` |
-| `efl-native-base-setup.tar` | `a8e6f58ae2149b9a63f734b1d456d0684d0ae637ebe786ffb42458a545fe1888` |
-| `efl-native-leaf3.zip` | `6a2a5470854ec5efe74bb192fd19b7a071533b6e1f7163d39c10207540caa4e8` |
-| `efl-native-leaf3-setup.tar` | `0ab0d5fccec752af09a922c116683e6147cf20d24f83f44419a13b6e938c4366` |
+On 2026-12-22, the packaged trial imported the exported ZIPs, unpacked the setup TARs and ran the packaged `restore.py` on EVE. See the [original hashes](https://github.com/restack/evpn-fabric-lab/blob/v0.3.0/docs/integration-results.md#packaged-trial-at-1d17ef3) for `1d17ef3`. For a new run, use the [current setup TARs](#eve-verification-for-v031).
 
 The import used the ZIPs from `74a3156`, which are byte-identical to the `1d17ef3` ZIPs. After a cold boot of the EVE VM, a REST API call created a new folder, and `POST /api/import` imported both ZIPs with `UNetLab file imported (80080)`. Each imported `.unl` was byte-identical to its ZIP entry. The first open through the API added the lab UUID and nothing else, and no container or runtime directory existed for either lab. Each `.unl` is byte-identical to the XML that EVE exported in the manual runs. The API listed 6 nodes and 6 bridge networks in `base` and 7 nodes and 8 in `leaf3`, with `eth0` unconnected and no other network type. The web interface import was not exercised.
 
@@ -351,3 +344,39 @@ On 2026-12-22, [case B with a remote CE](../labs/04-symmetric-irb/eve-ng.md) ran
 The fabric check omits six local-CE checks and the CE tap. Its external capture ends at border1 eth3. In both runs the approved ping got 3/3 replies through VNI 50001. The rejected ping got 0/3 and did not cross either leaf1 uplink. Separate full-length captures on border1 eth3 and ce1 eth1 matched byte for byte in each run. Each held three 1,514-byte requests and three replies, with zero capture drops. The [walkthrough](../labs/04-symmetric-irb/eve-ng.md#check-both-sides-of-the-handoff) includes the offline replay.
 
 An earlier trial left a veth on the guest bridge when Containerlab destroyed the border first. The current teardown removes the recorded pair while border1 is running and checks that both ends disappear before destroying the containers. In a separate trial, moving the host end off the bridge blocked teardown and left all seven containers intact. Restoring its membership allowed cleanup. The EVE node was managed through the local EVE API during these trials. The repository commands use no API credentials.
+
+## EVE verification for v0.3.1
+
+On 2026-12-22 UTC, these checks ran on isolated copies of the two VMs from the [external CE trial](#lab-04-external-ce-in-eve-ng). The controls used v0.3.0 (`85843b9`). The patched runs used the same pinned FRR build and EVE-NG 7.4.0-2 Freemium. Only the cases below ran live. This was a targeted recheck of Labs 03 and 04.
+
+### Lab 03 native restore
+
+The topology ZIPs stayed the same. The setup TARs changed because they include `restore.py`. Both profiles used the following files, with fresh imports through the EVE API.
+
+| File | SHA-256 |
+| --- | --- |
+| `efl-native-base.zip` | `25f42ea533f8a003244563925144dd8a46f41aaf007271976ba8546ff7beb2cd` |
+| `efl-native-base-setup.tar` | `84d1082e42a09a2c5962ea4bc4493bd23486835900f46609c2032d7e38a1a809` |
+| `efl-native-leaf3.zip` | `6a2a5470854ec5efe74bb192fd19b7a071533b6e1f7163d39c10207540caa4e8` |
+| `efl-native-leaf3-setup.tar` | `6f1c7f1456a3aeb1e4362d313f815e2e8a7d7d3d0c3fd8dce4f34c3ee881e50d` |
+
+- On the six-node control, `linux --check` accepted leaf1's import RT `65530:10999` for VNI 10010. On both patched profiles the same check exited 1, naming leaf1, VNI 10010, the expected `65530:10010` and the observed RT. The check made no Linux changes. Restoring the original RT allowed the restart to proceed.
+- Both profiles passed `full` after import and `linux` after a complete stop and start. In each phase the 1600-byte DF probes passed in all 8 fabric directions for `base` and all 12 for `leaf3`. The hosts exchanged 5/5 DF pings with 1472-byte payloads. The ten echo frames matched between leaf1's access port and VNI 10010 on its uplinks.
+- With leaf3's `vx0` down, up and down again, leaf1 had 1, 2 and 1 remote flood destinations. Both host MACs stayed present. Leaf3 received three encapsulated ARP broadcasts while joined, in both runs.
+
+### Lab 03 hybrid teardown
+
+| Run | Observation |
+| --- | --- |
+| `h031p2` | With EVE's VPCS, `eve-check` passed 14/14 and `eve-detach` passed 11/11. Baseline verification passed 86/86 before attachment and again after detach. |
+| `sd031p2` | Direct `make down` removed the recorded pair and the containers. A second invocation found the lab down. This path skips the MAC withdrawal check. |
+| `td031p2` | Moving the host end off `br-efl` blocked two attempts to destroy the lab. The pair and six containers remained. After restoring the master, a test wrapper created an unrelated dummy with the same name immediately after the real destroy. The final probe recorded `failed` and `ambiguous`. A retry preserved the dummy. Once the test removed its own dummy, the same run could finish cleanup. |
+
+### Lab 04 image and policy
+
+The two engines reported FRR `10.7.1_git` for `evpn-fabric-lab/frr:10.7.1-1`. Border1's local image ID started with `9da685a1a8e4` and ce1's with `1152027d87c3`. In a separate EVE lab, a second tag on that same ce1 image failed both `full --check` and `full`. The running configuration and addresses stayed unchanged. The alternate tag tested the guard only. No other FRR release was evaluated.
+
+- **Local CE.** In `lc031p1` the `type5-withdraw` experiment passed 113/113 before withdrawal, 14/14 during withdrawal and 113/113 after repair. In `lc031p2` the extra RETURN rule below caused only `ce.policy` on ce1 to fail. Removing it restored the 113/113 baseline.
+- **EVE CE `ce031p1` and `ce031p2`.** The first run started with `full`. The second reused the saved node with `linux`. Both passed `make eve-ce-check` 107/107 and the separate CE verification before and after a CE stop and restart. While ce1 was stopped, both leaves lost the Type 5 route and the tenant route for `203.0.113.0/24`.
+- **Packet comparison.** The allowed probe received 3/3 replies and the rejected probe 0/3. Full captures on border1 `eth3` and ce1 `eth1` matched byte for byte across all six untagged Ethernet frames. The automatic border1 capture matched their first 256 bytes.
+- **Policy drift.** Adding `ip prefix-list RETURN seq 20 permit 192.168.10.99/32` passed verification on the v0.3.0 control. The patched `verify` reported the extra rule and exited 1 even though the two advertisements and installed return route still matched. The restart precheck also rejected it. Removing the rule restored the expected result. No additional route was observed.
