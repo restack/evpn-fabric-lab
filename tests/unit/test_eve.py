@@ -71,6 +71,7 @@ class World(FakeHost):
         self.addrs = {"eno1": [{"family": "inet", "local": "192.0.2.10", "prefixlen": 24, "scope": "global"}], eve.BRIDGE: [], NIC: []}
         self.routes = {"-4": [{"dst": "default", "gateway": "192.0.2.1", "dev": "eno1"}], "-6": [{"dst": "fe80::/64", "dev": "eno1"}]}
         self.sudo_mode, self.port_ipv6, self.bound_silent, self.sticky = "ok", "0", None, False
+        self.identity, self.blank, self.blank_text = None, set(), ""
         self.leaf = {row["ifname"]: row for row in (
             link(1, "lo"), link(11, "eth1"), link(12, "eth2"), link(13, "eth3", master="br0"),
             link(14, "br0", "bridge", data={"vlan_filtering": 1}), link(15, "vx0", "vxlan", master="br0"),
@@ -118,6 +119,8 @@ class World(FakeHost):
         if argv[0] != "ip":
             return super().__call__(argv, **kwargs)
         self.calls.append(list(argv))
+        if tuple(argv) in self.blank:
+            return self.done(argv, out=self.blank_text)
         match list(argv[1:]):
             case ["-V"]:
                 return self.done(argv, out="ip utility, iproute2-6.1.0\n")
@@ -156,6 +159,8 @@ class World(FakeHost):
         if self.mode != "host-only":
             self.leaf["eth4"] = link(peer, "eth4", "veth", up=False, link_index=h, link_netnsid=0)
             self.leaf_addrs["eth4"] = [{"family": "inet6", "local": "fe80::2", "prefixlen": 64, "scope": "link"}]
+            if self.identity:
+                self.identity(self.host_links[port], self.leaf["eth4"])
         return self.done(argv, 1 if self.mode == "exit" else 0)
 
     def drop_pair(self):
@@ -175,6 +180,8 @@ class World(FakeHost):
             return super().docker_exec(argv, rest)
         if self.fail and command[:len(self.fail)] == self.fail:
             return self.done(argv, 2, err="RTNETLINK answers: Operation not permitted")
+        if tuple(command) in self.blank:
+            return self.done(argv, out=self.blank_text)
         match command:
             case ["ip", "-d", "-j", "link", "show"] | ["ip", "-j", "link", "show"]:
                 return self.done(argv, out=json.dumps(list(self.leaf.values())))
@@ -642,3 +649,100 @@ def test_a_pair_that_survives_deletion_can_be_detached_again(world, capsys):
     assert state()["state"] == "ambiguous" and verify() == 1
     world.sticky = False
     assert run("detach") == 0 and state()["state"] == "detached" and len(world.deletions()) == 2
+
+
+MALFORMED = {
+    "missing indexes": lambda port, eth4: [row.pop(key) for row in (port, eth4) for key in ("ifindex", "link_index")],
+    "boolean indexes": lambda port, eth4: [row.update(ifindex=True, link_index=True) for row in (port, eth4)],
+    "zero indexes": lambda port, eth4: port.update(ifindex=0, link_index=0) or eth4.update(ifindex=0, link_index=0),
+    "missing address": lambda port, eth4: port.pop("address"),
+    "multicast address": lambda port, eth4: eth4.update(address="01:00:5e:00:00:01"),
+    "zero address": lambda port, eth4: port.update(address="00:00:00:00:00:00"),
+    "unknown peer namespace": lambda port, eth4: port.update(link_netnsid=-1),
+    "boolean peer namespace": lambda port, eth4: eth4.update(link_netnsid=False),
+    "missing peer namespace": lambda port, eth4: eth4.pop("link_netnsid"),
+}
+
+
+@pytest.mark.parametrize("malform", MALFORMED.values(), ids=MALFORMED.keys())
+def test_attach_never_records_or_silences_a_malformed_pair(world, capsys, malform):
+    deploy(world)
+    world.identity = malform
+    assert run("attach", "--nic", NIC) == 1
+    assert "could not prove" in capsys.readouterr().err
+    assert state()["state"] == "ambiguous" and not state().get("pair")
+    assert world.sudo_calls() == [] and "master" not in world.leaf["eth4"]
+    assert run("detach") == 1 and world.deletions() == []
+
+
+@pytest.mark.parametrize("malform", [MALFORMED[name] for name in ("missing indexes", "boolean indexes", "missing address")],
+                         ids=["missing indexes", "boolean indexes", "missing address"])
+def test_detach_refuses_a_malformed_pair_even_when_it_was_recorded(world, capsys, malform):
+    deploy(world)
+    assert run("attach", "--nic", NIC) == 0
+    malform(world.host_links["vr1"], world.leaf["eth4"])
+    recorded = {side: {key: row.get(key) for key in eve.IDENTITY} for side, row in (("host", world.host_links["vr1"]), ("leaf", world.leaf["eth4"]))}
+    lab.write_json(lab.ARTIFACTS / LAB / "r1" / "eve" / "state.json", {**state(), "pair": recorded})
+    assert run("detach") == 1
+    assert "nothing was deleted" in capsys.readouterr().err
+    assert world.deletions() == [] and state()["state"] == "ambiguous"
+
+
+def test_equal_indexes_in_two_namespaces_still_form_a_pair(world):
+    deploy(world)
+    world.identity = lambda port, eth4: port.update(ifindex=41, link_index=41, link_netnsid=0) or eth4.update(ifindex=41, link_index=41, link_netnsid=0)
+    assert run("attach", "--nic", NIC) == 0
+    assert state()["pair"]["host"]["ifindex"] == state()["pair"]["leaf"]["ifindex"] == 41
+    assert run("detach") == 0 and len(world.deletions()) == 1
+
+
+HOST_LINKS, LEAF_LINKS = ("ip", "-j", "link", "show"), ("ip", "-d", "-j", "link", "show")
+
+
+@pytest.mark.parametrize("text", ["", "[]\n"], ids=["blank", "empty list"])
+@pytest.mark.parametrize("blank", [{HOST_LINKS, LEAF_LINKS}, {HOST_LINKS}, {LEAF_LINKS}], ids=["both", "host", "leaf2"])
+def test_detach_never_reads_an_empty_listing_as_a_removed_link(world, capsys, blank, text):
+    deploy(world)
+    assert run("attach", "--nic", NIC) == 0
+    world.blank, world.blank_text = blank, text
+    assert run("detach") == 1
+    assert "not a JSON list of interfaces" in capsys.readouterr().err
+    assert state()["state"] == "attached" and world.deletions() == [] and world.verifier.calls[-1][0] == "baseline"
+
+
+def test_blank_listings_after_create_are_not_read_as_nothing_created(world, capsys):
+    deploy(world)
+    world.during_create = lambda: world.blank.update({HOST_LINKS, LEAF_LINKS})
+    assert run("attach", "--nic", NIC) == 1
+    assert "could not observe" in capsys.readouterr().err
+    assert state()["state"] == "ambiguous" and world.sudo_calls() == []
+
+
+@pytest.mark.parametrize("command", [("ip", "-d", "-j", "link", "show", "dev", "br-efl"), ("ip", "-j", "addr", "show", "dev", "br-efl")],
+                         ids=["bridge details", "bridge addresses"])
+def test_a_blank_bridge_read_refuses_attach(world, capsys, command):
+    deploy(world)
+    world.blank = {command}
+    assert run("attach", "--nic", NIC) == 1
+    assert "br-efl` on the host printed '', not a JSON list of interfaces" in capsys.readouterr().err
+    assert world.clab_calls("tools") == []
+
+
+@pytest.mark.parametrize("command", [("ip", "-j", "addr", "show", "dev", "vr1"), ("ip", "-j", "addr", "show", "dev", "eth4"),
+                                     ("ip", "-j", "addr", "show")], ids=["host port", "eth4", "leaf2 addresses"])
+def test_a_blank_address_read_never_confirms_a_port_before_binding(world, command):
+    deploy(world)
+    world.during_create = lambda: world.blank.add(command)
+    assert run("attach", "--nic", NIC) == 1
+    assert "master" not in world.leaf["eth4"] and state()["bound"] is False
+
+
+def test_route_dumps_accept_an_empty_list_but_not_blank_output(world, capsys):
+    deploy(world)
+    world.routes = {"-4": [], "-6": []}
+    world.blank = {("ip", "-4", "-j", "route", "show", "table", "all")}
+    assert run("attach", "--nic", NIC) == 1
+    assert "route show table all` on the host printed '', not a JSON list of interfaces" in capsys.readouterr().err
+    assert world.clab_calls("tools") == []
+    world.blank = set()
+    assert run("attach", "--nic", NIC) == 0

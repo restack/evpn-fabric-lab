@@ -62,21 +62,21 @@ def bridge_locked(*, required: bool = True):
         os.close(fd)
 
 
-def rows(text: str, source: str) -> list[dict]:
-    data = json.loads(text) if text.strip() else []
-    if not isinstance(data, list) or not all(isinstance(row, dict) for row in data):
-        raise ValueError(f"{source} printed {text.strip()[:80]!r}, not a JSON list of objects")
+def rows(text: str, source: str, *, empty: bool = False) -> list[dict]:
+    data = json.loads(text) if text.strip() else None
+    if not isinstance(data, list) or not all(isinstance(row, dict) for row in data) or not (data or empty):
+        raise ValueError(f"{source} printed {text.strip()[:80]!r}, not a JSON list of interfaces")
     return data
 
 
-def host(*argv: str) -> list[dict]:
+def host(*argv: str, empty: bool = False) -> list[dict]:
     try:
         proc = subprocess.run(list(argv), capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, timeout=10, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"`{shlex.join(argv)}` on the host failed: {exc}") from exc
     if proc.returncode:
         raise RuntimeError(f"`{shlex.join(argv)}` on the host exited {proc.returncode}: {tail(proc.stderr) or 'no output'}")
-    return rows(proc.stdout, f"`{shlex.join(argv)}` on the host")
+    return rows(proc.stdout, f"`{shlex.join(argv)}` on the host", empty=empty)
 
 
 def observe_host(nic: str, port: str) -> dict:
@@ -109,11 +109,23 @@ def up(row: dict | None) -> bool:
     return "UP" in ((row or {}).get("flags") or [])
 
 
+def unicast(mac: object) -> bool:
+    try:
+        return eve_verify.canonical_mac(mac) == mac
+    except eve_verify.EveError:
+        return False
+
+
+def veth(row: dict | None) -> bool:
+    if kind(row) != "veth" or not unicast(row.get("address")):
+        return False
+    indexes, nsid = (row.get("ifindex"), row.get("link_index")), row.get("link_netnsid")
+    return all(type(value) is int and value > 0 for value in indexes) and type(nsid) is int and nsid >= 0
+
+
 def pair(seen_host: dict, seen_leaf: dict, port: str) -> dict | None:
     a, b = seen_host["links"].get(port), seen_leaf["links"].get(LEAF_IF)
-    if not a or not b or kind(a) != "veth" or kind(b) != "veth" or "link_netnsid" not in a or "link_netnsid" not in b:
-        return None
-    if a.get("link_index") != b.get("ifindex") or b.get("link_index") != a.get("ifindex"):
+    if not veth(a) or not veth(b) or a["link_index"] != b["ifindex"] or b["link_index"] != a["ifindex"]:
         return None
     return {"host": {key: a.get(key) for key in IDENTITY}, "leaf": {key: b.get(key) for key in IDENTITY}}
 
@@ -126,7 +138,7 @@ def uplinks(devices: tuple[str, ...], quiet: tuple[str, ...]) -> list[str]:
                 if dev in quiet or addr.get("family") != "inet6" or addr.get("scope") != "link":
                     problems.append(f"{dev} has address {addr.get('local')}/{addr.get('prefixlen')}")
     for family in ("-4", "-6") if PROCSYS.is_dir() else ("-4",):
-        for route in host("ip", family, "-j", "route", "show", "table", "all"):
+        for route in host("ip", family, "-j", "route", "show", "table", "all", empty=True):
             devs = {route.get("dev"), *((hop or {}).get("dev") for hop in route.get("nexthops") or [])} & set(devices)
             try:
                 local = family == "-6" and any(ipaddress.ip_network(route.get("dst", ""), strict=False).subnet_of(net) for net in _LOCAL6)
