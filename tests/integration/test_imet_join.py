@@ -1,4 +1,3 @@
-import copy
 import hashlib
 import os
 import re
@@ -9,6 +8,7 @@ import yaml
 
 from scripts import lab, render
 from scripts.lab import write_json
+from scripts.render import LEAF3 as NEW, with_leaf3
 from scripts.runtime import ARTIFACTS, Run, topology_name
 from scripts.verify import Session
 from scripts.verify_capture import VXLAN_PORT, Capture, capture_frames_and_status, decode
@@ -22,24 +22,12 @@ pytestmark = pytest.mark.skipif(
 )
 
 LAB = "03-evpn-l2"
-NEW = "leaf3"
-SUBNETS = {"spine1": "10.0.0.12/31", "spine2": "10.0.0.14/31"}
 READY_S = 120
 CONVERGE_S = 60
 ARPING_COUNT = 3
 CAPTURE_S = ARPING_COUNT + 5
 BROADCAST = "ff:ff:ff:ff:ff:ff"
 SENT = re.compile(r"^Sent \d+ probes? \((\d+) broadcast", re.M)
-
-
-def with_leaf3(inventory: dict) -> dict:
-    grown = copy.deepcopy(inventory)
-    grown["nodes"][NEW] = {"role": "leaf", **grown["reserved"]["nodes"].pop(NEW)}
-    for port, (spine, subnet) in enumerate(SUBNETS.items(), 1):
-        grown["reserved"]["subnets"].remove(subnet)
-        used = sum(spine in (link["a"], link["b"]) for link in grown["links"])
-        grown["links"].append({"a": spine, "a_if": f"eth{used + 1}", "b": NEW, "b_if": f"eth{port}", "subnet": subnet})
-    return grown
 
 
 def imet(node: dict) -> str:

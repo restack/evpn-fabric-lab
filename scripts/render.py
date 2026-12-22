@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import itertools
 import json
 import re
@@ -39,6 +40,8 @@ TEMPLATES = jinja2.Environment(
 )
 
 SHAPE = {"spine1": "spine", "spine2": "spine", "leaf1": "leaf", "leaf2": "leaf", "hosta": "host", "hostb": "host"}
+LEAF3 = "leaf3"
+LEAF3_SUBNETS = {"spine1": "10.0.0.12/31", "spine2": "10.0.0.14/31"}
 ACCESS = [("leaf1", "hosta"), ("leaf2", "hostb")]
 NON_ROUTABLE = tuple(map(IPv4Network, ("0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3")))
 BRIDGE, VXLAN = "br0", "vx0"
@@ -216,7 +219,7 @@ def _links(
     return tuple(links)
 
 
-def parse_inventory(data: Any) -> Fabric:
+def parse_inventory(data: Any, shape: dict[str, str] = SHAPE) -> Fabric:
     top = _fields(data, "inventory", ("overlay", "segment", "mtu", "nodes", "links", "reserved"),
                   ("irb", "tenancy", "multihoming", "convergence", "kubernetes", "ai"))
     overlay = _fields(top["overlay"], "overlay", ("asn", "local_preference"))
@@ -231,8 +234,8 @@ def parse_inventory(data: Any) -> Fabric:
     fabric_mtu = _int(mtu["fabric"], "mtu.fabric", access_mtu + VXLAN_IPV4_OVERHEAD, 9216)
     nodes = {name: _node(name, spec) for name, spec in _mapping(top["nodes"], "nodes").items()}
     roles = {name: node.role for name, node in nodes.items()}
-    if roles != SHAPE:
-        raise ValueError(f"nodes: expected the six lab nodes {SHAPE}, got {roles}")
+    if roles != shape:
+        raise ValueError(f"nodes: expected the {'six ' if shape is SHAPE else ''}lab nodes {shape}, got {roles}")
     links = _links(top["links"], nodes, fabric_mtu, access_mtu)
 
     spines = [node for node in nodes.values() if node.role == "spine"]
@@ -286,6 +289,16 @@ def parse_inventory(data: Any) -> Fabric:
 
 def load_inventory() -> dict:
     return _mapping(yaml.safe_load(INVENTORY.read_text()), "inventory")
+
+
+def with_leaf3(inventory: dict) -> dict:
+    grown = copy.deepcopy(inventory)
+    grown["nodes"][LEAF3] = {"role": "leaf", **grown["reserved"]["nodes"].pop(LEAF3)}
+    for port, (spine, subnet) in enumerate(LEAF3_SUBNETS.items(), 1):
+        grown["reserved"]["subnets"].remove(subnet)
+        used = sum(spine in (link["a"], link["b"]) for link in grown["links"])
+        grown["links"].append({"a": spine, "a_if": f"eth{used + 1}", "b": LEAF3, "b_if": f"eth{port}", "subnet": subnet})
+    return grown
 
 
 def load_images(path: Path = VERSIONS, *, native_mh: bool = False) -> dict[str, str]:
@@ -488,10 +501,10 @@ def _build(
     return manifest, files
 
 
-def render(lab: str, run_id: str, out: Path) -> dict:
+def build(lab: str, run_id: str, data: dict | None = None, shape: dict[str, str] = SHAPE) -> tuple[dict, dict[str, str]]:
     name = topology_name(lab, run_id)
-    data = load_inventory()
-    fabric = parse_inventory(data)
+    data = load_inventory() if data is None else data
+    fabric = parse_inventory(data, shape)
     plan = None
     mh = None
     if LABS[lab].multihoming:
@@ -526,6 +539,11 @@ def render(lab: str, run_id: str, out: Path) -> dict:
             files[f"kubernetes/{resource}.yaml"] = _render(
                 f"kubernetes/{resource}.yaml.j2", lab=manifest, kube=manifest["kubernetes"], pins=pins,
             )
+    return manifest, files
+
+
+def render(lab: str, run_id: str, out: Path) -> dict:
+    manifest, files = build(lab, run_id)
     for relative, text in files.items():
         path = Path(out) / relative
         path.parent.mkdir(parents=True, exist_ok=True)
