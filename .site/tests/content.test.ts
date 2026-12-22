@@ -42,3 +42,17 @@ test('search finds every lab, scenario and concept', () => {
   for (const name of ['mtu-too-small', 'df-preference', 'backend-link-down']) assert.ok(index.some((e) => e.t === name), name);
   for (const c of m.concepts) assert.ok(index.some((e) => e.u === c.route), c.id);
 });
+
+test('the EVE-NG chooser leads to all three lab guides and can be found under a project path', () => {
+  const m = model('/evpn-fabric-lab/');
+  const chooser = m.docs.get('docs/eve-ng.md')!;
+  const index = searchIndex(m);
+  assert.ok(index.some((entry) => entry.u === '/evpn-fabric-lab/reference/eve-ng/'));
+  for (const [file, anchor] of [
+    ['labs/03-evpn-l2/eve-ng.md', 'replay-the-vpcs-capture-offline'],
+    ['labs/03-evpn-l2/eve-native.md', 'replay-the-vtep-change-offline'],
+    ['labs/04-symmetric-irb/eve-ng.md', 'replay-the-handoff-offline'],
+  ]) {
+    assert.ok(chooser.links.some((link) => link.kind === 'page' && link.file === file && link.anchor === anchor), file);
+  }
+});

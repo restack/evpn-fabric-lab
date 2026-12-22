@@ -122,3 +122,18 @@ EFL_INTEGRATION=1 EFL_KUBERNETES=1 .venv/bin/python -m pytest -q -s \
 ```
 
 The first deployment exercises all five scenarios. The second verifies a fresh cluster twice. Each deployment rejects a duplicate run ID, collects evidence and checks that repeated teardown leaves no lab containers or control network.
+
+## Which cluster serves the request after it reaches the Gateway?
+
+In **EVPN Fabric Lab**, the Service keeps its UID and VIP as the backend moves. Under `Local`, the Type 5 origin follows the only ready backend. Under `Cluster`, both leaves keep advertising while the HTTP reply changes workers.
+
+Compare two observations on `border1` in **separate labs**. The Lab 08 sample comes from run `ita86f7c3a1b` under `Cluster`.
+
+| Exercise | View on border1 |
+| --- | --- |
+| [EVPN Fabric Lab 08](#replay-the-experiment) | `172.30.80.10/32` in `tenant-a` has four BGP paths, two per originating leaf. Linux installs two distinct VTEP next hops. |
+| [Cilium Fabric Lab Gateway](https://cilium.restack.tech/labs/gateway/) | `198.19.1.10/32` in `public` has four installed next hops through four top-of-rack switches in two racks of `c1`. |
+
+The Gateway in `c1` uses a global Service with backends in `c1` and `c2`. The response body tells you which cluster answered. The recorded example says `served by cluster c1`.
+
+You can read both records offline. For a live run, use the [private kind cluster](#start-a-private-cluster) here or the independent three-cluster Cilium lab with both `c1` edge proxies ready.

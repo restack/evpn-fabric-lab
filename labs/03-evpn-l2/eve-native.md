@@ -299,7 +299,9 @@ fi
 
 In every run, `arping` sent 3 broadcasts and got 3 replies from hostb. Leaf3 captured exactly 3 ARP requests in VNI 10010 from `10.254.0.11`, all on one uplink. Take `vx0` down again with the guarded command from [Apply the plan to each node](#apply-the-plan-to-each-node). After that, hosta still reached hostb 3 of 3.
 
-To see the same contrast without EVE, replay leaf1's recorded state from a manual leaf3 run. The test checks the 1, 2, 1 flood destinations, the two reflected Type 3 paths to `10.254.0.14`, the unchanged two host MACs and the three ARP broadcasts on leaf3. The [fixture notes](../../tests/fixtures/README.md#lab-03-eve-vpcs-attachment) describe the files.
+### Replay the VTEP change offline
+
+With the [offline environment](../../README.md#prepare-the-host), replay leaf1's recorded state from a manual leaf3 run. The test checks the 1, 2, 1 flood destinations, the two reflected Type 3 paths to `10.254.0.14`, the unchanged two host MACs and the three ARP broadcasts on leaf3. The [fixture notes](../../tests/fixtures/README.md#lab-03-eve-vpcs-attachment) describe the files.
 
 ```bash
 .venv/bin/python -m pytest -q tests/unit/test_eve_leaf3_recordings.py

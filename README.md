@@ -1,10 +1,10 @@
-# ![EVPN Fabric Lab](docs/images/fabric.svg)
+# ![EVPN Fabric Lab](docs/images/route.svg)
 
-**Which path carries a packet when an uplink fails?** Build a spine–leaf network on one Linux machine. Compare the routes FRRouting (FRR) learns, the next hops Linux installs and the packets you capture on each link.
+**How does an EVPN route become a forwarded packet?** On one Linux machine, trace a route from FRRouting (FRR) to the Linux forwarding table and the wire. [Replay the three experiments](https://evpn.restack.tech/) in your browser or build the fabric with Containerlab.
 
-In the [Lab 01 run shown above](docs/clean-host.md#one-uplink-cut), leaf1 lost its link to spine2. The route through spine1 survived and all 21 probes during the outage got replies. **The loss came during repair.** Twelve of 98 probes went unanswered as the second path returned.
+Start with [one host behind leaf2](docs/integration-results.md#lab-03-eve-ng-hybrid-run). Leaf1 learned one new MAC-only Type 2 route through both spines. Linux installed the MAC on `vx0` with destination `10.254.0.12`. The [capture on leaf2](tests/fixtures/eve/eth1.pcap) shows five echo requests and five replies in VNI 10010. The flood list stayed the same.
 
-[Learning site](https://evpn.restack.tech/) · [Packet](#read-a-packet) · [Quickstart](#prepare-the-host) · [Labs](#choose-a-lab) · [Results](docs/integration-results.md#ubuntu-vm-runs) · [v0.3.1 notes](docs/releases/v0.3.1.md)
+[Start learning](#read-a-packet) · [Choose an EVE-NG lab](docs/eve-ng.md) · [Host setup](#prepare-the-host) · [All labs](#choose-a-lab) · [Results](docs/integration-results.md#ubuntu-vm-runs) · [v0.3.1 notes](docs/releases/v0.3.1.md)
 
 ## Read a packet
 
@@ -23,6 +23,14 @@ tcpdump -nn -t -r \
 
 [Compare the same endpoints in Lab 03](docs/concepts/vxlan.md#compare-the-same-echo-over-evpn). The VNI and tunnel endpoints stay the same. What changed in the forwarding table when Ethernet VPN (EVPN) took over?
 
+Then change one input at a time. These recordings work without EVE-NG.
+
+| Experiment | Result on leaf1 |
+| --- | --- |
+| [Add a host](labs/03-evpn-l2/eve-ng.md#replay-the-vpcs-capture-offline) | The MAC gained a Type 2 route and forwarding database (FDB) entries. Type 3 routes still led to one remote tunnel endpoint (VTEP). |
+| [Add a VTEP](labs/03-evpn-l2/eve-native.md#replay-the-vtep-change-offline) | A Type 3 route for leaf3 took the flood list from one destination to two, then back to one on withdrawal. Both hosts kept their Type 2 routes. |
+| [Advertise a prefix](labs/04-symmetric-irb/eve-ng.md#replay-the-handoff-offline) | Only `203.0.113.0/24` appeared as a Type 5 route. The filter on border1 kept `198.51.100.0/24` out of the tenant. |
+
 ## Prepare the host
 
 Use a dedicated x86-64 Linux machine or VM for live work. The labs run privileged containers and inject faults. The [clean host guide](docs/clean-host.md) covers Docker Engine, Containerlab 0.78.0, permissions and kernel features. Check the [tested versions](docs/compatibility.md#tested-stack) before deploying.
@@ -35,7 +43,10 @@ python3 -m venv .venv
   -r requirements.txt
 .venv/bin/python -m pytest -q \
   tests/unit/test_recordings.py \
-  tests/unit/test_l2_recordings.py
+  tests/unit/test_l2_recordings.py \
+  tests/unit/test_eve_recordings.py \
+  tests/unit/test_eve_leaf3_recordings.py \
+  tests/unit/test_eve_ce_recordings.py
 ```
 
 For **live labs**, build the router and host images with GNU Make. The first build pulls the [pinned base images](versions.env). Lab 06 and the integration suite also need the [multihoming build](#test-changes).
@@ -70,6 +81,8 @@ Run this block in Bash. Lab 01 connects two leaves to two spines. The leaves pin
 ```
 
 Look for **two next hops → one → two**. The active link can differ between runs. [Inspect the route on leaf1](labs/01-l3-clos/README.md#follow-the-route-on-leaf1) to see why a single ping uses only one path.
+
+In [one Lab 01 run](docs/clean-host.md#one-uplink-cut), leaf1 lost its [link to spine2](docs/images/fabric.svg). All 21 probes during the outage got replies through spine1. Twelve of 98 probes went unanswered during repair.
 
 ## Choose a lab
 

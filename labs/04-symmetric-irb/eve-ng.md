@@ -148,7 +148,17 @@ Look for three requests from `192.168.10.11` to `203.0.113.1` and three replies.
 
 The automatic border1 capture keeps the first 256 bytes of each frame. For a byte comparison, record both ends during the same check with `tcpdump -s 0 -w` on ce1 `eth1` and border1 `eth3`. Compare the Ethernet frames without the capture timestamps. See the [verification results](../../docs/integration-results.md#eve-verification-for-v031).
 
-To compare the two full-length recordings from the [first run](../../docs/integration-results.md#lab-04-external-ce-in-eve-ng) without either VM, run this from the repository root with the project Python environment active.
+### Replay the handoff offline
+
+Compare [border1 eth3](../../tests/fixtures/eve/ce1/border1-eth3.pcap) and [ce1 eth1](../../tests/fixtures/eve/ce1/ce1-eth1.pcap) from [run `ce406f6aef`](../../docs/integration-results.md#lab-04-external-ce-in-eve-ng). From the repository root, read the first exchange with `tcpdump`. Neither VM needs to be running.
+
+```bash
+for port in border1-eth3 ce1-eth1; do
+  tcpdump -nn -t -e -c 2 -r "tests/fixtures/eve/ce1/$port.pcap"
+done
+```
+
+Look for ICMP ID `64189`, sequence `1`. The request goes from `192.168.10.11` to `203.0.113.1` in an untagged 1,514-byte frame. The reply reverses the addresses. Each tap recorded three such pairs. With the [project Python environment](../../README.md#prepare-the-host) active, compare the six frames byte for byte across taps.
 
 ```bash
 python -m pytest -q tests/unit/test_eve_ce_recordings.py

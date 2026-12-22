@@ -1,0 +1,447 @@
+---
+import { moments, vteps, type NodeName, type Replay } from '../lib/replay.ts';
+
+interface Props {
+  replays: Replay[];
+  initial: string;
+}
+const { replays, initial } = Astro.props;
+const states = moments();
+const v = vteps();
+
+const W = 560;
+const H = 372;
+const ROWS = {
+  spine: { cy: 58, h: 44, w: 128 },
+  leaf: { cy: 190, h: 52, w: 136 },
+  host: { cy: 306, h: 40, w: 112 },
+};
+type RowName = keyof typeof ROWS;
+const AT: Record<NodeName, [number, RowName]> = {
+  spine1: [186, 'spine'],
+  spine2: [374, 'spine'],
+  leaf1: [92, 'leaf'],
+  leaf2: [280, 'leaf'],
+  leaf3: [468, 'leaf'],
+  border1: [468, 'leaf'],
+  hosta: [92, 'host'],
+  hostb: [280, 'host'],
+  vpcs: [468, 'host'],
+  ce1: [468, 'host'],
+};
+const SPINES: NodeName[] = ['spine1', 'spine2'];
+const EDGE_W = 140;
+const x = (n: NodeName) => AT[n][0];
+const top = (n: NodeName) => ROWS[AT[n][1]].cy - ROWS[AT[n][1]].h / 2;
+const bottom = (n: NodeName) => ROWS[AT[n][1]].cy + ROWS[AT[n][1]].h / 2;
+const SUB: Partial<Record<NodeName, string>> = {
+  spine1: 'route reflector',
+  spine2: 'route reflector',
+  leaf1: v.leaf1,
+  leaf2: v.leaf2,
+  leaf3: v.leaf3,
+  border1: v.border1,
+};
+
+const n1 = (n: number) => Number(n.toFixed(1));
+const toward = (from: number, to: number, max: number) => n1(from + Math.sign(to - from) * Math.min(Math.abs(to - from) * 0.3, max));
+const uplink = (leaf: NodeName, spine: NodeName) => ({
+  x1: toward(x(spine), x(leaf), 44),
+  y1: bottom(spine),
+  x2: toward(x(leaf), x(spine), 40),
+  y2: top(leaf),
+});
+const arrowAt = (ax: number, ay: number, bx: number, by: number) =>
+  `translate(${n1((ax + bx) / 2)} ${n1((ay + by) / 2)}) rotate(${n1((Math.atan2(by - ay, bx - ax) * 180) / Math.PI)})`;
+
+const routePaths = (from: NodeName) =>
+  SPINES.map((s) => {
+    const up = uplink(from, s);
+    const down = uplink('leaf1', s);
+    return {
+      d: `M${n1(up.x2)} ${up.y2}L${n1(up.x1)} ${up.y1}L${n1(down.x1)} ${down.y1}L${n1(down.x2)} ${down.y2}`,
+      arrows: [arrowAt(up.x2, up.y2, up.x1, up.y1), arrowAt(down.x1, down.y1, down.x2, down.y2)],
+    };
+  });
+
+const tunnel = (to: NodeName) => {
+  const sx = x('leaf1') + 18;
+  const ex = x(to) - 18;
+  const y = bottom('leaf1');
+  const depth = to === 'leaf2' ? 40 : 66;
+  const arrowT = 0.65;
+  const ax = sx + (ex - sx) * (3 * arrowT ** 2 - 2 * arrowT ** 3);
+  const ay = y + 3 * depth * arrowT * (1 - arrowT);
+  const angle = (Math.atan2(3 * depth * (1 - 2 * arrowT), 6 * (ex - sx) * arrowT * (1 - arrowT)) * 180) / Math.PI;
+  return { d: `M${sx} ${y}C${sx} ${y + depth} ${ex} ${y + depth} ${ex} ${y}`, arrow: `translate(${n1(ax)} ${n1(ay)}) rotate(${n1(angle)})` };
+};
+
+const edgeLine = (r: Replay) => {
+  const e = r.edge!;
+  const sx = x(e.peer) === x(e.node) ? x(e.peer) : x(e.peer) + 36;
+  const ex = x(e.peer) === x(e.node) ? x(e.node) : x(e.node) - 38;
+  return { x1: sx, y1: bottom(e.peer), x2: ex, y2: top(e.node) };
+};
+
+const keysOf = (r: Replay) => states.filter((s) => s.replay === r).map((s) => s.key);
+const clabKeys = replays.filter((r) => r.eve.length < r.nodes.length).flatMap(keysOf);
+const off = (keys: string[]) => (keys.includes(initial) ? undefined : 'off');
+const focusOf = (r: Replay) => r.moments.active.scene.focus.node;
+const width = (n: NodeName, r: Replay) => (r.edge?.node === n ? EDGE_W : ROWS[AT[n][1]].w);
+const label = (n: NodeName, r: Replay) => (r.edge?.node === n ? r.edge.label : n);
+const sub = (n: NodeName, r: Replay) => (r.edge?.node === n ? r.edge.sub : SUB[n]);
+---
+<figure class="topo">
+  <svg viewBox={`0 0 ${W} ${H}`} aria-hidden="true" focusable="false">
+    <defs>
+      <path id="replay-arrow" d="M-5 -4.5 3 0 -5 4.5" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+    </defs>
+
+    {replays.map((r) => {
+      const keys = keysOf(r);
+      const allEve = r.eve.length === r.nodes.length;
+      const leaves = r.nodes.filter((n) => AT[n][1] === 'leaf');
+      return (
+        <g class:list={['scene', off(keys)]} data-in={keys.join(' ')}>
+          {allEve ? (
+            <g class="frame eve">
+              <rect x="8" y="8" width={W - 16} height={H - 16} rx="10" />
+              <text class="detail" x="20" y="26">EVE-NG</text>
+            </g>
+          ) : (
+            <>
+              <g class="frame">
+                <path d={`M8 8H${W - 8}V246H382V${H - 8}H8Z`} />
+                <text class="detail" x="20" y="26">Containerlab</text>
+              </g>
+              <g class="frame eve">
+                <rect x="390" y="254" width={W - 8 - 390} height={H - 8 - 254} rx="8" />
+                <text class="detail" x={W - 16} y="274" text-anchor="end">EVE-NG</text>
+              </g>
+            </>
+          )}
+          {leaves.flatMap((leaf) => SPINES.map((s) => <line class="link" {...uplink(leaf, s)} />))}
+          <line class="link" x1={x('leaf1')} y1={bottom('leaf1')} x2={x('hosta')} y2={top('hosta')} />
+          <line class="link" x1={x('leaf2')} y1={bottom('leaf2')} x2={x('hostb')} y2={top('hostb')} />
+          {r.nodes.includes('leaf3') && (
+            <g class="slot">
+              <rect x={x('leaf3') - 56} y={top('hosta')} width="112" height="40" rx="7" />
+              <text x={x('leaf3')} y={ROWS.host.cy + 5} text-anchor="middle">no host</text>
+            </g>
+          )}
+          {r.nodes.filter((n) => n !== focusOf(r)).map((n) => (
+            <g class:list={['node', sub(n, r) && 'has-sub']}>
+              <rect x={x(n) - width(n, r) / 2} y={top(n)} width={width(n, r)} height={ROWS[AT[n][1]].h} rx="7" />
+              <text class="name" x={x(n)} y={sub(n, r) ? ROWS[AT[n][1]].cy - 2 : ROWS[AT[n][1]].cy + 5} text-anchor="middle">{label(n, r)}</text>
+              {sub(n, r) && <text class="sub detail" x={x(n)} y={ROWS[AT[n][1]].cy + 14} text-anchor="middle">{sub(n, r)}</text>}
+            </g>
+          ))}
+        </g>
+      );
+    })}
+
+    {states.map(({ key, replay: r, moment }) => {
+      const { focus, edgeLink, flow } = moment.scene;
+      const n = focus.node;
+      const e = r.edge && edgeLink ? edgeLine(r) : null;
+      const tagRight = AT[n][1] === 'leaf';
+      return (
+        <g class:list={['moment', off([key])]} data-in={key}>
+          {e && (
+            <g class:list={['edge', edgeLink]}>
+              <line {...e} />
+              <text class="port detail" x={e.x1 + (e.x1 === e.x2 ? 8 : 6)} y={e.y1 + (e.x1 === e.x2 ? 18 : 30)}>{r.edge!.port}</text>
+            </g>
+          )}
+          {flow && (
+            <g class="flow">
+              {routePaths(flow.route).map((p) => (
+                <g class="route">
+                  <path d={p.d} />
+                  {p.arrows.map((t) => <use href="#replay-arrow" transform={t} />)}
+                </g>
+              ))}
+              <g class="packet">
+                <path d={`M${x('hosta')} ${top('hosta')}V${bottom('leaf1')}`} />
+                <use href="#replay-arrow" transform={arrowAt(x('hosta'), top('hosta'), x('leaf1'), bottom('leaf1'))} />
+                {flow.tunnels.map((t) => {
+                  const arc = tunnel(t);
+                  return (
+                    <>
+                      <path d={arc.d} />
+                      <use href="#replay-arrow" transform={arc.arrow} />
+                    </>
+                  );
+                })}
+                {flow.toEdge && e && (
+                  <>
+                    <path d={`M${e.x1} ${e.y1}L${e.x2} ${e.y2}`} />
+                    <use href="#replay-arrow" transform={arrowAt(e.x1, e.y1, e.x2, e.y2)} />
+                  </>
+                )}
+              </g>
+            </g>
+          )}
+          <g class:list={['node', focus.look, sub(n, r) && 'has-sub']}>
+            <rect x={x(n) - width(n, r) / 2} y={top(n)} width={width(n, r)} height={ROWS[AT[n][1]].h} rx="7" />
+            <text class="name" x={x(n)} y={sub(n, r) ? ROWS[AT[n][1]].cy - 2 : ROWS[AT[n][1]].cy + 5} text-anchor="middle">{label(n, r)}</text>
+            {sub(n, r) && <text class="sub detail" x={x(n)} y={ROWS[AT[n][1]].cy + 14} text-anchor="middle">{sub(n, r)}</text>}
+          </g>
+          <text
+            class:list={['tag', focus.look]}
+            x={tagRight ? x(n) + ROWS.leaf.w / 2 : x(n)}
+            y={tagRight ? top(n) - 10 : bottom(n) + 22}
+            text-anchor={tagRight ? 'end' : 'middle'}
+          >{focus.tag}</text>
+        </g>
+      );
+    })}
+  </svg>
+
+  <figcaption>
+    <span class="key route">Route through both reflectors</span>
+    <span class="key packet">Packet path (schematic)</span>
+    <span class="key eve">EVE-NG</span>
+    <span class:list={['key', 'clab', off(clabKeys)]} data-in={clabKeys.join(' ')}>Containerlab</span>
+    {replays.map((r) => (
+      <span class:list={['sr-only', off(keysOf(r))]} data-in={keysOf(r).join(' ')}>{r.lab}. {r.where}</span>
+    ))}
+  </figcaption>
+</figure>
+
+<style>
+  .topo {
+    margin: 0;
+    padding: 0.75rem 0.75rem 0.625rem;
+    border: 1px solid var(--restack-color-border);
+    border-radius: var(--restack-radius-xl);
+    background: color-mix(in srgb, var(--restack-color-surface) 88%, transparent);
+  }
+
+  svg {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+
+  .topo .off {
+    display: none;
+  }
+
+  text {
+    font-family: var(--restack-font-family-mono);
+  }
+
+  .frame path,
+  .frame rect {
+    fill: none;
+    stroke: var(--restack-color-border);
+    stroke-dasharray: 2 4;
+  }
+
+  .frame.eve rect {
+    fill: color-mix(in srgb, var(--restack-color-signature-surface) 55%, transparent);
+    stroke: var(--restack-color-signature-strong);
+    stroke-opacity: 0.55;
+  }
+
+  .frame text {
+    fill: var(--restack-color-text-muted);
+    font-size: 10.5px;
+    letter-spacing: 0.08em;
+  }
+
+  .frame.eve text {
+    fill: var(--restack-color-signature-strong);
+  }
+
+  .link {
+    stroke: var(--restack-color-border-strong);
+    stroke-width: 1.5;
+  }
+
+  .node rect {
+    fill: var(--restack-color-surface-raised);
+    stroke: var(--restack-color-border-strong);
+  }
+
+  .name {
+    fill: var(--restack-color-text-strong);
+    font-family: var(--restack-font-family-sans);
+    font-size: 15px;
+    font-weight: 600;
+  }
+
+  .sub {
+    fill: var(--restack-color-text-muted);
+    font-size: 11px;
+  }
+
+  .node.new rect {
+    fill: var(--restack-color-primary-surface);
+    stroke: var(--restack-color-primary);
+    stroke-width: 1.5;
+  }
+
+  .node.down rect,
+  .node.ghost rect {
+    stroke-dasharray: 4 4;
+  }
+
+  .node.ghost rect {
+    fill: transparent;
+  }
+
+  .node.ghost .name,
+  .node.ghost .sub {
+    fill: var(--restack-color-text-subtle);
+  }
+
+  .slot rect {
+    fill: none;
+    stroke: var(--restack-color-border);
+    stroke-dasharray: 2 4;
+  }
+
+  .slot text {
+    fill: var(--restack-color-text-muted);
+    font-size: 11px;
+  }
+
+  .tag {
+    font-size: 11px;
+    letter-spacing: normal;
+    fill: var(--restack-color-text-muted);
+  }
+
+  .tag.new {
+    fill: var(--restack-color-primary-strong);
+  }
+
+  .edge line {
+    stroke: var(--restack-color-border-strong);
+    stroke-width: 1.5;
+  }
+
+  .edge.down line {
+    stroke-dasharray: 4 4;
+  }
+
+  .port {
+    fill: var(--restack-color-text-muted);
+    font-size: 10.5px;
+  }
+
+  .route path {
+    fill: none;
+    stroke: var(--restack-color-signature-strong);
+    stroke-width: 2.25;
+    stroke-dasharray: 6 4;
+    stroke-linejoin: round;
+  }
+
+  .route use {
+    stroke: var(--restack-color-signature-strong);
+    stroke-width: 2;
+  }
+
+  .packet path {
+    fill: none;
+    stroke: var(--restack-color-primary-strong);
+    stroke-width: 2.75;
+    stroke-linecap: round;
+  }
+
+  .packet use {
+    stroke: var(--restack-color-primary-strong);
+    stroke-width: 2.25;
+  }
+
+  .moment:not(.off) .flow,
+  .moment:not(.off) .node.new {
+    animation: replay-in var(--restack-duration-slow) var(--restack-easing-enter);
+  }
+
+  @keyframes replay-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .moment:not(.off) .flow,
+    .moment:not(.off) .node.new {
+      animation: none;
+    }
+  }
+
+  figcaption {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1.25rem;
+    margin-top: 0.5rem;
+    font-size: var(--restack-font-size-caption);
+    color: var(--restack-color-text-secondary);
+  }
+
+  .key {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .key::before {
+    content: '';
+    width: 1.5rem;
+    border-top: 2px dashed var(--restack-color-signature-strong);
+  }
+
+  .key.packet::before {
+    border-top: 3px solid var(--restack-color-primary-strong);
+  }
+
+  .key.eve::before,
+  .key.clab::before {
+    width: 0.875rem;
+    height: 0.625rem;
+    border: 1px dashed var(--restack-color-border-strong);
+    border-radius: 2px;
+  }
+
+  .key.eve::before {
+    border-color: var(--restack-color-signature-strong);
+    background: color-mix(in srgb, var(--restack-color-signature-surface) 55%, transparent);
+  }
+
+  /* On a phone the drawing spans the screen, so its labels keep a readable size. */
+  @media (max-width: 560px) {
+    .topo {
+      margin-inline: calc(-1 * var(--gutter));
+      padding: 0.5rem 0 0.75rem;
+      border-inline: 0;
+      border-radius: 0;
+    }
+
+    figcaption {
+      padding-inline: var(--gutter);
+      font-size: var(--restack-font-size-small);
+    }
+
+    .detail {
+      display: none;
+    }
+
+    .name {
+      font-size: 26px;
+    }
+
+    .has-sub .name {
+      transform: translateY(8px);
+    }
+
+    .slot text,
+    .tag {
+      font-size: 22px;
+    }
+  }
+</style>
