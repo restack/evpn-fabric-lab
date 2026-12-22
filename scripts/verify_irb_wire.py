@@ -107,12 +107,14 @@ class Window(NamedTuple):
         return tuple(dict.fromkeys(found))
 
 
-def checks(session: Session) -> list[dict]:
+def checks(session: Session, *, ce_tap: bool = True) -> list[dict]:
     manifest = session.manifest
     a, b = _sides(manifest)
     windows = [_hosts(manifest, a, b)]
     if manifest["irb"]["case"] == "external":
-        windows.append(_external(manifest, a))
+        windows.append(_external(manifest, a, ce_tap))
+    elif not ce_tap:
+        raise ValueError(f"irb case {manifest['irb']['case']} has no CE tap to leave out")
     return _run(session, windows)
 
 
@@ -173,7 +175,7 @@ def _hosts(manifest: dict, a: Side, b: Side) -> Window:
     return Window("irb.wire.hosts", a.edge.leaf, (flow,), (), {"vnis": [vni]}, lambda seen: {"vnis": _vnis(seen)})
 
 
-def _external(manifest: dict, a: Side) -> Window:
+def _external(manifest: dict, a: Side, ce_tap: bool = True) -> Window:
     irb, ext = manifest["irb"], manifest["irb"]["external"]
     border, ce, rejected = ext["border"], ext["ce"], ext["rejected_ip"]
     if ipaddress.ip_address(a.edge.ip) not in ipaddress.ip_network(ext["return_prefix"]):
@@ -181,12 +183,14 @@ def _external(manifest: dict, a: Side) -> Window:
     vtep, rmac = manifest["nodes"][border]["vtep"], manifest["nodes"][border]["rmac"]
     macs = (ext["border_mac"], ext["ce_mac"])
     access = Hop((a.access,), (a.edge.mac, a.gateway_mac), (TTL, TTL - 2))
-    approved = Flow(a.edge.host, a.edge.ip, ext["approved_ip"], a.edge.mtu, (
+    hops = (
         access,
         Hop(a.uplinks, (a.rmac, rmac), (TTL - 1, TTL - 1), (a.edge.vtep, vtep, irb["l3vni"])),
         Hop((Tap(border, _port(manifest, border, ce)),), macs, (TTL - 2, TTL)),
-        Hop((Tap(ce, _port(manifest, ce, border)),), macs, (TTL - 2, TTL)),
-    ))
+    )
+    if ce_tap:
+        hops += (Hop((Tap(ce, _port(manifest, ce, border)),), macs, (TTL - 2, TTL)),)
+    approved = Flow(a.edge.host, a.edge.ip, ext["approved_ip"], a.edge.mtu, hops)
     blocked = Flow(a.edge.host, a.edge.ip, rejected, a.edge.mtu, (access,), answered=False, errors_from=a.gateway)
 
     def extra(seen: dict[Tap, list]) -> dict:
@@ -196,7 +200,8 @@ def _external(manifest: dict, a: Side) -> Window:
 
     pins = tuple(Pin(tap, a.edge.vtep, vtep) for tap in a.uplinks)
     expected = {"vnis": [irb["l3vni"]], "leaks": []}
-    return Window("irb.wire.external", a.edge.leaf, (approved, blocked), pins, expected, extra)
+    check_id = "irb.wire.external" if ce_tap else "eve.wire.external"
+    return Window(check_id, a.edge.leaf, (approved, blocked), pins, expected, extra)
 
 
 def _gateways(manifest: dict, sides: tuple[Side, Side]) -> Window:

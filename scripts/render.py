@@ -341,7 +341,7 @@ def _svi(fabric: Fabric) -> dict:
 
 def _build(
     lab: str, run_id: str, name: str, fabric: Fabric, images: dict[str, str], plan: Plan | None = None,
-    *, mh: dict | None = None,
+    *, mh: dict | None = None, eve_ce: bool = False,
 ) -> tuple[dict, dict[str, str]]:
     spec = LABS[lab]
     svi = _svi(fabric) if spec.svi else None
@@ -408,6 +408,8 @@ def _build(
                 overlay=[router.router_id for router in routers if evpn and router.role != node.role],
                 fabric_loopbacks=loopbacks,
             )
+            if eve_ce and node.name == "border1":
+                context["tenant"] = {**tenant, "external": None}
             files[f"{node.name}/bootstrap.sh"] = _render(
                 "linux/irb-router.sh.j2" if tenant else "linux/router.sh.j2",
                 **context,
@@ -496,12 +498,21 @@ def _build(
         manifest["tenancy" if spec.tenant_case else "irb"] = plan.manifest
     if spec.tenant_case:
         del manifest["vni"]
+    if eve_ce:
+        body = topology["topology"]
+        [index] = [i for i, link in enumerate(body["links"]) if link["endpoints"] == ["border1:eth3", "ce1:eth1"]]
+        body["links"].pop(index)
+        del body["nodes"]["ce1"], files["ce1/frr.conf"], files["ce1/bootstrap.sh"]
+        manifest["eve_ce"] = {"node": manifest["nodes"].pop("ce1"), "link": manifest["links"].pop(index)}
     files["topology.clab.yml"] = yaml.safe_dump(topology, sort_keys=False)
     files["manifest.json"] = json.dumps(manifest, indent=2) + "\n"
     return manifest, files
 
 
-def build(lab: str, run_id: str, data: dict | None = None, shape: dict[str, str] = SHAPE) -> tuple[dict, dict[str, str]]:
+def build(lab: str, run_id: str, data: dict | None = None, shape: dict[str, str] = SHAPE,
+          *, eve_ce: bool = False) -> tuple[dict, dict[str, str]]:
+    if eve_ce and lab != "04-irb-external":
+        raise ValueError("an EVE CE requires LAB=04-irb-external")
     name = topology_name(lab, run_id)
     data = load_inventory() if data is None else data
     fabric = parse_inventory(data, shape)
@@ -532,7 +543,7 @@ def build(lab: str, run_id: str, data: dict | None = None, shape: dict[str, str]
 
         fabric, plan = render_irb.plan(LABS[lab].case, data, fabric)
     images = load_images(native_mh=mh is not None and mh["dataplane"] == "native")
-    manifest, files = _build(lab, run_id, name, fabric, images, plan, mh=mh)
+    manifest, files = _build(lab, run_id, name, fabric, images, plan, mh=mh, eve_ce=eve_ce)
     if LABS[lab].kubernetes:
         pins = read_versions()
         for resource in ("kind", "values", "bgp", "services", "pod-cidr"):
@@ -542,8 +553,8 @@ def build(lab: str, run_id: str, data: dict | None = None, shape: dict[str, str]
     return manifest, files
 
 
-def render(lab: str, run_id: str, out: Path) -> dict:
-    manifest, files = build(lab, run_id)
+def render(lab: str, run_id: str, out: Path, *, eve_ce: bool = False) -> dict:
+    manifest, files = build(lab, run_id, eve_ce=eve_ce)
     for relative, text in files.items():
         path = Path(out) / relative
         path.parent.mkdir(parents=True, exist_ok=True)

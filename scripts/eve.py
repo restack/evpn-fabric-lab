@@ -123,8 +123,8 @@ def veth(row: dict | None) -> bool:
     return all(type(value) is int and value > 0 for value in indexes) and type(nsid) is int and nsid >= 0
 
 
-def pair(seen_host: dict, seen_leaf: dict, port: str) -> dict | None:
-    a, b = seen_host["links"].get(port), seen_leaf["links"].get(LEAF_IF)
+def pair(seen_host: dict, seen_leaf: dict, port: str, interface: str = LEAF_IF) -> dict | None:
+    a, b = seen_host["links"].get(port), seen_leaf["links"].get(interface)
     if not veth(a) or not veth(b) or a["link_index"] != b["ifindex"] or b["link_index"] != a["ifindex"]:
         return None
     return {"host": {key: a.get(key) for key in IDENTITY}, "leaf": {key: b.get(key) for key in IDENTITY}}
@@ -185,15 +185,15 @@ def isolation(seen_host: dict, nic: str, ports: list[str]) -> list[str]:
     return problems + uplinks((BRIDGE, *sorted(ports)), quiet)
 
 
-def owned(run: Run, state: dict, seen_host: dict, seen_leaf: dict) -> list[str]:
-    port, leaf = host_port(run.run_id), lab.owned_by(run).get(LEAF) or {}
-    if (not state.get("pair") or leaf.get("Id") != state["container"] or not leaf.get("State", {}).get("Running")
-            or pair(seen_host, seen_leaf, port) != state["pair"] or seen_host["links"][port].get("master") != BRIDGE):
-        return [f"{port} and {LEAF} {LEAF_IF} are not the recorded pair {state.get('pair')} on {BRIDGE} in the container eve-attach used"]
+def owned(run: Run, state: dict, seen_host: dict, seen_leaf: dict, *, node: str = LEAF, interface: str = LEAF_IF) -> list[str]:
+    port, leaf = host_port(run.run_id), lab.owned_by(run).get(node) or {}
+    if (not state.get("pair") or not state.get("container") or leaf.get("Id") != state["container"] or not leaf.get("State", {}).get("Running")
+            or pair(seen_host, seen_leaf, port, interface) != state["pair"] or seen_host["links"][port].get("master") != BRIDGE):
+        return [f"{port} and {node} {interface} are not the recorded pair {state.get('pair')} on {BRIDGE} in the original container"]
     return []
 
 
-def silence(port: str) -> list[str]:
+def silence(port: str, *, recovery_hint: str = "then run make eve-detach and make eve-attach again") -> list[str]:
     value = ipv6_knob(port)
     if value == "1":
         return []
@@ -207,8 +207,8 @@ def silence(port: str) -> list[str]:
         detail = f"exited {proc.returncode}: {tail(proc.stderr) or 'no output'}"
     except (OSError, subprocess.TimeoutExpired) as exc:
         detail = f"failed: {exc}"
-    return [f"{port} has IPv6 enabled and `{shlex.join(argv)}` {detail}. eve-attach never prompts: "
-            "allow exactly that command or run sudo -v in this terminal, then run make eve-detach and make eve-attach again"]
+    return [f"{port} has IPv6 enabled and `{shlex.join(argv)}` {detail}. This command never prompts: "
+            f"allow exactly that command or run sudo -v in this terminal, {recovery_hint}"]
 
 
 def bridge_ports(seen_leaf: dict) -> list[str]:
@@ -263,13 +263,18 @@ def reserved_macs(run: Run, seen_host: dict, seen_leaf: dict) -> set[str]:
     return {mac.lower() for mac in macs if isinstance(mac, str)}
 
 
-def identity(run: Run) -> dict:
+def inputs(run: Run) -> dict:
     lab.check_identity(run)
     data = lab.read_json(run.path / "run.json", {})
     inputs = data.get("inputs") or {}
     changed = sorted(name for name, digest in inputs.items() if lab.sha256(run.path / name) != digest)
     if changed or lab.digest(inputs) != data.get("input_hash"):
         raise RuntimeError(f"rendered inputs of {run.name} changed since make up ({', '.join(changed) or 'input hash'})")
+    return data
+
+
+def identity(run: Run) -> dict:
+    data = inputs(run)
     evpn = run.manifest.get("evpn") or {}
     if (evpn.get("vlan"), evpn.get("vni"), evpn.get("bridge")) != (VLAN, VNI, LEAF_BRIDGE) or LEAF not in run.manifest["nodes"]:
         raise RuntimeError(f"{run.path / 'manifest.json'} is not the {LAB} layout with {LEAF} and VLAN {VLAN} on VNI {VNI}")
@@ -324,8 +329,8 @@ def recovery(run: Run, proven: bool) -> str:
             f"run {detach} to record the cleanup")
 
 
-def create(log: Path, container: str, port: str) -> int:
-    argv = ["containerlab", "tools", "veth", "create", "-a", f"{container}:{LEAF_IF}", "-b", f"bridge:{BRIDGE}:{port}", "-m", str(MTU)]
+def create(log: Path, container: str, port: str, interface: str = LEAF_IF) -> int:
+    argv = ["containerlab", "tools", "veth", "create", "-a", f"{container}:{interface}", "-b", f"bridge:{BRIDGE}:{port}", "-m", str(MTU)]
     with log.open("a") as out:
         out.write(f"# {lab.now()}\n$ {shlex.join(argv)}\n")
         out.flush()
@@ -341,11 +346,15 @@ def create(log: Path, container: str, port: str) -> int:
             return 124
 
 
+def check_nic(nic: str | None, port: str) -> None:
+    if not nic or not _IFNAME.fullmatch(nic) or nic in (BRIDGE, port):
+        raise ValueError(f"invalid EVE_NIC {nic!r}; expected the dedicated interface name on {BRIDGE}")
+
+
 def attach(lab_name: str | None, run_id: str | None, nic: str | None, artifacts: Path) -> str:
     path = locate(lab_name, run_id, artifacts)
     port = host_port(path.name)
-    if not nic or not _IFNAME.fullmatch(nic) or nic in (BRIDGE, port):
-        raise ValueError(f"invalid EVE_NIC {nic!r}; expected the dedicated interface name on {BRIDGE}")
+    check_nic(nic, port)
     with lab.locked(path), bridge_locked():
         run = lab.open_run(path, LAB)
         data = identity(run)

@@ -14,7 +14,8 @@ if TYPE_CHECKING:
 LEARNED = ("REACHABLE", "STALE", "DELAY", "PROBE")
 
 
-def checks(session: Session) -> list[dict]:
+def checks(session: Session, *, ce_reachable: bool = True) -> list[dict]:
+    """With ce_reachable False, every check that reads the CE or captures on it is left out (EVE-hosted CE)."""
     manifest = session.manifest
     lab = manifest["lab"]
     irb = manifest.get("irb")
@@ -38,21 +39,24 @@ def checks(session: Session) -> list[dict]:
         valid = "external" in irb and external is None and not border and not ce
     if not valid or not access.keys() <= leaves:
         raise ValueError(f"{lab} has inconsistent border and CE membership")
+    if not ce_reachable and case != "external":
+        raise ValueError(f"{lab} has no CE to leave out")
     results: list[dict] = []
     try:
         with handle_termination():
-            _sequence(session, results)
+            _sequence(session, results, ce_reachable)
     except KeyboardInterrupt as exc:
         raise Interrupted(results + getattr(exc, "checks", [])) from exc
     return results
 
 
-def _sequence(session: Session, results: list[dict]) -> None:
+def _sequence(session: Session, results: list[dict], ce_reachable: bool = True) -> None:
     manifest = session.manifest
     irb = manifest["irb"]
     stretched = irb["case"] == "stretched"
     results.extend(verify_underlay.checks(session))
-    results.extend(link_mtu(session, "irb.link-mtu", node) for node in nodes(manifest, "spine", "ce"))
+    roles = ("spine", "ce") if ce_reachable else ("spine",)
+    results.extend(link_mtu(session, "irb.link-mtu", node) for node in nodes(manifest, *roles))
     results.extend(verify_overlay._sessions(session, node) for node in nodes(manifest, "spine", "leaf"))
     for leaf in nodes(manifest, "leaf"):
         results.extend(verify_vrf.checks(session, leaf))
@@ -77,9 +81,10 @@ def _sequence(session: Session, results: list[dict]) -> None:
             results.append(verify_overlay._remote_mac(session, leaf, remote, host))
     results.extend(verify_irb_routes.checks(session))
     if irb["external"]:
-        results.extend(verify_ce.checks(session))
+        results.extend(verify_ce.checks(session) if ce_reachable else verify_ce.border_checks(session))
     if all(c["passed"] for c in results):
-        results.extend(verify_irb_wire.checks(session))
+        wire = verify_irb_wire.checks(session) if ce_reachable else verify_irb_wire.checks(session, ce_tap=False)
+        results.extend(wire)
 
 
 def _prime(session: Session, segment: dict) -> dict:

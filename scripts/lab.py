@@ -348,8 +348,11 @@ def vni_state(vni: int) -> tuple[tuple[str, str], ...]:
 def irb_state(manifest: dict, node: str) -> list[tuple[str, tuple[str, ...]]]:
     irb, role = manifest["irb"], manifest["nodes"][node].get("role")
     vrf, l3vni, external = irb["vrf"], irb["l3vni"], irb["external"] or {}
+    links = manifest["links"]
+    if "eve_ce" in manifest:
+        links = [*links, manifest["eve_ce"]["link"]]
     def routes(table: str, command: str, peer: str, kinds: tuple[str, ...]) -> list[tuple[str, str]]:
-        [ip] = [link[f"{y}_ip"] for link in manifest["links"] for x, y in (("a", "b"), ("b", "a")) if (link[x], link[y]) == (node, peer)]
+        [ip] = [link[f"{y}_ip"] for link in links for x, y in (("a", "b"), ("b", "a")) if (link[x], link[y]) == (node, peer)]
         return [(f"{table}-{peer}-{kind}.json", f"{command} neighbors {ip} {PEER_ROUTES[kind]} json") for kind in kinds]
 
     kernel, shows = [], []
@@ -534,7 +537,8 @@ def diagnose(run: Run, reason: str, problems: list[str]) -> Path:
     return dest
 
 
-def up(lab: str, run_id: str | None, artifacts: Path, ready_timeout: float, *, on_created: Callable[[Path], None] | None = None) -> Run:
+def up(lab: str, run_id: str | None, artifacts: Path, ready_timeout: float, *,
+       on_created: Callable[[Path], None] | None = None, eve_ce: bool = False) -> Run:
     run_id = run_id or new_run_id()
     name = topology_name(lab, run_id)
     report = preflight.run(lab, require_images=True)
@@ -560,7 +564,11 @@ def up(lab: str, run_id: str | None, artifacts: Path, ready_timeout: float, *, o
         write_json(path / "preflight.json", report)
         record(path, "rendering", lab=lab, run_id=run_id, name=name, created_at=now())
         try:
-            importlib.import_module("scripts.render").render(lab, run_id, path)
+            render = importlib.import_module("scripts.render").render
+            if eve_ce:
+                render(lab, run_id, path, eve_ce=True)
+            else:
+                render(lab, run_id, path)
             run = open_run(path, lab)
             topo = check_topology(run.topology, name)
             if set(topo["topology"]["nodes"]) != set(run.manifest["nodes"]):
@@ -607,8 +615,12 @@ def down(lab: str, run_id: str | None, artifacts: Path) -> str:
             return f"{lab} run {path.name} has no manifest and nothing in Docker carries its name"
         run = open_run(path, lab)
         owned = owned_by(run)
-        if owned or LABS[lab].kubernetes:
+        if owned or LABS[lab].kubernetes or "eve_ce" in run.manifest:
             check_identity(run)
+        if "eve_ce" in run.manifest:
+            from scripts import eve_ce
+
+            eve_ce.disconnect(run, owned)
         if LABS[lab].kubernetes:
             from scripts import kube
 
@@ -1069,7 +1081,7 @@ def observation(check: dict, lab: str, scenario: str | None) -> str | None:
             parts := resolved(flows, resolution)
         ):
             return f"{node} answered ARP for the gateway locally for {' and '.join(parts)}. No gateway packet crossed the live uplinks"
-        case "irb.wire.external", {"flows": {**flows}}, {"flows": {**seen}, "vnis": [int(vni)], "leaks": [], "taps": {**taps}}:
+        case "irb.wire.external" | "eve.wire.external", {"flows": {**flows}}, {"flows": {**seen}, "vnis": [int(vni)], "leaks": [], "taps": {**taps}}:
             return external_line(node, flows, seen, vni, taps)
         case "overlay.flood-list", _, {
             "zebra": [{"ip": str(dst), "flood": "HER"}], "fdb": [{"dst": fdb_dst, "ifname": str(dev), "src_vni": int(vni)}]
@@ -1345,6 +1357,8 @@ def dispatch(args: argparse.Namespace) -> int:
             for problem in problems:
                 print(f"error: {problem}", file=sys.stderr)
             return 1 if problems else 0
+        if "eve_ce" in run.manifest:
+            raise RuntimeError(f"{run.name} uses an external EVE router; use make eve-ce-check LAB={lab} RUN_ID={run.run_id}")
         if lab == EVE_LAB:
             require_detached(run)
         require_running(run)

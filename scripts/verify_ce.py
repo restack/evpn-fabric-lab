@@ -84,6 +84,15 @@ def checks(session: Session) -> Iterator[dict]:
     yield _ce_return(session, ext)
 
 
+def border_checks(session: Session) -> Iterator[dict]:
+    """The border1 half of checks(), for a CE that runs outside the deployment and cannot be read."""
+    ext = _handoff(session.manifest)
+    yield _session(session, ext.border, ext.ce, ext.vrf)
+    yield _border_policy(session, ext)
+    yield _import(session, ext)
+    yield _border_return(session, ext)
+
+
 def _session(session: Session, local: End, peer: End, vrf: str) -> dict:
     scope = "" if vrf == "default" else f"vrf {vrf} "
     expected = {

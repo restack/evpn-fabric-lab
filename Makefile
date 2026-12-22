@@ -9,10 +9,12 @@ PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 
 .DEFAULT_GOAL := help
 .PHONY: help test-static test-integration build-images preflight render up verify fault collect down site eve-plan eve-export eve-attach eve-check eve-detach
+.PHONY: eve-ce-plan eve-ce-up eve-ce-check
 
 help:
 	@echo "targets: test-static test-integration build-images preflight render up verify fault collect down site"
 	@echo "EVE-NG (LAB=03-evpn-l2 RUN_ID=...): eve-plan|eve-export [EVE_PROFILE=base|leaf3] eve-attach EVE_NIC=... eve-check EVE_MAC=... eve-detach"
+	@echo "EVE-NG (LAB=04-irb-external): eve-ce-plan, eve-ce-up RUN_ID=... EVE_NIC=..., eve-ce-check RUN_ID=..., collect, down"
 	@echo "labs (LAB=...) with their fault scenarios (SCENARIO=...), optional RUN_ID=...:"
 	@$(PYTHON) -c 'from scripts.runtime import SCENARIOS; print(*(f"  {lab}: " + (" ".join(names) or "no fault scenarios") for lab, names in SCENARIOS.items()), sep="\n")'
 
@@ -36,6 +38,9 @@ eve-export:
 
 eve-attach eve-check eve-detach:
 	$(PYTHON) -m scripts.eve $(@:eve-%=%)
+
+eve-ce-plan eve-ce-up eve-ce-check:
+	$(PYTHON) -m scripts.eve_ce $(@:eve-ce-%=%)
 
 site:
 	cd .site && npm ci --no-audit --no-fund && npm run check

@@ -148,6 +148,9 @@ export const MAKE_TARGETS: Record<string, string> = {
   'eve-attach': 'Connect leaf2 eth4 of the Lab 03 run RUN_ID to the isolated bridge br-efl, whose only port is EVE_NIC. Needs a passing make verify.',
   'eve-check': 'Check that the VPCS with EVE_MAC is learned behind leaf2 eth4 and answers hosta across the tunnel.',
   'eve-detach': 'Remove the recorded leaf2 eth4 link of RUN_ID and check that its MAC is withdrawn. Run make verify before more tests.',
+  'eve-ce-plan': 'For LAB=04-irb-external, write the ce1 router setup for EVE-NG to build/eve/04-irb-external/ce1/.',
+  'eve-ce-up': 'Deploy Lab 04 without a local CE and connect border1 eth3 to the isolated br-efl. Set RUN_ID and EVE_NIC.',
+  'eve-ce-check': 'For the Lab 04 run RUN_ID, check the border policy, Type 5 routes and packets. Check the return route on EVE separately.',
 };
 
 export function makeTargets(): string[] {
