@@ -70,6 +70,7 @@ After `astro build`, `scripts/verify-dist.ts` reads the output and fails on any 
 | --- | --- |
 | `routes.test.ts` | How a repository link becomes a page, a GitHub link or a build error |
 | `markdown.test.ts` | GitHub heading anchors, exact code, diagrams, tables and section splitting |
+| `replay.test.ts` | Home controls and the Type 2, 3 and 5 results from the Lab 03 and 04 captures and route tables |
 | `verify.test.ts` | The post-build checks on small hand-written pages |
 | `content.test.ts` | The real repository: 10 labs, 13 `LAB` values with 37 fault scenarios between them, the Lab 01 figure and the search index. Phase 0 has four scenarios, and the stretched cases of Labs 04 and 05 have none. |
 
